@@ -5,7 +5,7 @@
 
 let
   # Version of the dn-inspect tool (keep in sync with dn-inspect.sh).
-  version = "0.4.0";
+  version = "0.5.0";
 
   # The registry's .NET SDK pin (dotnet/default.nix), bound out of the argument
   # so the function parameter below can keep the name `dotnetPackage`.
