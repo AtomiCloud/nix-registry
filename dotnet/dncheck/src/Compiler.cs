@@ -312,7 +312,7 @@ internal sealed class Compiler(List<Project> projects, Scope scope, Dictionary<s
                 return new Usage(from, names, DeclarationsIn(from, names));
             });
             var lint = Task.Run(() => Lint.Run(project, compilation, rules.Add(usage), inputs.Severities, [.. inputs.Texts], IsGenerated));
-            var imports = Imports.Run(compilation, inputs.Severities.Options, IsGenerated);
+            var imports = Imports.Run(compilation, inputs.Severities.Options, t => IsGenerated(t.FilePath) || inputs.Severities.IsLeftOut(t));
             using var win32 = Win32(project, compilation);
             var emitted = Task.Run(() => compilation.Emit(Stream.Null, win32Resources: win32, xmlDocumentationStream: project.Parsed.DocumentationPath is null ? null : Stream.Null, manifestResources: project.Parsed.ManifestResources, options: project.Parsed.EmitOptions));
             var types = Task.Run(DeclarationsIn(compilation, namesIn(compilation)).Types);

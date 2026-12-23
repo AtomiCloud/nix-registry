@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 
@@ -43,6 +44,18 @@ internal sealed class Severities : SyntaxTreeOptionsProvider
     public override GeneratedKind IsGenerated(SyntaxTree tree, CancellationToken cancellationToken) =>
         !this.Of(tree.FilePath).AnalyzerOptions.TryGetValue("generated_code", out var value) || !bool.TryParse(value, out var generated) ? GeneratedKind.Unknown
         : generated ? GeneratedKind.MarkedGenerated : GeneratedKind.NotGenerated;
+
+    /// <summary>Whether style rules leave this file out: `generated_code` in .editorconfig decides, else its name or first comment, as in the compiler.</summary>
+    public bool IsLeftOut(SyntaxTree tree) => this.IsGenerated(tree, CancellationToken.None) switch
+    {
+        GeneratedKind.MarkedGenerated => true,
+        GeneratedKind.NotGenerated => false,
+        _ => GeneratedName.IsMatch(Path.GetFileName(tree.FilePath)) || tree.GetRoot().GetLeadingTrivia().Any(t => t.Kind() is SyntaxKind.SingleLineCommentTrivia or SyntaxKind.MultiLineCommentTrivia && GeneratedComment.IsMatch(t.ToString())),
+    };
+
+    private static readonly Regex GeneratedName = new(@"^TemporaryGeneratedFile_|\.(designer|generated|g|g\.i)\.[^.]*$", RegexOptions.IgnoreCase);
+
+    private static readonly Regex GeneratedComment = new("<auto-?generated");
 
     public override bool TryGetDiagnosticValue(SyntaxTree tree, string diagnosticId, CancellationToken cancellationToken, out ReportDiagnostic severity)
     {

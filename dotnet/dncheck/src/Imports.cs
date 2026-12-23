@@ -17,9 +17,9 @@ internal static class Imports
 
     private static readonly Lazy<MefHostServices> Host = new(() => MefHostServices.Create(new[] { "Microsoft.CodeAnalysis.Workspaces", "Microsoft.CodeAnalysis.CSharp.Workspaces" }.Select(Assembly.Load)));
 
-    public static async Task<List<Finding>> Run(CSharpCompilation compilation, AnalyzerConfigOptionsProvider options, Func<string, bool> isGenerated)
+    public static async Task<List<Finding>> Run(CSharpCompilation compilation, AnalyzerConfigOptionsProvider options, Func<SyntaxTree, bool> isLeftOut)
     {
-        var trees = compilation.SyntaxTrees.Where(t => !isGenerated(t.FilePath) && HasSome(t)).Select(t => (Tree: t, Settings: Settings(options.GetOptions(t)))).Where(t => t.Settings.Length > 0).ToList();
+        var trees = compilation.SyntaxTrees.Where(t => !isLeftOut(t) && HasSome(t)).Select(t => (Tree: t, Settings: Settings(options.GetOptions(t)))).Where(t => t.Settings.Length > 0).ToList();
         if (trees.Count == 0) return [];
 
         using var workspace = new AdhocWorkspace(Host.Value);
