@@ -103,3 +103,39 @@ classify_rows() {
     xargs -0 -P 8 -I '{}' bash -c 'source "$1"; classify_row "$2" "$3"' _ "$self" '{}' "$base" |
     sort -t "$(printf '\t')" -k1,1 -k2,2 -k3,3
 }
+
+# Store paths from stdin that cache.nixos.org does NOT serve (a path we cannot tell about is kept:
+# an outage must never make us skip a push).
+#   filter_not_public
+filter_not_public() {
+  local self="${BASH_SOURCE[0]}"
+  export CACHE_PULL_URL CACHE_DIRECT_URL UPSTREAM_URL CACHE_RETRY_SLEEP
+  # shellcheck disable=SC2016 # the worker script is expanded by the child bash, not here
+  tr '\n' '\0' |
+    xargs -0 -P 8 -I '{}' bash -c '
+      source "$1"
+      [ -n "$2" ] || exit 0
+      [ "$(narinfo_code "$UPSTREAM_URL" "$(basename "$2" | cut -c1-32)")" = 200 ] || printf "%s\n" "$2"
+    ' _ "$self" '{}'
+}
+
+# Push the paths AND their closures, but only the paths cache.nixos.org does not already serve.
+#
+# `attic push <paths>` uploads each path's whole runtime closure, which for a registry tool is mostly
+# nixpkgs: on 23 Dec 275 of the 288 paths a runner took from our cache (3.7 GB of 4.2 GB) were public
+# ones, copied once to our storage and then served to every consumer from the slower cache. They
+# cost upload time, storage and download time, and buy nothing: a consumer always reads
+# cache.nixos.org too. So: take the closure ourselves, drop what is public, push the rest alone.
+#   push_ours <cache> <store-path>...
+push_ours() {
+  local cache="$1"
+  shift
+  local closure ours total n_ours
+  closure=$(nix path-info -r "$@" | sort -u)
+  total=$(printf '%s\n' "$closure" | grep -c . || true)
+  ours=$(printf '%s\n' "$closure" | filter_not_public)
+  n_ours=$(printf '%s\n' "$ours" | grep -c . || true)
+  echo "📦 closure ${total} paths: ${n_ours} ours to push, $((total - n_ours)) already on cache.nixos.org (skipped)"
+  [ "$n_ours" -gt 0 ] || return 0
+  printf '%s\n' "$ours" | attic push --stdin --no-closure "$cache"
+}

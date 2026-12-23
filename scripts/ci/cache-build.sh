@@ -54,13 +54,14 @@ TO_PUSH=$(nix build --no-link --print-out-paths "${REGISTRY_CACHE_PACKAGES[@]/#/
 echo "✅ Resolved all registry packages"
 
 # 3. Push. `attic push` uploads each path's whole runtime closure, so what a package pulls in
-#    from this registry (gardenio and mirrord under infrautils, say) is pushed with it. It skips
+#    from this registry (gardenio and mirrord under infrautils, say) is pushed with it; the
+#    nixpkgs part of the closure is not (push_ours skips what cache.nixos.org already has). It skips
 #    what the cache has, so a retry costs nothing and is safe.
 echo "🫸 Pushing registry packages to Attic $cache"
 pushed=0
 for attempt in 1 2 3; do
   # shellcheck disable=SC2086 # one store path per word
-  if attic push "$cache" $TO_PUSH; then
+  if push_ours "$cache" $TO_PUSH; then
     pushed=1
     break
   fi

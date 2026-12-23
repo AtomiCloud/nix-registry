@@ -72,7 +72,7 @@ for ref in "$@"; do
 
   if [ -n "$built" ]; then
     # shellcheck disable=SC2086 # one store path per word
-    attic push "$cache" $built || ci_error "Attic push failed" "$ref: pushing the missing outputs to $cache failed"
+    push_ours "$cache" $built || ci_error "Attic push failed" "$ref: pushing the missing outputs to $cache failed"
   fi
 
   rc=0

@@ -25,6 +25,8 @@ H_C=cccccccccccccccccccccccccccccccc
 P_A="/nix/store/${H_A}-tool-a-1.0"
 P_B="/nix/store/${H_B}-tool-b-1.0"
 P_C="/nix/store/${H_C}-tool-c-1.0"
+H_D=dddddddddddddddddddddddddddddddd
+P_D="/nix/store/${H_D}-glibc-2.42"
 
 cat >"$stubs/nix" <<'STUB'
 #!/usr/bin/env bash
@@ -32,6 +34,7 @@ case "$*" in
   *currentSystem*) printf 'x86_64-linux'; exit 0 ;;
   *"eval --raw"*outPath*) cat "$FIX/outputs.tsv"; exit 0 ;;
   *"eval --raw"*attrNames*) cat "$FIX/attrs.txt"; exit 0 ;;
+  *"path-info -r"*) cat "$FIX/closure.txt"; exit 0 ;;
   *"build --no-link --print-out-paths"*) cat "$FIX/built.txt"; exit "${NIX_BUILD_RC:-0}" ;;
 esac
 echo "stub nix: unexpected: $*" >&2
@@ -52,11 +55,12 @@ if [ -f "$FIX/http-$kind-$hash" ]; then cat "$FIX/http-$kind-$hash"; else echo 4
 STUB
 cat >"$stubs/attic" <<'STUB'
 #!/usr/bin/env bash
-case "$1 $2" in
-  "cache info") exit "${ATTIC_INFO_RC:-0}" ;;
-  push*) echo "attic $*" >>"$FIX/attic.log"; exit "${ATTIC_PUSH_RC:-0}" ;;
-esac
-case "$1" in push) echo "attic $*" >>"$FIX/attic.log"; exit "${ATTIC_PUSH_RC:-0}" ;; esac
+if [ "$1 $2" = "cache info" ]; then exit "${ATTIC_INFO_RC:-0}"; fi
+if [ "$1" = push ]; then
+  echo "attic $*" >>"$FIX/attic.log"
+  case " $* " in *" --stdin "*) sed "s/^/stdin: /" >>"$FIX/attic.log" ;; esac
+  exit "${ATTIC_PUSH_RC:-0}"
+fi
 exit 0
 STUB
 chmod +x "$stubs"/*
@@ -90,6 +94,8 @@ reset() {
   unset HTTP_ALL ATTIC_INFO_RC ATTIC_PUSH_RC NIX_BUILD_RC
   printf 'tool-a\tout\t%s\ntool-b\tout\t%s\ntool-c\tout\t%s' "$P_A" "$P_B" "$P_C" >"$fix/outputs.tsv"
   printf '%s\n%s\n' "$P_A" "$P_B" >"$fix/built.txt"
+  printf '%s\n%s\n%s\n' "$P_A" "$P_B" "$P_D" >"$fix/closure.txt"
+  echo 200 >"$fix/http-up-$H_D" # glibc: cache.nixos.org has it
 }
 
 cd "$repo" || exit 1
@@ -128,7 +134,12 @@ out=$(scripts/ci/cache-build.sh primordial:primordial 2>&1)
 rc=$?
 expect_rc "push and verify succeed" 0 "$rc"
 expect_has "reports the verified count" "pushed and verified" "$out"
-expect_has "pushes the built paths" "attic push primordial:primordial $P_A $P_B" "$(cat "$fix/attic.log")"
+log=$(cat "$fix/attic.log")
+expect_has "pushes path by path, no closure" "attic push --stdin --no-closure primordial:primordial" "$log"
+expect_has "pushes our tool A" "stdin: $P_A" "$log"
+expect_has "pushes our tool B" "stdin: $P_B" "$log"
+expect_lacks "planted fault: a public nixpkgs path is not uploaded" "$P_D" "$log"
+expect_has "says what it skipped" "1 already on cache.nixos.org" "$out"
 
 reset
 out=$(env ATTIC_INFO_RC=1 scripts/ci/cache-build.sh primordial:primordial 2>&1)

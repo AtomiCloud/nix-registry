@@ -72,3 +72,19 @@ extra-trusted-public-keys = primordial:puK/sRe9wgfcreXNCR+rym2gwLuICwIWyAwTSG9ct
 A consumer that overrides a registry package (for example `dotnetlint.override { dotnetPackage = ... }`)
 builds a different derivation than the registry pushed, so it builds from source: pin the same inputs the
 registry builds with (the `nixpkgs-dotnet` input) instead of overriding.
+
+## Do not store what the public cache already has
+
+`attic push <path>` uploads the path's whole runtime closure. For a registry tool that closure is mostly
+nixpkgs, so the cache used to hold copies of public paths (on 23 Dec a CI runner took 288 paths from it, 275
+of them also on cache.nixos.org: 3.7 GB of the 4.2 GB). `push_ours` (`cache-lib.sh`) takes the closure,
+drops every path cache.nixos.org serves, and pushes the rest with `--no-closure`. A path whose status cannot
+be read (an outage) is kept, never skipped.
+
+Paths already stored stay until the cache's retention removes them. Server side, the same effect can be had
+once for every client with `attic cache configure primordial --upstream-cache-key-name cache.nixos.org-1`
+(owner action; it needs the admin token).
+
+Substituter order is the consumer's: `AtomiCloud/actions.setup-nix` ranks attic at priority 35, ahead of
+cache.nixos.org (40). Put attic behind it (45): public paths then come from the faster cache and attic
+answers only for what is ours.
