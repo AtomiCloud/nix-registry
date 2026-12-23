@@ -1,15 +1,16 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace DnCheck;
 
 /// <summary>
 /// What libraries do with our types when a call hands them over: write them out, print them, or create them.
-/// Only what a call provably reaches counts. Where the type or the assembly cannot be told, nothing is used, and the finding stays.
+/// Only what a call hands over counts. Where the type or the assembly cannot be told, nothing is used, and the finding stays.
 /// </summary>
-/// <param name="create">Counts a type as one that a framework makes from outside data.</param>
-internal sealed class Reach(SemanticModel model, Names names, Usage usage, Action<ITypeSymbol> create)
+/// <param name="create">Counts a type as one that is made outside: from data only, or also read there.</param>
+internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libraries libraries, Action<ITypeSymbol, Use> create)
 {
     private readonly HashSet<ITypeSymbol> written = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ITypeSymbol> printed = new(SymbolEqualityComparer.Default);
@@ -20,11 +21,13 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Actio
         if (names.IsOurs(method)) return;
         var type = (method.ReducedFrom ?? method).ContainingType?.Name ?? "";
         var values = node.ArgumentList.Arguments.Select(a => a.Expression).ToList();
-        if (Frameworks.ScannedBy(method.Name) is { } kind) this.Scan(method, values, kind);
+        this.Scan(method, values);
+        this.Given(method, values);
         if (Frameworks.Serializes(type, method.Name))
         {
             foreach (var value in values) this.Written(model.GetTypeInfo(value).Type);
         }
+        else this.GivenAsObject(method, node);
         // Middleware by convention. The generic form says by itself what it calls.
         if (method.Name == "UseMiddleware")
         {
@@ -43,11 +46,54 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Actio
         {
             foreach (var handler in values.Select(v => model.GetSymbolInfo(v)).Select(i => i.Symbol ?? (i.CandidateSymbols.Length == 1 ? i.CandidateSymbols[0] : null)).OfType<IMethodSymbol>())
             {
-                foreach (var parameter in handler.Parameters) create(parameter.Type);
+                foreach (var parameter in handler.Parameters) create(parameter.Type, Use.Fill);
                 this.Reply(handler.ReturnType);
             }
         }
     }
+
+    /// <summary>`typeof(T)` in the hands of a library: it may make one, and read it.</summary>
+    public void Given(IMethodSymbol method, IEnumerable<ExpressionSyntax> values)
+    {
+        if (!this.LooksAtTypes(method) && !Frameworks.Serializes(method.ContainingType.Name)) return;
+        foreach (var type in values.SelectMany(TypesIn).Select(t => model.GetTypeInfo(t.Type).Type).OfType<ITypeSymbol>()) create(type, Use.Track);
+    }
+
+    /// <summary>A value that a library takes as `object` can only be looked at by reflection.</summary>
+    public void GivenAsObject(IMethodSymbol method, ExpressionSyntax node)
+    {
+        if (!method.Parameters.Any(IsObject) || !this.LooksAtTypes(method)) return;
+        var arguments = model.GetOperation(node) switch
+        {
+            IInvocationOperation call => call.Arguments,
+            IObjectCreationOperation creation => creation.Arguments,
+            _ => [],
+        };
+        foreach (var argument in arguments.Where(a => a.Parameter is { } p && IsObject(p)))
+        {
+            foreach (var value in argument.Value is IArrayCreationOperation { Initializer: { } list } ? list.ElementValues : [argument.Value])
+            {
+                var type = (value is IConversionOperation { IsImplicit: true } boxed ? boxed.Operand : value).Type;
+                // It says so itself when it also sets what it finds, as `Bind` does.
+                if (type is not null && Libraries.Reflects(method)) create(type, Use.Track);
+                else this.Written(type);
+            }
+        }
+    }
+
+    private bool LooksAtTypes(IMethodSymbol method) => libraries.IsPackage(method.ContainingAssembly) || Libraries.Reflects(method.ReducedFrom ?? method);
+
+    private static bool IsObject(IParameterSymbol parameter) => (parameter is { IsParams: true, Type: IArrayTypeSymbol many } ? many.ElementType : parameter.Type).SpecialType == SpecialType.System_Object;
+
+    // `typeof(A)`, or a list of them.
+    private static IEnumerable<TypeOfExpressionSyntax> TypesIn(ExpressionSyntax value) => value switch
+    {
+        TypeOfExpressionSyntax of => [of],
+        ArrayCreationExpressionSyntax { Initializer: { } list } => list.Expressions.SelectMany(TypesIn),
+        ImplicitArrayCreationExpressionSyntax many => many.Initializer.Expressions.SelectMany(TypesIn),
+        CollectionExpressionSyntax many => many.Elements.OfType<ExpressionElementSyntax>().SelectMany(e => TypesIn(e.Expression)),
+        _ => [],
+    };
 
     public void Text(InterpolationSyntax node)
     {
@@ -120,20 +166,29 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Actio
         }
     }
 
-    private void Scan(IMethodSymbol method, List<ExpressionSyntax> values, string kind)
+    // A library that is given one of our assemblies looks there for what fits it.
+    private void Scan(IMethodSymbol method, List<ExpressionSyntax> values)
     {
+        var known = Frameworks.ScannedBy(method.Name);
+        if (known is null && !libraries.IsPackage(method.ContainingAssembly)) return;
         // A filter may leave any of them out.
-        if (values.Exists(v => v is AnonymousFunctionExpressionSyntax || model.GetTypeInfo(v).ConvertedType?.TypeKind == TypeKind.Delegate)) return;
-        var assembly = method.TypeArguments.IsEmpty ? values.Select(this.AssemblyOf).FirstOrDefault(a => a is not null) : method.TypeArguments[0].ContainingAssembly;
-        if (assembly is null || names.OwnerOf(assembly) is not { } project) return;
-        usage.Add(Frameworks.Scan(project, kind), Use.Call);
-        if (kind == Frameworks.Validator && values.Exists(v => v.IsKind(SyntaxKind.TrueLiteralExpression))) usage.Add(Frameworks.Scan(project, Frameworks.InternalValidator), Use.Call);
+        if (values.Exists(v => v is AnonymousFunctionExpressionSyntax or IdentifierNameSyntax or MemberAccessExpressionSyntax && model.GetTypeInfo(v).ConvertedType is INamedTypeSymbol { DelegateInvokeMethod.ReturnType.SpecialType: SpecialType.System_Boolean })) return;
+        var assemblies = values.SelectMany(v => v is CollectionExpressionSyntax many ? many.Elements.OfType<ExpressionElementSyntax>().Select(e => e.Expression) : v is ImplicitArrayCreationExpressionSyntax list ? list.Initializer.Expressions : [v]).Select(this.AssemblyOf).ToList();
+        // `FromAssemblyContaining<T>()`, and a list of types that each stand for their assembly.
+        if (method.Name.Contains("Assembl", StringComparison.Ordinal)) assemblies.AddRange(method.TypeArguments.Select(t => t.ContainingAssembly).Concat(values.OfType<TypeOfExpressionSyntax>().Select(this.TypeOf)));
+        else if (method.Parameters.Any(p => p is { IsParams: true, Type: IArrayTypeSymbol { ElementType: { Name: "Type", ContainingNamespace.Name: "System" } } })) assemblies.AddRange(values.SelectMany(TypesIn).Select(this.TypeOf));
+        foreach (var project in assemblies.OfType<IAssemblySymbol>().Select(names.OwnerOf).OfType<string>())
+        {
+            foreach (var kind in known is null ? libraries.Family(method.ContainingAssembly) : [known]) usage.Add(Frameworks.Scan(project, kind), Use.Call);
+            if (known == Frameworks.Validator && values.Exists(v => v.IsKind(SyntaxKind.TrueLiteralExpression))) usage.Add(Frameworks.Scan(project, Frameworks.InternalValidator), Use.Call);
+        }
     }
+
+    private IAssemblySymbol? TypeOf(TypeOfExpressionSyntax of) => model.GetTypeInfo(of.Type).Type?.ContainingAssembly;
 
     private IAssemblySymbol? AssemblyOf(ExpressionSyntax value) => value switch
     {
-        TypeOfExpressionSyntax of => model.GetTypeInfo(of.Type).Type?.ContainingAssembly,
-        MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Assembly", Expression: TypeOfExpressionSyntax of } => this.AssemblyOf(of),
+        MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Assembly", Expression: TypeOfExpressionSyntax of } => this.TypeOf(of),
         InvocationExpressionSyntax call when model.GetSymbolInfo(call).Symbol is IMethodSymbol { Name: "GetExecutingAssembly", ContainingType.Name: "Assembly" } => model.Compilation.Assembly,
         IdentifierNameSyntax name when model.GetSymbolInfo(name).Symbol is ILocalSymbol { DeclaringSyntaxReferences: [var place] } && place.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: { } first } => this.AssemblyOf(first),
         _ => null,

@@ -13,6 +13,7 @@ source "$here/setup.sh"
 work="$(cd "$(mktemp -d)" && pwd -P)"
 export MSBUILDDISABLENODEREUSE=1
 mkdir -p "$work"/{repo,shelf,branch} && cd "$work/repo"
+two_sdks "$work/dotnet"
 
 # The same numbers for a seed in every version of bash.
 rnd() { seed=$(((seed * 1103515245 + 12345) & 0x7fffffff)) && n=$(((seed >> 16) % $1)); }
@@ -71,7 +72,9 @@ run() { XDG_CACHE_HOME="$work/cache" "${dncheck[@]}" "all.$sln" "$@"; }
 aged() { if is 3; then touch -t 202001010000 "$1"; fi; }
 source_file() { pick "${names[@]}" && p="$one" && pick C0 C1 X && c="$one" && file="src/$p/$c.cs"; }
 shelve() { mkdir -p "$work/shelf/$(dirname "$1")" && cp -p "$1" "$work/shelf/$1"; }
-tree() { (cd "$1" && find . \( -name bin -o -name obj \) -prune -o -type f -print | sort); }
+tree() { (cd "$1" && find . \( -name bin -o -name obj \) -prune -o \( -type f -o -type l \) -print | sort); }
+put() { mkdir -p "$(dirname "$2")" && rm -f "$2" && cp -P "$1" "$2"; }
+alike() { if [ -L "$1" ] || [ -L "$2" ]; then [ "$(readlink "$1")" = "$(readlink "$2")" ]; else cmp -s "$1" "$2"; fi; }
 
 edit() { source_file && code "$p" "$c" >"$file" && aged "$file"; }
 comment() { source_file && if [ -f "$file" ]; then rnd 99 && echo "// $n" >>"$file" && aged "$file"; fi; }
@@ -124,17 +127,30 @@ other_file() {
 }
 shared() { mkdir -p shared && file=shared/S.cs && if [ -f "$file" ] && is 2; then rm "$file"; else rnd 9 && echo "internal static class Shared { public static int S() => $n; }" >"$file"; fi; }
 generated() { pick Two Two Three && sed "s/static int [A-Za-z]*()/static int $one()/" src/Gen/G.cs >"$work/g.txt" && cat "$work/g.txt" >src/Gen/G.cs && file="$one"; }
+# Another SDK of the same kind, as a branch may ask for.
+other_sdk() {
+  file=global.json
+  [ "${#sdks[@]}" -eq 2 ] || return 0
+  pick "${sdks[@]}" '' && if [ -n "$one" ]; then pin "$one" && file="$one" && aged global.json; else rm -f global.json; fi
+}
+# A folder that two projects have, one of them by a link. What changes in it is news for both.
+two_names() {
+  mkdir -p src/Util/both && pick A B && file="src/Util/both/$one.cs"
+  if is 3 && ln -s ../Util/both src/App/both 2>/dev/null; then file="link"; elif is 4 && [ -L src/App/both ]; then rm src/App/both && file="no link"; elif [ -f "$file" ] && is 3; then rm "$file"; else
+    rnd 9 && printf 'namespace Both;\n\ninternal static class %s\n{\n    public static int M() => %s;\n}\n' "$one" "$([ "$n" -gt 1 ] && echo "$n" || echo Both.A.M)" >"$file" && aged "$file"
+  fi
+}
 # What git does: only files that differ are written, with the time of now.
 at=0
 branch() {
   rnd 3 && file="to $n"
   local to="$work/branch/$n" from="$work/branch/$at" f
   rm -rf "${work:?}/branch/${at:?}" && mkdir -p "$from"
-  for f in $(tree .); do mkdir -p "$from/$(dirname "$f")" && cp "$f" "$from/$f"; done
+  for f in $(tree .); do put "$f" "$from/$f"; done
   at="$n"
   [ -d "$to" ] || return 0
-  for f in $(tree .); do [ -f "$to/$f" ] || rm "$f"; done
-  for f in $(tree "$to"); do cmp -s "$to/$f" "$f" || { mkdir -p "$(dirname "$f")" && cp "$to/$f" "$f"; }; done
+  for f in $(tree .); do [ -e "$to/$f" ] || [ -L "$to/$f" ] || rm "$f"; done
+  for f in $(tree "$to"); do alike "$to/$f" "$f" || put "$to/$f" "$f"; done
 }
 objects() { pick "${names[@]}" && rm -rf "src/${one:?}/obj" "src/${one:?}/bin" && file="$one"; }
 build() { pick Release Debug && file="$one" && { dotnet build "all.$sln" -c "$one" -v quiet >/dev/null 2>&1 || true; }; }
@@ -163,6 +179,7 @@ mend() {
     for c in C0 C1; do printf 'namespace %s;\n\npublic static class %s\n{\n    public static int M0() => 1;\n\n    public static int M1() => 2;\n\n    public static int M2() => 3;\n}\n' "$p" "$c" >"src/$p/$c.cs"; done
   done
   sed "s/static int [A-Za-z]*()/static int Two()/" src/Gen/G.cs >"$work/g.txt" && cat "$work/g.txt" >src/Gen/G.cs
+  rm -rf src/App/both src/Util/both
   settings && rm -f Directory.Build.targets .editorconfig src/App/docs/b.md && other_files src/App
 }
 
@@ -184,13 +201,13 @@ for step in $(seq "$steps"); do
   if [ "$code" = 'exit 3' ] && is 2; then mend && did="mend; "; fi
   rnd 3
   for _ in $(seq $((n + 1))); do
-    pick edit edit edit edit comment comment broken away back back move style project_file props targets other_file other_file shared generated branch branch objects build part kill_one race
+    pick edit edit edit edit comment comment broken away back back move style project_file props targets other_file other_file other_sdk two_names two_names shared generated branch branch objects build part kill_one race
     action="$one" file=""
     "$action"
     did+="$action $file; "
   done
   rm -rf "${work:?}/fresh" "${work:?}/fresh.cache" && mkdir "$work/fresh"
-  for f in $(tree .); do mkdir -p "$work/fresh/$(dirname "$f")" && cp "$f" "$work/fresh/$f"; done
+  for f in $(tree .); do put "$f" "$work/fresh/$f"; done
   second=""
   if is 6; then
     answer "$PWD" "$work/cache" "$work/second" &

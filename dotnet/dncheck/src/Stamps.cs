@@ -26,20 +26,22 @@ internal sealed record Scope(
         Endings = new(this.Endings, StringComparer.OrdinalIgnoreCase),
     };
 
-    public static Scope Of(List<Project> projects, string run, string root)
+    /// <param name="output">Where dncheck lets the build write.</param>
+    public static Scope Of(List<Project> projects, string run, string root, string output)
     {
         var sdk = projects[0].Sdk;
         var imports = Build.Files(run, "import");
+        var evaluated = Build.Files(run, "evaluated").Where(File.Exists).ToList();
         imports.UnionWith(Responses(root));
         // Package folders never change once written, nor does an SDK: their size and time say enough.
         var immutable = projects.Select(p => p.Packages).OfType<string>().Select(Path.TrimEndingDirectorySeparator)
             .Append(Path.GetDirectoryName(Path.GetDirectoryName(sdk))!).ToHashSet(Paths.Comparer);
         var folders = projects.Select(p => p.Folder).Distinct(Paths.Comparer).ToList();
-        var own = projects.SelectMany(p => p.Own).Where(o => !folders.Any(f => Paths.Comparer.Equals(f, o) || Paths.IsUnder(f, o))).ToHashSet(Paths.Comparer);
+        var own = projects.SelectMany(p => p.Own).Append(output).Where(o => !folders.Any(f => Paths.Comparer.Equals(f, o) || Paths.IsUnder(f, o))).ToHashSet(Paths.Comparer);
         // Of what a build writes itself, only NuGet's choice can bring news.
-        var inputs = projects.SelectMany(p => p.Inputs).Concat(imports).Concat(Build.Files(run, "probe")).Concat(Build.Files(run, "content")).Where(i => !own.Any(o => Paths.IsUnder(i, o)))
+        var inputs = projects.SelectMany(p => p.Inputs).Concat(imports).Concat(evaluated).Concat(Build.Files(run, "probe")).Concat(Build.Files(run, "content")).Where(i => !own.Any(o => Paths.IsUnder(i, o)))
             .Concat(projects.Select(p => p.Restored).OfType<string>()).ToHashSet(Paths.Comparer);
-        var files = imports.Concat(projects.Select(p => p.File)).Distinct(Paths.Comparer).AsParallel().Where(File.Exists).Select(f => (Path: f, Text: File.ReadAllText(f))).ToList();
+        var files = imports.Concat(evaluated).Concat(projects.Select(p => p.File)).Distinct(Paths.Comparer).AsParallel().Where(File.Exists).Select(f => (Path: f, Text: File.ReadAllText(f))).ToList();
         var installed = Path.GetDirectoryName(Path.GetDirectoryName(sdk))!;
         var step = files.Where(f => !Paths.IsUnder(f.Path, installed) && !own.Any(o => Paths.IsUnder(f.Path, o)) && !Paths.IsUnder(f.Path, Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)))
             .Select(f => Globs.Step(f.Path, f.Text, immutable.Any(i => Paths.IsUnder(f.Path, i))) is { } name ? $"'{name}' in {Path.GetFileName(f.Path)}" : null).FirstOrDefault(n => n is not null) ?? Build.Reader(run);
@@ -85,6 +87,9 @@ internal static class Stamps
 {
     private const string Absent = "-";
 
+    /// <summary>What the stamp of a folder starts with that is reached under another name already. That name's real path follows.</summary>
+    public const string Link = "link:";
+
     public const string ResponseFile = "Directory.Build.rsp";
 
     // MSBuild, NuGet and the compiler look for these beside a project and in every folder above it.
@@ -101,14 +106,14 @@ internal static class Stamps
     {
         var files = new HashSet<string>(scope.Inputs, Paths.Comparer);
         var stamps = new Dictionary<string, string>(StringComparer.Ordinal);
-        var seen = new HashSet<string>(Paths.Comparer);
+        var seen = new Dictionary<string, string>(Paths.Comparer);
         foreach (var (folder, isDeep) in scope.Watched.Where(w => !scope.Own.Contains(w.Key) && !scope.IsOwn(w.Key)))
         {
             if (!Directory.Exists(folder)) files.Add(folder);
-            else if (isDeep) Walk(new DirectoryInfo(folder), inProject: true);
+            else if (isDeep) Walk(new DirectoryInfo(folder), Paths.Real(folder), inProject: true);
             else files.UnionWith(Directory.EnumerateFiles(folder));
         }
-        foreach (var start in scope.Folders.Append(root)) Walk(new DirectoryInfo(start), inProject: false);
+        foreach (var start in scope.Folders.Append(root)) Walk(new DirectoryInfo(start), Paths.Real(start), inProject: false);
 
         // Files that would count if they appeared.
         var parents = new HashSet<string>(Paths.Comparer);
@@ -126,13 +131,19 @@ internal static class Stamps
         if (scope.Sdk is { } sdk)
         {
             stamps["sdk:version"] = Of(Path.Combine(sdk, ".version"), isImmutable: false);
-            stamps["sdk:installed"] = Directory.Exists(sdk) ? string.Join(' ', Directory.EnumerateDirectories(Path.GetDirectoryName(sdk)!).Select(Path.GetFileName).Order(StringComparer.Ordinal)) : Absent;
+            foreach (var home in Homes(root).Append(Path.GetDirectoryName(sdk)!).Distinct(Paths.Comparer))
+                stamps["sdk:installed:" + home] = Directory.Exists(home) ? string.Join(' ', Directory.EnumerateDirectories(home).Select(Path.GetFileName).Order(StringComparer.Ordinal)) : Absent;
         }
         return stamps;
 
-        void Walk(DirectoryInfo folder, bool inProject)
+        void Walk(DirectoryInfo folder, string real, bool inProject)
         {
-            if (!seen.Add(folder.LinkTarget is null ? folder.FullName : folder.ResolveLinkTarget(returnFinalTarget: true)!.FullName)) return;
+            if (!seen.TryAdd(real, folder.FullName))
+            {
+                // Once is enough to see a change in it, and to follow no circle. That it goes by this name too can matter just as much.
+                if (!Paths.Comparer.Equals(seen[real], folder.FullName)) stamps[folder.FullName] = Link + real;
+                return;
+            }
             var entries = folder.EnumerateFileSystemInfos("*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = true }).ToList();
             var hasProject = entries.Any(e => e.Extension.EndsWith("proj", StringComparison.OrdinalIgnoreCase));
             inProject |= hasProject;
@@ -148,13 +159,33 @@ internal static class Stamps
                         continue;
                     }
                     // A project's own patterns look everywhere below it. Elsewhere a package folder or a link says nothing about the code.
-                    if (inProject || (child.Name != "node_modules" && child.LinkTarget is null)) Walk(child, inProject);
+                    if (inProject || (child.Name != "node_modules" && child.LinkTarget is null)) Walk(child, child.LinkTarget is null ? Path.Combine(real, child.Name) : Paths.Real(child.FullName), inProject);
                 }
                 else files.Add(entry.FullName);
             }
         }
 
         static bool Reaches(string pattern, string folder) => pattern.IndexOfAny(['*', '?']) is var end and >= 0 && Path.GetDirectoryName(pattern[..end] + "x") is { } start && (Paths.IsUnder(folder, start) || Paths.IsUnder(start, folder) || Paths.Comparer.Equals(start, folder));
+    }
+
+    /// <summary>Whether this file lies in a folder that is reached under two names.</summary>
+    public static bool HasTwoNames(string file, Dictionary<string, string> stamps)
+    {
+        var links = stamps.Values.Where(s => s.StartsWith(Link, StringComparison.Ordinal)).Select(s => s[Link.Length..]).ToHashSet(Paths.Comparer);
+        return links.Count > 0 && links.Any(l => Paths.IsUnder(Path.Combine(Paths.Real(Path.GetDirectoryName(file)!), Path.GetFileName(file)), l));
+    }
+
+    // Where `dotnet` looks for SDKs: beside itself, and where global.json tells it to.
+    private static IEnumerable<string> Homes(string root)
+    {
+        yield return Path.Combine(Path.GetDirectoryName(new FileInfo(Sdk.Dotnet).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? Sdk.Dotnet)!, "sdk");
+        for (var folder = root; folder is not null; folder = Path.GetDirectoryName(folder))
+        {
+            var file = Path.Combine(folder, "global.json");
+            if (!File.Exists(file)) continue;
+            foreach (Match path in Regex.Matches(Regex.Match(File.ReadAllText(file), @"""paths""\s*:\s*\[([^\]]*)\]").Groups[1].Value, @"""([^""]+)""")) yield return Path.GetFullPath(Path.Combine(path.Groups[1].Value, "sdk"), folder);
+            yield break;
+        }
     }
 
     private static readonly EnumerationOptions Everywhere = new() { AttributesToSkip = 0, IgnoreInaccessible = true, RecurseSubdirectories = true };

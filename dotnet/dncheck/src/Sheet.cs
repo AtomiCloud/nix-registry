@@ -21,7 +21,7 @@ internal enum Use
     /// <summary>On a type: a framework sets every property, private ones too, which other projects cannot see.</summary>
     Fill = 512,
 
-    /// <summary>On a type: a framework sets and reads every property.</summary>
+    /// <summary>On a type: a library sets and reads every property and public field that an object of it has.</summary>
     Track = 1024,
 }
 
@@ -64,6 +64,9 @@ internal enum Is
 
     /// <summary>A type with a member that something outside this code uses, such as a test class.</summary>
     Host = 131072,
+
+    /// <summary>It belongs to the type and not to each object of it.</summary>
+    Static = 262144,
 }
 
 internal enum Kind
@@ -104,7 +107,8 @@ internal sealed record TypeSheet(Member Self, string? Base, List<string> Constru
 /// <param name="Comments">The `// ReSharper` comments of each file: line and words.</param>
 /// <param name="Opened">Files that the code itself names, and the state they were in.</param>
 /// <param name="Symbols">The preprocessor symbols that the code asks about.</param>
-internal sealed record Sheet(string Reference, HashSet<string> Symbols, List<Finding> Lint, List<TypeSheet> Types, List<Member> Inner, Dictionary<string, int> Uses, Dictionary<string, List<(int Line, string Words)>> Comments, Dictionary<string, string> Opened)
+/// <param name="Warnings">What the compiler warns of, as a build prints it.</param>
+internal sealed record Sheet(string Reference, HashSet<string> Symbols, List<Finding> Lint, List<TypeSheet> Types, List<Member> Inner, Dictionary<string, int> Uses, Dictionary<string, List<(int Line, string Words)>> Comments, Dictionary<string, string> Opened, List<string> Warnings)
 {
     public void Save(string path)
     {
@@ -204,6 +208,7 @@ internal sealed record Sheet(string Reference, HashSet<string> Symbols, List<Fin
             Text(o.Key);
             Text(o.Value);
         });
+        All(this.Warnings, Text);
     }
 
     public static Sheet Load(string path)
@@ -233,6 +238,7 @@ internal sealed record Sheet(string Reference, HashSet<string> Symbols, List<Fin
             All(OfMember),
             All(() => KeyValuePair.Create(Text(), Number())).ToDictionary(StringComparer.Ordinal),
             All(() => KeyValuePair.Create(Text(), All(() => (Number(), Text())))).ToDictionary(StringComparer.Ordinal),
-            All(() => KeyValuePair.Create(Text(), Text())).ToDictionary(StringComparer.Ordinal));
+            All(() => KeyValuePair.Create(Text(), Text())).ToDictionary(StringComparer.Ordinal),
+            All(Text));
     }
 }

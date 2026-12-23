@@ -33,6 +33,20 @@ internal static class Lint
             .Select(d => new Finding("lint", d.Id, d.Location.SourceTree?.FilePath ?? project.File, d.Location.GetLineSpan().StartLinePosition.Line + 1, d.GetMessage()))];
     }
 
+    /// <summary>What is left of the compiler's words after the packages that know better, such as EF Core about a DbSet that nobody sets. The compiler asks them itself in a build.</summary>
+    public static async Task<ImmutableArray<Diagnostic>> Unsuppressed(CSharpCompilation compilation, ImmutableArray<Diagnostic> found, List<AnalyzerFileReference> references, Severities severities, List<AdditionalText> texts)
+    {
+        var said = found.Where(d => d.Severity >= DiagnosticSeverity.Warning && !d.IsSuppressed).Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
+        if (said.Count == 0) return found;
+        var suppressors = references.SelectMany(r => Load(r)).OfType<DiagnosticSuppressor>().Where(s => s.SupportedSuppressions.Any(r => said.Contains(r.SuppressedDiagnosticId))).ToList();
+        if (suppressors.Count == 0) return found;
+        var open = suppressors.SelectMany(s => s.SupportedSuppressions).Select(s => s.SuppressedDiagnosticId).ToHashSet(StringComparer.Ordinal);
+        var left = (await compilation.WithAnalyzers([.. suppressors], new CompilationWithAnalyzersOptions(
+            new AnalyzerOptions([.. texts], severities.Options), onAnalyzerException: null, concurrentAnalysis: true, logAnalyzerExecutionTime: false, reportSuppressedDiagnostics: false)).GetAllDiagnosticsAsync())
+            .Where(d => !d.IsSuppressed).Select(d => (d.Id, d.Location)).ToHashSet();
+        return [.. found.Where(d => !open.Contains(d.Id) || left.Contains((d.Id, d.Location)))];
+    }
+
     private static bool IsStyle(Diagnostic diagnostic) => diagnostic.Id.StartsWith("IDE", StringComparison.Ordinal);
 
     private static bool IsError(Diagnostic diagnostic) => diagnostic is { Severity: DiagnosticSeverity.Error, IsSuppressed: false };

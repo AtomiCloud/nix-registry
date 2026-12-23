@@ -667,7 +667,9 @@ style_error_in_an_edit() {
 libraries() {
   mkdir library && project library/Library.csproj '' && cp "$here/library/Library.cs" library/
   dotnet build library -c Release -o library/out -v quiet
-  project src/Lib/Lib.csproj '' '<Reference Include="Library" HintPath="../../library/out/Library.dll" />'
+  mkdir handlers && project handlers/Handlers.csproj '' && cp "$here/library/Handlers.cs" handlers/
+  dotnet build handlers -c Release -o library/out -v quiet
+  project src/Lib/Lib.csproj '' '<Reference Include="Library" HintPath="../../library/out/Library.dll" /><Reference Include="Handlers" HintPath="../../library/out/Handlers.dll" />'
   cp "$here/library/User.cs" src/Lib/ && lib 'Used.Run()'
   want 1 'DeadHidden' "all.$sln" --dead-code
   grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort >"$out.found"
@@ -871,6 +873,155 @@ used_only_by_a_test() {
   ! grep -q "\[dead-code/all\]" "$out" || fail 'the test does use it'
 }
 
+switch_of_sdk() {
+  two_sdks "$work/dotnet"
+  [ "${#sdks[@]}" -eq 2 ] || return 0
+  pin "${sdks[0]}"
+  green
+  pin "${sdks[1]}"
+  want 0 "compiler: .*${sdks[1]}" . --timing
+  grep -q "SDK ${sdks[1]}, " "$out" || fail 'the other SDK was not named'
+  no_msbuild
+  pin "${sdks[0]}" && lib 2
+  want 0 "compiler: .*${sdks[0]}" . --timing
+}
+
+# What dncheck remembers must never be what stops it.
+unusable_memory() {
+  green
+  for sheet in "$XDG_CACHE_HOME"/dncheck/*/sheets/*.sheet; do
+    if grep -q "$PWD" "$(dirname "$sheet")/../owner"; then : >"$sheet"; fi
+  done
+  echo '// edited' >>src/App/Program.cs
+  want 0 'starts again' .
+  want 0 '!starts again' .
+}
+
+folder_under_two_names() {
+  no_links "${FUNCNAME[0]}" && return 0
+  settings '<ImplicitUsings>disable</ImplicitUsings>'
+  mkdir src/Lib/Models && ln -s ../Lib/Models src/App/Models
+  printf 'internal static class M\n{\n    internal static int A() => 1;\n}\n' >src/Lib/Models/M.cs
+  lib 'M.A()' && printf 'namespace App;\n\npublic static class Program\n{\n    public static int Main() => Lib.Calc.One() + M.A();\n}\n' >src/App/Program.cs
+  green
+  printf 'internal static class U\n{\n    internal static int B() => 2;\n}\n' >src/Lib/Models/U.cs && lib 'M.A() + U.B()'
+  sed 's/M.A();/M.A() + U.B();/' src/App/Program.cs >"$work/two.txt" && cat "$work/two.txt" >src/App/Program.cs
+  green
+  rm src/App/Models
+  want 3 'build failed' .
+  ln -s ../Lib/Models src/App/Models
+  green
+}
+
+warnings_are_shown() {
+  printf 'namespace Lib;\n\npublic static class Calc\n{\n    public static int One() => Environment.GetEnvironmentVariable("x").Length;\n}\n' >src/Lib/Calc.cs
+  want 0 'src/Lib/Calc.cs(5,32): warning CS8602: ' .
+  want 0 'no issues found, 1 compiler warning' . --no-build
+  want 0 'warning CS8602' . --lint
+  settings '<TreatWarningsAsErrors>true</TreatWarningsAsErrors>'
+  want 3 'error CS8602' .
+  settings '<NoWarn>CS8602</NoWarn>'
+  want 0 '!CS8602' .
+}
+
+# A package can know better than the compiler, as EF Core does about a DbSet that nobody sets.
+warnings_that_a_package_takes_back() {
+  mkdir know
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  project know/Know.csproj '' '<Reference Include="Microsoft.CodeAnalysis" HintPath="$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.dll" Private="false" />'
+  cat >know/Know.cs <<'EOF'
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
+
+[DiagnosticAnalyzer(LanguageNames.CSharp)]
+public class Know : DiagnosticSuppressor
+{
+    private static readonly SuppressionDescriptor Set = new("KN1", "CS8618", "set elsewhere");
+    public override ImmutableArray<SuppressionDescriptor> SupportedSuppressions => [Set];
+    public override void ReportSuppressions(SuppressionAnalysisContext context)
+    {
+        foreach (var one in context.ReportedDiagnostics.Where(d => d.GetMessage().Contains("Known"))) context.ReportSuppression(Suppression.Create(Set, one));
+    }
+}
+EOF
+  dotnet build know -c Release -o know/out -v quiet
+  project src/Lib/Lib.csproj '' '<Analyzer Include="../../know/out/Know.dll" />'
+  printf 'namespace Lib;\n\npublic class Row\n{\n    public string Known { get; set; }\n}\n' >src/Lib/Row.cs
+  want 1 '!CS8618' . --dead-code
+  settings '<TreatWarningsAsErrors>true</TreatWarningsAsErrors>'
+  want 1 '!CS8618' . --dead-code
+  sed 's/Known/Other/' src/Lib/Row.cs >"$work/row.txt" && cat "$work/row.txt" >src/Lib/Row.cs
+  want 3 CS8618 .
+}
+
+web() { # <what it registers> <more code>
+  sed 's/Microsoft.NET.Sdk"/Microsoft.NET.Sdk.Web"/' src/App/App.csproj >"$work/${FUNCNAME[1]}.txt" && cat "$work/${FUNCNAME[1]}.txt" >src/App/App.csproj
+  printf 'using App;\nusing Microsoft.AspNetCore.Mvc;\n\nvar builder = WebApplication.CreateBuilder(args);\n%b\nvar app = builder.Build();\nConsole.WriteLine(Lib.Calc.One());\napp.Run();\n' "$1" >src/App/Program.cs
+}
+
+api_controller() {
+  web 'builder.Services.AddControllers();'
+  printf 'using Microsoft.AspNetCore.Mvc;\n\nnamespace App;\n\n[ApiController]\n[Route("a")]\npublic class AController : ControllerBase\n{\n    [HttpGet]\n    public int Get() => 1;\n\n    public int NoVerb() => 1;\n\n    [NonAction]\n    public int DeadHelper() => 2;\n\n    public static int DeadStatic() => 3;\n\n    public int DeadSize { get; set; }\n}\n\n[ApiController]\npublic class BController\n{\n    [HttpGet("b")]\n    public int Get() => 1;\n\n    public int DeadWithoutRoute() => 1;\n}\n' >src/App/Api.cs
+  want 1 DeadWithoutRoute . --dead-code
+  [ "$(grep -c 'dead-code/all' "$out")" -eq 4 ] && [ "$(grep 'dead-code/all' "$out" | grep -vc Dead)" -eq 0 ] || fail 'the four that start with Dead, and no other'
+}
+
+controller_by_name() {
+  web ''
+  printf 'namespace App;\n\npublic class MotorController\n{\n    public int Turn(int speed) => speed;\n}\n' >src/App/Motor.cs
+  want 1 "'MotorController' is never used" . --dead-code
+  web 'builder.Services.AddControllers();'
+  green . --dead-code
+}
+
+# Options and JSON: the program names the type once, and a library makes it, with all that it holds.
+made_from_settings() {
+  web 'Console.WriteLine(builder.Configuration.GetSection("a").Get<Mail>()?.Hosts.Count);\nbuilder.Services.Configure<Shop>(builder.Configuration.GetSection("b"));\nbuilder.Services.AddOptions<Bank>().Bind(builder.Configuration.GetSection("c"));\nvar bound = new Bound();\nbuilder.Configuration.Bind(bound);\nConsole.WriteLine(builder.Configuration.GetSection("d").Get(typeof(ByType)));'
+  printf 'namespace App;\n\npublic class Mail\n{\n    public List<Server> Hosts { get; set; } = [];\n}\n\npublic class Server\n{\n    public string? Name { get; set; }\n\n    public int DeadMethod() => 1;\n}\n\npublic class Shop\n{\n    public int Size { get; set; }\n}\n\npublic class Bank\n{\n    public int Rate { get; set; }\n}\n\npublic class Bound\n{\n    public int Value { get; set; }\n}\n\npublic class ByType\n{\n    public int Number { get; set; }\n}\n' >src/App/Options.cs
+  want 1 DeadMethod . --dead-code
+  [ "$(grep -c 'dead-code/all' "$out")" -eq 1 ] || fail 'only DeadMethod is dead'
+}
+
+# A project of Microsoft.Build.Traversal compiles nothing itself. That package cannot be downloaded here, so this one does what it does.
+traversal() {
+  rm "all.$sln"
+  export NUGET_PACKAGES="$work/${FUNCNAME[0]}.packages"
+  mkdir -p "$NUGET_PACKAGES/traversal"
+  # shellcheck disable=SC2016 # MSBuild reads the variables
+  echo '<Project InitialTargets="SkipProjects"><PropertyGroup><TraversalProjectNames>dirs.proj</TraversalProjectNames></PropertyGroup><Import Project="$(MSBuildToolsPath)/Microsoft.Common.targets" /><Target Name="SkipProjects"><ItemGroup><NotThere Include="@(ToSkip)" Condition="!Exists('"'%(ToSkip.Identity)'"')" /></ItemGroup></Target><Target Name="Build"><MSBuild Projects="@(ProjectReference)" Targets="Build" /></Target></Project>' >"$NUGET_PACKAGES/traversal/Sdk.targets"
+  # shellcheck disable=SC2016 # MSBuild reads the variables
+  echo '<Project><Import Project="$(MSBuildExtensionsPath)/$(MSBuildToolsVersion)/Microsoft.Common.props" /><ItemGroup><ProjectReference Include="src/*/*.csproj" /></ItemGroup><Import Project="$(NUGET_PACKAGES)/traversal/Sdk.targets" /></Project>' >dirs.proj
+  green
+  no_msbuild
+  mkdir src/New && project src/New/New.csproj '' && dead src/New/Dead.cs New Dead
+  want 1 "'Dead' is never used" .
+  echo broken >>src/New/Dead.cs
+  want 3 'build failed' .
+}
+
+plain_words() {
+  want 0 'usage: dncheck' --help
+  want 2 "does not know '--nonsense'" --nonsense
+  # Whoever may do everything can read this too.
+  [ -z "$(command -v cygpath)" ] && [ "$(id -u)" -ne 0 ] || return 0
+  chmod 000 src/Lib/Calc.cs
+  want 2 'Calc.cs' .
+  ! grep -q '   at ' "$out" || fail 'a stack trace says nothing to a reader'
+  chmod 644 src/Lib/Calc.cs
+  green
+}
+
+default_rules() {
+  printf 'namespace Lib;\n\npublic readonly record struct Money(int Value)\n{\n    public static Money operator +(Money a, Money b) => new(a.Value + b.Value);\n\n    public static implicit operator Money(int value) => new(value);\n\n    public int Twice => this.Value * 2;\n}\n' >src/Lib/Money.cs
+  green . --lint
+  printf '[*.cs]\ncsharp_style_expression_bodied_operators = false:silent\ncsharp_style_expression_bodied_properties = false:silent\n' >.editorconfig
+  green . --lint
+  printf '[*.cs]\ncsharp_style_expression_bodied_operators = false:suggestion\n' >.editorconfig
+  want 1 'Money.cs:5: \[lint\] IDE0024' . --lint
+  ! grep -q IDE0025 "$out" || fail 'nobody asked for IDE0025'
+}
+
 used_code() {
   cp "$here/used/Lib.cs" src/Lib/Used.cs
   lib 'Used.Run()'
@@ -897,7 +1048,8 @@ environment_in_a_response_file no_build_after_a_delete killed_with_a_build_runni
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending log_beside_the_code own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
-file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_needs_no_build internals edited_while_running two_at_once used_code"
+file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_needs_no_build internals edited_while_running two_at_once used_code
+switch_of_sdk unusable_memory folder_under_two_names warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules"
 failed=0
 batch=()
 finish() {

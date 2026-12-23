@@ -35,7 +35,7 @@ Lib/Dead.cs:162: [dead-code/production] UnusedType.Global: Type 'S16SelfOnly' is
 Lib/Dead.cs:16: [dead-code/all] UnusedMember.Local: Field 's04UnusedField' is never used
 Lib/Dead.cs:16: [dead-code/production] UnusedMember.Local: Field 's04UnusedField' is never used
 Lib/Dead.cs:16: [lint] IDE0044: Make field readonly
-Lib/Dead.cs:16: [lint] IDE0051: Private member 'S04Members.s04UnusedField' is unused
+Lib/Dead.cs:16: [lint] IDE0051: Private member 'S04Members.s04UnusedField' is unused # SDK 8
 Lib/Dead.cs:17: [dead-code/all] NotAccessedField.Local: Field 's04WriteOnly' is assigned but never read
 Lib/Dead.cs:17: [dead-code/production] NotAccessedField.Local: Field 's04WriteOnly' is assigned but never read
 Lib/Dead.cs:17: [lint] IDE0044: Make field readonly
@@ -71,7 +71,7 @@ Lib/Dead.cs:48: [dead-code/all] UnusedMember.Global: Method 'S04Recursive' is ne
 Lib/Dead.cs:48: [dead-code/production] UnusedMember.Global: Method 'S04Recursive' is never used
 Lib/Dead.cs:50: [dead-code/all] UnusedMember.Local: Method 'S04UnusedPrivate' is never used
 Lib/Dead.cs:50: [dead-code/production] UnusedMember.Local: Method 'S04UnusedPrivate' is never used
-Lib/Dead.cs:50: [lint] IDE0051: Private member 'S04Members.S04UnusedPrivate' is unused
+Lib/Dead.cs:50: [lint] IDE0051: Private member 'S04Members.S04UnusedPrivate' is unused # SDK 8
 Lib/Dead.cs:52: [dead-code/all] UnusedTypeParameter: Type parameter 'S04UnusedT' is never used
 Lib/Dead.cs:52: [dead-code/production] UnusedTypeParameter: Type parameter 'S04UnusedT' is never used
 Lib/Dead.cs:59: [dead-code/all] UnusedMember.Global: Method 'S05OnlyImplemented' is never used
@@ -94,18 +94,13 @@ Lib/Style.cs:10: [lint] IDE0028: Collection initialization can be simplified
 Lib/Style.cs:10: [lint] IDE0090: 'new' expression can be simplified
 Lib/Style.cs:12: [dead-code/all] UnusedMember.Global: Property 'Counter' is never used
 Lib/Style.cs:12: [dead-code/production] UnusedMember.Global: Property 'Counter' is never used
-Lib/Style.cs:12: [lint] IDE0025: Use expression body for property
 Lib/Style.cs:14: [dead-code/all] UnusedMember.Global: Method 'A' is never used
 Lib/Style.cs:14: [dead-code/production] UnusedMember.Global: Method 'A' is never used
 Lib/Style.cs:17: [lint] IDE0019: Use pattern matching
 Lib/Style.cs:19: [lint] IDE0020: Use pattern matching
 Lib/Style.cs:20: [lint] IDE0018: Variable declaration can be inlined
 Lib/Style.cs:23: [lint] IDE0017: Object initialization can be simplified
-Lib/Style.cs:24: [lint] IDE0017: Object initialization can be simplified # SDK 8 10
-Lib/Style.cs:25: [lint] IDE0017: Object initialization can be simplified # SDK 8 10
 Lib/Style.cs:26: [lint] IDE0028: Collection initialization can be simplified
-Lib/Style.cs:27: [lint] IDE0028: Collection initialization can be simplified
-Lib/Style.cs:28: [lint] IDE0028: Collection initialization can be simplified
 Lib/Style.cs:29: [lint] IDE0029: Null check can be simplified
 Lib/Style.cs:2: [lint] IDE0005: Using directive is unnecessary.
 Lib/Style.cs:30: [lint] IDE0031: Null check can be simplified
@@ -125,7 +120,6 @@ Lib/Style.cs:47: [lint] IDE0062: Local function can be made static
 Lib/Style.cs:48: [lint] IDE0180: Use tuple to swap values
 Lib/Style.cs:49: [lint] IDE1005: Delegate invocation can be simplified.
 Lib/Style.cs:4: [lint] IDE0130: Namespace "Lib.Style" does not match folder structure, expected "Lib"
-Lib/Style.cs:50: [lint] IDE0082: 'typeof' can be converted to 'nameof'
 Lib/Style.cs:53: [dead-code/all] UnusedAutoPropertyAccessor.Global: Getter of 'X' is never used
 Lib/Style.cs:53: [dead-code/all] UnusedAutoPropertyAccessor.Global: Getter of 'Y' is never used
 Lib/Style.cs:53: [dead-code/production] UnusedAutoPropertyAccessor.Global: Getter of 'X' is never used

@@ -15,6 +15,7 @@ internal sealed class Usage
     private readonly Compilation compilation;
     private readonly bool conversions;
     private readonly Web web;
+    private readonly Libraries libraries;
     private readonly ConcurrentDictionary<SyntaxTree, bool> walked = new();
     private readonly ConcurrentDictionary<string, int> uses = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Member> inner = new(StringComparer.Ordinal);
@@ -22,7 +23,8 @@ internal sealed class Usage
     public Usage(Compilation compilation, Names names, Declarations declarations)
     {
         (this.compilation, this.names, this.declarations) = (compilation, names, declarations);
-        this.web = Web.In(compilation);
+        this.web = new Web(compilation);
+        this.libraries = new Libraries(compilation, names);
         // Asking for the conversion of every expression is slow, and most solutions declare none.
         this.conversions = compilation.References.Select(compilation.GetAssemblyOrModuleSymbol).OfType<IAssemblySymbol>().Append(compilation.Assembly)
             .Any(a => names.IsOurs(a.GlobalNamespace) && HasConversion(a.GlobalNamespace));
@@ -91,7 +93,7 @@ internal sealed class Usage
         private readonly SemanticModel model;
         private readonly Reach reach;
         private readonly Stack<ISymbol> inside = new();
-        private readonly HashSet<ISymbol> frameworkTypes = new(SymbolEqualityComparer.Default);
+        private readonly HashSet<(string Type, Use How)> frameworkTypes = [];
 
         public Walker(Usage usage, Names names, SemanticModel model)
             : base(SyntaxWalkerDepth.Node)
@@ -99,7 +101,7 @@ internal sealed class Usage
             this.usage = usage;
             this.names = names;
             this.model = model;
-            this.reach = new Reach(model, names, usage, type => this.CreatedByFramework(type, members: true));
+            this.reach = new Reach(model, names, usage, usage.libraries, this.CreatedByFramework);
         }
 
         public override void Visit(SyntaxNode? node)
@@ -125,7 +127,7 @@ internal sealed class Usage
             if (declared is IPropertySymbol property && Web.Fills(property) is not Use.None and var fills)
             {
                 this.usage.Add(property, fills);
-                this.CreatedByFramework(property.Type, members: true);
+                this.CreatedByFramework(property.Type, Use.Fill);
             }
             switch (node)
             {
@@ -150,9 +152,6 @@ internal sealed class Usage
                     && (type.ParameterList is not null || symbol.InstanceConstructors.Any(c => c.IsImplicitlyDeclared)):
                     this.ImplicitBase(symbol);
                     break;
-                case MethodDeclarationSyntax when declared is IMethodSymbol { DeclaringSyntaxReferences.Length: > 0 } method:
-                    if (IsAction(method)) foreach (var parameter in method.Parameters) this.CreatedByFramework(parameter.Type, members: true);
-                    break;
                 default: break;
             }
         }
@@ -169,11 +168,11 @@ internal sealed class Usage
             var fillsAll = Web.FillsAll(part, type);
             for (var t = type; t is not null && this.names.IsOurs(t); t = t.BaseType)
             {
-                foreach (var method in t.GetMembers().OfType<IMethodSymbol>().Where(m => Web.Calls(part, m))) this.CalledByWeb(method);
+                foreach (var method in t.GetMembers().OfType<IMethodSymbol>().Where(m => Web.Calls(part, type, m))) this.CalledByWeb(method);
                 foreach (var property in t.GetMembers().OfType<IPropertySymbol>().Where(p => fillsAll && p is { IsStatic: false, SetMethod.DeclaredAccessibility: Accessibility.Public }))
                 {
                     this.usage.Add(property, Use.Write | Use.Framework);
-                    this.CreatedByFramework(property.Type, members: true);
+                    this.CreatedByFramework(property.Type, Use.Fill);
                 }
             }
         }
@@ -182,7 +181,7 @@ internal sealed class Usage
         private void CalledByWeb(IMethodSymbol method)
         {
             this.usage.Add(method, Use.Call | Use.ResultUsed | Use.Mention | Use.Framework);
-            foreach (var parameter in method.Parameters) this.CreatedByFramework(parameter.Type, members: true);
+            foreach (var parameter in method.Parameters) this.CreatedByFramework(parameter.Type, Use.Fill);
             this.reach.Reply(method.ReturnType);
         }
 
@@ -202,24 +201,18 @@ internal sealed class Usage
             foreach (var member in members.SelectMany(n => this.model.LookupSymbols(at, type, n, includeReducedExtensionMethods: true))) this.Record(member, Use.Call | Use.ResultUsed | Use.Read);
         }
 
-        // ASP.NET builds the arguments of controller actions from the request.
-        private static bool IsAction(IMethodSymbol method)
+        // From outside data, with all that the data can hold.
+        private void CreatedByFramework(ITypeSymbol type, Use how)
         {
-            if (method is not { DeclaredAccessibility: Accessibility.Public, IsStatic: false }) return false;
-            for (var type = method.ContainingType; type is not null; type = type.BaseType)
+            if (type is IArrayTypeSymbol array) this.CreatedByFramework(array.ElementType, how);
+            if (type is not INamedTypeSymbol named) return;
+            foreach (var argument in named.TypeArguments) this.CreatedByFramework(argument, how);
+            if (this.names.Of(named) is not { } name || !this.frameworkTypes.Add((name, how))) return;
+            this.usage.Add(named, Use.Create | Use.Mention | how);
+            for (var t = named; t is not null && this.names.IsOurs(t); t = t.BaseType)
             {
-                if (type.Name == "ControllerBase" || type.GetAttributes().Any(a => a.AttributeClass?.Name is "ApiControllerAttribute" or "ControllerAttribute")) return true;
+                foreach (var property in t.GetMembers().OfType<IPropertySymbol>().Where(p => p is { IsStatic: false, DeclaredAccessibility: Accessibility.Public })) this.CreatedByFramework(property.Type, how);
             }
-            return false;
-        }
-
-        private void CreatedByFramework(ITypeSymbol type, bool members)
-        {
-            if (type is IArrayTypeSymbol array) this.CreatedByFramework(array.ElementType, members);
-            if (type is not INamedTypeSymbol named || !this.frameworkTypes.Add(named)) return;
-            foreach (var argument in named.TypeArguments) this.CreatedByFramework(argument, members);
-            if (!this.names.IsOurs(named)) return;
-            this.usage.Add(named, Use.Create | Use.Mention | (members ? Use.Fill : Use.None));
         }
 
         // .NET marks type parameters whose constructors or members a framework reaches by reflection
@@ -239,11 +232,11 @@ internal sealed class Usage
                     .Where(a => a.AttributeClass?.Name == "DynamicallyAccessedMembersAttribute" && a.ConstructorArguments.Length == 1)
                     .Select(a => Convert.ToInt32(a.ConstructorArguments[0].Value, System.Globalization.CultureInfo.InvariantCulture)).FirstOrDefault();
                 const int Constructors = 0x1 | 0x3 | 0x4, Methods = 0x8, Properties = 0x200;
-                // Known creators that carry no marks.
-                var fills = symbol is IMethodSymbol { ContainingType.Name: "JsonSerializer", Name: "Deserialize" or "DeserializeAsync" }
-                    or IMethodSymbol { ContainingType.Name: "HttpContentJsonExtensions" or "HttpClientJsonExtensions", Name: "ReadFromJsonAsync" or "GetFromJsonAsync" or "ReadFromJsonAsAsyncEnumerable" or "GetFromJsonAsAsyncEnumerable" };
-                if (fills || symbol is IMethodSymbol { ContainingType.Name: "FilterCollection" }) marks |= Constructors;
-                if ((marks & Constructors) == 0 && !parameters[i].HasConstructorConstraint) continue;
+                // A mark on the parameter says all, unless one on the method says that there is more.
+                var makes = symbol is IMethodSymbol made && (marks == 0 || Libraries.Reflects(made)) && this.usage.libraries.Makes(made.ReducedFrom ?? made.OriginalDefinition, parameters[i]);
+                if (symbol is IMethodSymbol { ContainingType.Name: "FilterCollection" }) marks |= Constructors;
+                if ((marks & Constructors) == 0 && !parameters[i].HasConstructorConstraint && !makes) continue;
+                if (makes && !Web.IsComponent(argument)) this.CreatedByFramework(argument, Use.Track);
                 if (!this.names.IsOurs(argument)) continue;
                 // Blazor creates it and sets what has an attribute for that, but calls none of its methods.
                 if (Web.IsComponent(argument))
@@ -251,7 +244,7 @@ internal sealed class Usage
                     this.usage.Add(argument, Use.Create | Use.Mention);
                     continue;
                 }
-                this.usage.Add(argument, Use.Create | Use.Mention | ((marks & Properties) != 0 || fills ? Use.Track : Use.None));
+                this.usage.Add(argument, Use.Create | Use.Mention | ((marks & Properties) != 0 ? Use.Track : Use.None));
                 if ((marks & Methods) == 0) continue;
                 var isMiddleware = symbol.Name == "UseMiddleware";
                 for (var t = argument; t is not null && this.names.IsOurs(t); t = t.BaseType)
@@ -348,6 +341,7 @@ internal sealed class Usage
                 this.Record(constructor, Use.Call | Use.ResultUsed);
                 this.Record(constructor.ContainingType, Use.Create | Use.Mention);
                 if (Frameworks.NamesMember(constructor.ContainingType.Name)) this.NamedMember(node);
+                if (!this.names.IsOurs(constructor)) this.reach.Given(constructor, node.ArgumentList?.Arguments.Select(a => a.Expression) ?? []);
             }
             base.VisitAttribute(node);
         }
@@ -562,7 +556,13 @@ internal sealed class Usage
 
         private void Creation(BaseObjectCreationExpressionSyntax node)
         {
-            this.Record(this.model.GetSymbolInfo(node).Symbol, Use.Call | Use.ResultUsed);
+            var constructor = this.model.GetSymbolInfo(node).Symbol as IMethodSymbol;
+            this.Record(constructor, Use.Call | Use.ResultUsed);
+            if (constructor is not null && !this.names.IsOurs(constructor))
+            {
+                this.reach.Given(constructor, node.ArgumentList?.Arguments.Select(a => a.Expression) ?? []);
+                this.reach.GivenAsObject(constructor, node);
+            }
             var type = this.model.GetTypeInfo(node).Type;
             this.Record(type, Use.Create | Use.Mention);
             if (type is INamedTypeSymbol result && !this.names.IsOurs(result) && Web.IsResult(result) && node.ArgumentList is { Arguments: [var value, ..] }) this.reach.Reply(this.model.GetTypeInfo(value.Expression).Type);

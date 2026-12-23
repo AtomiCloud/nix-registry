@@ -9,7 +9,8 @@ namespace DnCheck;
 /// <param name="Files">What the answers rest on. A file that changed while they were made keeps the state it had before.</param>
 /// <param name="Taken">MSBuild cannot tell that a file with an older time has changed since.</param>
 /// <param name="Answers">One per question: the options that change the findings.</param>
-internal sealed record Memory(string Run, DateTime Taken, Scope Scope, Dictionary<string, string> Files, Dictionary<string, List<Finding>> Answers);
+/// <param name="Warnings">What the compiler warned of, as a build prints it.</param>
+internal sealed record Memory(string Run, DateTime Taken, Scope Scope, Dictionary<string, string> Files, Dictionary<string, List<Finding>> Answers, List<string> Warnings);
 
 /// <summary>The user cache folder's part for one solution and configuration. One dncheck at a time may work on a folder tree.</summary>
 internal sealed class Store : IDisposable
@@ -37,7 +38,11 @@ internal sealed class Store : IDisposable
         // A dncheck that was killed can leave its build running.
         Wait(this.Busy).Dispose();
         if (File.Exists(this.Unfinished)) this.Forget();
+        this.WasUsed = File.Exists(this.Place) || Directory.EnumerateFileSystemEntries(this.Sheets).Any();
     }
+
+    /// <summary>Whether there was anything to remember when this started.</summary>
+    public bool WasUsed { get; }
 
     private static string Home()
     {
@@ -61,6 +66,13 @@ internal sealed class Store : IDisposable
     public void Forget()
     {
         if (Directory.Exists(this.Output)) Directory.Delete(this.Output, recursive: true);
+    }
+
+    /// <summary>Forgets everything about this solution.</summary>
+    public void Clear()
+    {
+        Directory.Delete(this.folder, recursive: true);
+        Directory.CreateDirectory(this.Sheets);
     }
 
     private string Sheets => Path.Combine(this.folder, "sheets");

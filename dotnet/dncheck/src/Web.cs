@@ -6,14 +6,15 @@ namespace DnCheck;
 /// What ASP.NET Core finds by itself, by the conventions of its own code: which classes it creates, which of their methods it calls and which properties it sets.
 /// A member that no convention names is checked like any other.
 /// </summary>
-/// <param name="hasMvc">MVC goes by the name alone, but only where there is MVC.</param>
-internal sealed class Web(bool hasMvc)
+internal sealed class Web(Compilation compilation)
 {
     private const string Namespace = "Microsoft.AspNetCore";
 
     private static readonly string[] Verbs = ["Get", "Post", "Put", "Delete", "Patch", "Head", "Options"];
 
-    public static Web In(Compilation compilation) => new(compilation.GetTypeByMetadataName(Namespace + ".Mvc.ControllerAttribute") is not null);
+    // MVC goes by the end of the name alone, but only where there is MVC: a class that is one by its base, or a call that brings it.
+    private readonly Lazy<bool> hasMvc = new(() => compilation.GetTypeByMetadataName(Namespace + ".Mvc.ControllerAttribute") is not null
+        && compilation.SyntaxTrees.Any(t => t.GetRoot().DescendantTokens().Any(n => n.ValueText is "ControllerBase" or "Controller" or "ApiController" or "ViewComponent" or "AddMvc" or "AddMvcCore" or "AddControllers" or "AddControllersWithViews" or "AddRazorPages")));
 
     public enum Part
     {
@@ -34,23 +35,40 @@ internal sealed class Web(bool hasMvc)
         if (type.DeclaredAccessibility != Accessibility.Public || type.ContainingType is not null) return Part.None;
         if (type.AllInterfaces.Any(i => Is(i, "ITagHelper"))) return Part.TagHelper;
         if (HasOrInherits(type, "PageModelAttribute")) return Part.Page;
-        if (((hasMvc && type.Name.EndsWith("ViewComponent", StringComparison.OrdinalIgnoreCase)) || HasOrInherits(type, "ViewComponentAttribute")) && !HasOrInherits(type, "NonViewComponentAttribute")) return Part.ViewComponent;
-        if (((hasMvc && type.Name.EndsWith("Controller", StringComparison.OrdinalIgnoreCase)) || HasOrInherits(type, "ControllerAttribute")) && !HasOrInherits(type, "NonControllerAttribute")) return Part.Controller;
+        if (((type.Name.EndsWith("ViewComponent", StringComparison.OrdinalIgnoreCase) && this.hasMvc.Value) || HasOrInherits(type, "ViewComponentAttribute")) && !HasOrInherits(type, "NonViewComponentAttribute")) return Part.ViewComponent;
+        if (((type.Name.EndsWith("Controller", StringComparison.OrdinalIgnoreCase) && this.hasMvc.Value) || HasOrInherits(type, "ControllerAttribute")) && !HasOrInherits(type, "NonControllerAttribute")) return Part.Controller;
         return Part.None;
     }
 
     /// <summary>Whether it calls this method of such a class, or of one that the class derives from.</summary>
-    public static bool Calls(Part part, IMethodSymbol method)
+    public static bool Calls(Part part, INamedTypeSymbol type, IMethodSymbol method)
     {
         if (method is not { MethodKind: MethodKind.Ordinary, DeclaredAccessibility: Accessibility.Public, IsStatic: false, IsAbstract: false, IsGenericMethod: false }) return false;
         return part switch
         {
-            Part.Controller => !Has(method, "NonActionAttribute") && !(method.Name == "Dispose" && method.Parameters.IsEmpty),
+            Part.Controller => !Has(method, "NonActionAttribute") && !(method.Name == "Dispose" && method.Parameters.IsEmpty) && (HasRoute(type, method) || !IsApi(type)),
             Part.Page => !Has(method, "NonHandlerAttribute") && Verbs.Any(v => method.Name.StartsWith("On" + v, StringComparison.Ordinal) && (method.Name.Length == v.Length + 2 || !char.IsLower(method.Name[v.Length + 2]))),
             Part.ViewComponent => method.Name is "Invoke" or "InvokeAsync",
             _ => false,
         };
     }
+
+    // An API controller has no route by its name. With none given, the program does not even start.
+    private static bool HasRoute(INamedTypeSymbol type, IMethodSymbol method)
+    {
+        static bool Gives(ISymbol symbol) => symbol.GetAttributes().Any(a => a.AttributeClass?.AllInterfaces.Any(i => i.Name == "IRouteTemplateProvider") == true);
+        for (var m = method; m is not null; m = m.OverriddenMethod)
+        {
+            if (Gives(m)) return true;
+        }
+        for (var t = type; t is not null; t = t.BaseType)
+        {
+            if (Gives(t)) return true;
+        }
+        return false;
+    }
+
+    private static bool IsApi(INamedTypeSymbol type) => HasOrInherits(type, "ApiControllerAttribute") || type.ContainingAssembly.GetAttributes().Any(a => a.AttributeClass is { } own && Derives(own, "ApiControllerAttribute"));
 
     /// <summary>What it does with a property: set it from a request, a service, markup or the state it kept, and for some also read it again.</summary>
     public static Use Fills(IPropertySymbol property)
@@ -87,7 +105,7 @@ internal sealed class Web(bool hasMvc)
     {
         for (var t = type; t is not null; t = t.BaseType)
         {
-            if (t.GetAttributes().Any(a => Is(a.AttributeClass, attribute))) return true;
+            if (t.GetAttributes().Any(a => a.AttributeClass is { } own && Derives(own, attribute))) return true;
         }
         return false;
     }

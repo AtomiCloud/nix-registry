@@ -33,6 +33,28 @@ solution() {
     printf 'Microsoft Visual Studio Solution File, Format Version 12.00%s\nGlobal\nGlobalSection(SolutionConfigurationPlatforms) = preSolution\nRelease|Any CPU = Release|Any CPU\nDebug|Any CPU = Debug|Any CPU\nEndGlobalSection\nGlobalSection(ProjectConfigurationPlatforms) = postSolution%s\nEndGlobalSection\nEndGlobal\n' "$projects" "$builds" >"$file"
   fi
 }
+# A dotnet folder with two SDKs that this dncheck works with, as `dotnet` from now on: sdks has their versions. Not where there are no links.
+sdks=()
+two_sdks() { # <folder for it, if there is only one>
+  local home one
+  home="$(dirname "$(dirname "$(dotnet --list-sdks | grep "^$sdk " | sed 's/.*\[\(.*\)\]/\1/' || true)/$sdk")")"
+  while read -r one; do
+    case "$one" in "$sdk" | 8.0.[123]*) ;; "${sdk%%.*}".*) sdks=("$sdk" "$one") ;; esac
+  done < <(dotnet --list-sdks | cut -d' ' -f1)
+  [ "${#sdks[@]}" -eq 0 ] || return 0
+  mkdir "$1" && cp "$home/dotnet" "$1/" 2>/dev/null || return 0
+  for one in "$home"/*; do
+    case "$(basename "$one")" in dotnet | sdk) ;; *) ln -s "$one" "$1/" && [ -L "$1/$(basename "$one")" ] || return 0 ;; esac
+  done
+  # The second is the first by another name. `dotnet` follows a link to the folder or to its own files, so these are copies.
+  mkdir -p "$1/sdk/${sdk%??}98" && ln -s "$home/sdk/$sdk" "$1/sdk/$sdk"
+  for one in "$home/sdk/$sdk"/* "$home/sdk/$sdk/.version"; do
+    if [ -d "$one" ]; then ln -s "$one" "$1/sdk/${sdk%??}98/"; else cp "$one" "$1/sdk/${sdk%??}98/"; fi
+  done
+  sdks=("$sdk" "${sdk%??}98")
+  export PATH="$1:$PATH" DOTNET_ROOT="$1"
+}
+pin() { echo "{ \"sdk\": { \"version\": \"$1\", \"rollForward\": \"disable\" } }" >global.json; }
 generator() { # what it writes, and when
   mkdir -p src/Gen
   # shellcheck disable=SC2016 # MSBuild reads the variable

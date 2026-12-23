@@ -94,7 +94,7 @@ internal sealed class DeadCode
         if (use == Use.None) return;
         for (var t = type; t is not null; t = t.Base is { } b ? types.GetValueOrDefault(this.Known(b)) : null)
         {
-            foreach (var property in t.Members.Where(m => m.Kind == Kind.Property)) this.Add(property.Id, use);
+            foreach (var member in t.Members.Where(m => !m.Is.HasFlag(Is.Static)).Where(m => m.Kind == Kind.Property || (m.Kind == Kind.Field && m.Is.HasFlag(Is.Public) && (use & Use.Read) != 0))) this.Add(member.Id, use);
         }
     }
 

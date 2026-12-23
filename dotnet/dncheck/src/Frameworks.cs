@@ -8,7 +8,7 @@ internal static class Frameworks
     /// <summary>The name under which a scan of a project for one kind of class counts as a use.</summary>
     public static string Scan(string project, string kind) => $"scan:{project}:{kind}";
 
-    /// <summary>The kind of class that a method creates from a whole assembly.</summary>
+    /// <summary>The kind of class that a method creates from a whole assembly, where a base type does not say enough: what is internal, or takes arguments, is left out.</summary>
     public static string? ScannedBy(string method) => method switch
     {
         "ApplyConfigurationsFromAssembly" => Configuration,
@@ -29,6 +29,9 @@ internal static class Frameworks
         "JSRuntimeExtensions" or "JSObjectReferenceExtensions" or "JSInProcessRuntimeExtensions" or "IJSRuntime" or "IJSObjectReference" => method.StartsWith("Invoke", StringComparison.Ordinal),
         _ => false,
     };
+
+    /// <summary>It is made for one type, whose members it sets and reads. Only the newest .NET marks these.</summary>
+    public static bool Serializes(string type) => type is "XmlSerializer" or "DataContractSerializer" or "DataContractJsonSerializer";
 
     /// <summary>The method makes text of the objects it is given.</summary>
     public static bool Prints(string type, string method) => type switch

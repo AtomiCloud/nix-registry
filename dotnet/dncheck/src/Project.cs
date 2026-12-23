@@ -13,6 +13,14 @@ internal static class Paths
     public static bool IsUnder(string path, string folder) => path.Length > folder.Length && path[folder.Length] == Path.DirectorySeparatorChar
         && Comparer.Equals(path[..folder.Length], folder);
 
+    /// <summary>The same place with every link on the way followed.</summary>
+    public static string Real(string path)
+    {
+        if (Path.GetDirectoryName(path) is not { } parent) return path;
+        var here = Path.Combine(Real(parent), Path.GetFileName(path));
+        return new DirectoryInfo(here).ResolveLinkTarget(returnFinalTarget: true) is { } target ? Real(target.FullName) : here;
+    }
+
     public static string Shown(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
 }
 

@@ -37,6 +37,7 @@ public sealed class BuildLog : ILogger
                     if (e.BuildEventContext is { } context) this.ImportsOf(context.EvaluationId).Add(import);
                     break;
                 case ProjectEvaluationFinishedEventArgs { ProjectFile: { } project, Properties: { } properties } evaluation:
+                    this.lines.Add($"evaluated\t{project}");
                     this.Look(project, this.ImportsOf(evaluation.BuildEventContext?.EvaluationId ?? -1), properties);
                     break;
                 default: break;
@@ -64,7 +65,9 @@ public sealed class BuildLog : ILogger
         var folder = Path.GetDirectoryName(project)!;
         // What a package or the SDK looks for lies in itself or in the project folder.
         var sdk = Path.GetDirectoryName(typeof(ILogger).Assembly.Location)!;
-        var outside = new[] { values.GetValueOrDefault("NuGetPackageRoot"), Path.GetDirectoryName(Path.GetDirectoryName(sdk)) }
+        // A project that restores nothing does not know where packages are, and can have come out of one.
+        var packages = Environment.GetEnvironmentVariable("NUGET_PACKAGES") ?? Path.Combine(Environment.GetEnvironmentVariable("DOTNET_CLI_HOME") ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
+        var outside = new[] { values.GetValueOrDefault("NuGetPackageRoot"), packages, Path.GetDirectoryName(Path.GetDirectoryName(sdk)) }
             .Where(f => !string.IsNullOrEmpty(f)).Select(f => Path.TrimEndingDirectorySeparator(Path.GetFullPath(f!))).ToList();
         foreach (var file in files.Append(project).Where(f => !outside.Any(o => Paths.IsUnder(f, o)) && !Path.GetFileName(f).Contains(".nuget.g.", StringComparison.Ordinal)))
         {

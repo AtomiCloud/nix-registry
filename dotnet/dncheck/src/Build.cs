@@ -56,7 +56,7 @@ internal static class Build
                 : text.Contains("Debug", StringComparison.OrdinalIgnoreCase) || text.Contains("Release", StringComparison.OrdinalIgnoreCase)) return false;
         }
         var installed = Path.GetDirectoryName(Path.GetDirectoryName(sdk))!;
-        return Files(run, "import").Concat(Directory.EnumerateFiles(run, "*.project").Select(p => File.ReadLines(p).First(l => l.StartsWith("project=", StringComparison.Ordinal))["project=".Length..]))
+        return Files(run, "import").Concat(Files(run, "evaluated").Where(f => f.EndsWith("proj", StringComparison.OrdinalIgnoreCase) && File.Exists(f))).Concat(Directory.EnumerateFiles(run, "*.project").Select(p => File.ReadLines(p).First(l => l.StartsWith("project=", StringComparison.Ordinal))["project=".Length..]))
             .Concat(Scope.Responses(root)).Distinct(Paths.Comparer).Where(f => !Paths.IsUnder(f, installed) && !Paths.IsUnder(f, Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)))
             .AsParallel().All(f => !Regex.IsMatch(Regex.Replace(File.ReadAllText(f), ForDebuggers, "", RegexOptions.IgnoreCase), Asks, RegexOptions.IgnoreCase));
 

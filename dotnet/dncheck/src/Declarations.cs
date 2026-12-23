@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
@@ -11,7 +12,7 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
     {
         "FactAttribute", "TheoryAttribute", "CollectionDefinitionAttribute", "ModuleInitializerAttribute", "UsedImplicitlyAttribute",
         "PublicAPIAttribute", "MeansImplicitUseAttribute", "JsonConstructorAttribute", "DiagnosticAnalyzerAttribute", "GeneratorAttribute",
-        "ExportCodeFixProviderAttribute", "ApiControllerAttribute", "HttpGetAttribute", "HttpPostAttribute", "HttpPutAttribute",
+        "ExportCodeFixProviderAttribute", "HttpGetAttribute", "HttpPostAttribute", "HttpPutAttribute",
         "HttpDeleteAttribute", "HttpPatchAttribute", "HttpMethodAttribute", "AcceptVerbsAttribute", "UnmanagedCallersOnlyAttribute", "JSInvokableAttribute", "BenchmarkAttribute",
         "DbContextAttribute", "MigrationAttribute", "CollectionBuilderAttribute", InterpolatedStringHandler,
         // MSTest and NUnit. Attributes derived from these count as well.
@@ -21,6 +22,8 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
     };
 
     private const string InterpolatedStringHandler = "InterpolatedStringHandlerAttribute";
+
+    private readonly Libraries libraries = new(compilation, names);
 
     // A static Main is just a method when the program starts elsewhere.
     private readonly IMethodSymbol? entry = compilation.GetEntryPoint(CancellationToken.None);
@@ -69,13 +72,16 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
     }
 
     // Under what a library that goes through this assembly would create the class.
-    private static IEnumerable<string> ScannedAs(INamedTypeSymbol type)
+    private IEnumerable<string> ScannedAs(INamedTypeSymbol type)
     {
         if (type is not { TypeKind: TypeKind.Class, IsAbstract: false, IsGenericType: false }) yield break;
         var isExported = true;
         for (var t = type; t is not null; t = t.ContainingType) isExported &= t.DeclaredAccessibility == Accessibility.Public;
         if (type.AllInterfaces.Any(i => i.Name == Frameworks.Configuration) && type.InstanceConstructors.Any(c => c.Parameters.IsEmpty)) yield return Frameworks.Configuration;
         if (type.AllInterfaces.Any(i => i.Name == Frameworks.Validator)) yield return isExported ? Frameworks.Validator : Frameworks.InternalValidator;
+        var bases = new List<INamedTypeSymbol>(type.AllInterfaces);
+        for (var t = type.BaseType; t is not null; t = t.BaseType) bases.Add(t);
+        foreach (var library in bases.Select(b => b.ContainingAssembly).Where(this.libraries.IsPackage).Select(a => a.Name).Distinct()) yield return library;
     }
 
     public Member? Of(ISymbol symbol)
@@ -134,7 +140,8 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
             if (s.DeclaredAccessibility == Accessibility.Private) about |= Is.Private;
         }
         if (symbol.DeclaredAccessibility == Accessibility.Public) about |= Is.Public;
-        if (symbol.GetAttributes().Any(IsOutsideUse)) about |= Is.Outside;
+        if (symbol.IsStatic) about |= Is.Static;
+        if (symbol.GetAttributes().Any(IsOutsideUse) || IsNamedByType(symbol)) about |= Is.Outside;
         if (SymbolEqualityComparer.Default.Equals(symbol, this.entry)) about |= Is.Entry;
         if (symbol is not INamedTypeSymbol type) return about;
         if (type.GetMembers().Any(m => SymbolEqualityComparer.Default.Equals(m, this.entry))) about |= Is.Entry;
@@ -144,6 +151,16 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
         if (type.GetAttributes().Any(a => a.AttributeClass?.Name == InterpolatedStringHandler)) about |= Is.StringHandler;
         return about;
     }
+
+    // What an attribute of the type says about its members: where its fields lie in memory, and what a debugger shows.
+    private static bool IsNamedByType(ISymbol member) => member is { ContainingType: { } type, IsStatic: false } and not INamedTypeSymbol && type.GetAttributes().Any(a => a.AttributeClass?.Name switch
+    {
+        "InlineArrayAttribute" => member is IFieldSymbol,
+        // Unless the layout is left to .NET.
+        "StructLayoutAttribute" => member is IFieldSymbol && a.ConstructorArguments is [{ Value: not 3 }],
+        "DebuggerDisplayAttribute" => a.ConstructorArguments is [{ Value: string text }] && Regex.Matches(text, @"\{([^}]*)\}").Any(m => Regex.IsMatch(m.Groups[1].Value, $@"\b{Regex.Escape(member.Name)}\b")),
+        _ => false,
+    });
 
     private static bool IsOutsideUse(AttributeData attribute)
     {
