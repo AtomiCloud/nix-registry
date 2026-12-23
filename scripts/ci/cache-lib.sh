@@ -16,10 +16,9 @@ CACHE_DIRECT_URL="${CACHE_DIRECT_URL:-https://attic-direct.primordial.atomi.clou
 UPSTREAM_URL="${UPSTREAM_URL:-https://cache.nixos.org}"
 CACHE_RETRY_SLEEP="${CACHE_RETRY_SLEEP:-2}"
 # What the closure check reads: the DIRECT endpoint (the Cloudflare edge can say 200 for a path the
-# origin has lost). Push endpoint without the cache name, and the key a consumer verifies.
+# origin has lost). Push endpoint without the cache name.
 CACHE_VERIFY_URL="${CACHE_VERIFY_URL:-$CACHE_DIRECT_URL}"
 CACHE_PUSH_URL="${CACHE_PUSH_URL:-https://attic-direct.primordial.atomi.cloud}"
-CACHE_KEY_NAME="${CACHE_KEY_NAME:-primordial}"
 
 # A GitHub Actions error annotation; plain text anywhere else.
 ci_error() { echo "::error title=$1::$2"; }
@@ -98,15 +97,18 @@ narinfo_code() {
 
 # One path, confirmed. Worker for closure_check: one TSV row on stdout,
 #   STATUS<TAB>path<TAB>references (full paths, space separated)
-# HIT       our cache serves it, signed by our key, and lists its references
+# HIT       our cache serves it (a narinfo for exactly this path, with a NarHash) AND the origin
+#           answers for its NAR file (200, or 307 to the storage backend); its references follow
 # UPSTREAM  not ours, but cache.nixos.org serves it (a consumer gets it; nothing to push)
-# MISS      neither has it
-# UNKNOWN   could not tell, or an answer that is not a valid, signed narinfo
+# MISS      neither has it, or the narinfo is there and the NAR file is not
+# UNKNOWN   could not tell
+# This proves metadata at the origin, and that the origin answers for the NAR: not that the NAR's
+# bytes are intact, and nothing about signatures (Nix verifies those on download).
 # The base is CACHE_VERIFY_URL: the DIRECT endpoint, never the Cloudflare edge, which can say 200
 # for a path the origin no longer has. Answers are remembered in $CLOSURE_MEMO (never UNKNOWN).
 #   closure_row <store-path>
 closure_row() {
-  local path="$1" hash body code refs row
+  local path="$1" hash body code refs row nar ncode rc i
   hash=$(basename "$path" | cut -c1-32)
   if [ -n "${CLOSURE_MEMO:-}" ] && [ -f "$CLOSURE_MEMO/$hash" ]; then
     cat "$CLOSURE_MEMO/$hash"
@@ -116,12 +118,27 @@ closure_row() {
   code=$(narinfo_get "$CACHE_VERIFY_URL" "$hash" "$body" "$path")
   case "$code" in
   200)
-    if grep -q '^NarHash: ' "$body" && grep -q "^Sig: ${CACHE_KEY_NAME}:" "$body"; then
+    nar=$(awk '/^URL:/ { print $2; exit }' "$body")
+    ncode=000
+    if [ -n "$nar" ] && grep -q '^NarHash: ' "$body"; then
+      for i in 1 2 3; do
+        rc=0
+        ncode=$(curl -s -I -m 30 -o /dev/null -w '%{http_code}' "$CACHE_VERIFY_URL/$nar" 2>/dev/null) || rc=$?
+        if [ "$rc" = 0 ]; then
+          case "$ncode" in 200 | 307 | 404) break ;; esac
+        fi
+        ncode=000
+        [ "$i" -lt 3 ] && sleep $((i * CACHE_RETRY_SLEEP))
+      done
+    fi
+    case "$ncode" in
+    200 | 307)
       refs=$(awk '/^References:/ { for (i = 2; i <= NF; i++) printf "/nix/store/%s ", $i }' "$body")
       row=$(printf 'HIT\t%s\t%s' "$path" "$refs")
-    else
-      row=$(printf 'UNKNOWN\t%s\t' "$path")
-    fi
+      ;;
+    404) row=$(printf 'MISS\t%s\t' "$path") ;;
+    *) row=$(printf 'UNKNOWN\t%s\t' "$path") ;;
+    esac
     ;;
   404)
     case "$(narinfo_get "$UPSTREAM_URL" "$hash" "$body" "$path")" in
@@ -140,44 +157,151 @@ closure_row() {
   printf '%s\n' "$row"
 }
 
-# Paths on stdin -> closure_row rows, eight at a time.
+# Paths on stdin -> closure_row rows, eight at a time. Non-zero if xargs or any worker failed.
 closure_rows() {
   local self="${BASH_SOURCE[0]}"
-  export CACHE_VERIFY_URL CACHE_DIRECT_URL UPSTREAM_URL CACHE_RETRY_SLEEP CACHE_KEY_NAME CLOSURE_MEMO
+  export CACHE_VERIFY_URL CACHE_DIRECT_URL UPSTREAM_URL CACHE_RETRY_SLEEP CLOSURE_MEMO
   # shellcheck disable=SC2016 # the worker script is expanded by the child bash, not here
-  tr '\n' '\0' | xargs -0 -P 8 -I '{}' bash -c 'source "$1"; closure_row "$2"' _ "$self" '{}'
+  (
+    set -o pipefail
+    tr '\n' '\0' | xargs -0 -P 8 -I '{}' bash -c 'source "$1"; closure_row "$2"' _ "$self" '{}'
+  )
 }
 
 # Is every one of these store paths, AND everything they reference, confirmed (HIT at the direct
 # endpoint, or UPSTREAM)? Walks the References of each narinfo until every path of the closure has
 # been seen. Prints the unconfirmed ones as STATUS<TAB>path. Exit: 0 all confirmed; 1 at least one
-# MISS; 2 no MISS but something unknown. An empty argument list is an error (1): nothing is never
-# "all confirmed".
+# MISS; 2 no MISS but something unknown.
+#
+# FAIL CLOSED. Callers run this under `||` or `if`, where `set -e` is off, so nothing here may rely
+# on it: every step below checks its own status, and any failure of the checker itself (a temp
+# file, sort, comm, awk, a dead worker, a row that is not a row) is an UNKNOWN and exit 2. A root
+# that was never visited, an empty argument list, an empty path and an empty frontier at the start
+# are all red; `grep` exiting 1 (no lines) is told apart from `grep` failing (2 or more).
 #   closure_check <store-path>...
 closure_check() {
+  local work seen rows_all bad rows rc worst p
   if [ $# -eq 0 ]; then
-    echo "MISS	(no paths given)"
+    printf 'MISS\t(no paths given)\n'
     return 1
   fi
-  local seen bad frontier rows next missing worst=0
-  seen=$(mktemp)
-  bad=$(mktemp)
-  : >"$seen"
-  frontier=$(printf '%s\n' "$@" | sort -u)
-  while [ -n "$frontier" ]; do
-    printf '%s\n' "$frontier" >>"$seen"
-    rows=$(printf '%s\n' "$frontier" | closure_rows) || true
-    # A worker that died leaves no row: that path is unconfirmed, never "fine".
-    missing=$(comm -23 <(printf '%s\n' "$frontier") <(printf '%s\n' "$rows" | cut -f2 | sort -u)) || true
-    [ -z "$missing" ] || printf '%s\n' "$missing" | sed 's/^/UNKNOWN\t/' >>"$bad"
-    printf '%s\n' "$rows" | awk -F'\t' '$1 == "MISS" || $1 == "UNKNOWN" { print $1 "\t" $2 }' >>"$bad"
-    next=$(printf '%s\n' "$rows" | awk -F'\t' '$1 == "HIT" { n = split($3, a, " "); for (i = 1; i <= n; i++) print a[i] }' | sort -u | grep -vxFf "$seen") || next=""
-    frontier="$next"
+  for p in "$@"; do
+    case "$p" in
+    /nix/store/?*) ;;
+    *)
+      printf 'UNKNOWN\t(not a store path: %s)\n' "$p"
+      return 2
+      ;;
+    esac
   done
-  sort -u "$bad"
-  if grep -q '^MISS' "$bad"; then worst=1; elif [ -s "$bad" ]; then worst=2; fi
-  rm -f "$seen" "$bad"
-  return "$worst"
+  work=$(mktemp -d) || {
+    printf 'UNKNOWN\t(closure check: mktemp failed)\n'
+    return 2
+  }
+  seen="$work/seen" rows_all="$work/rows" bad="$work/bad"
+  if ! { : >"$seen" && : >"$rows_all" && : >"$bad" && printf '%s\n' "$@" | sort -u >"$work/roots"; }; then
+    printf 'UNKNOWN\t(closure check: could not write its work files)\n'
+    rm -rf "$work"
+    return 2
+  fi
+  cp "$work/roots" "$work/frontier" || {
+    printf 'UNKNOWN\t(closure check: cp failed)\n'
+    rm -rf "$work"
+    return 2
+  }
+  if [ ! -s "$work/frontier" ]; then
+    printf 'UNKNOWN\t(closure check: empty frontier at the start)\n'
+    rm -rf "$work"
+    return 2
+  fi
+
+  while [ -s "$work/frontier" ]; do
+    cat "$work/frontier" >>"$seen" || {
+      printf 'UNKNOWN\t(closure check: seen file)\n'
+      rm -rf "$work"
+      return 2
+    }
+    rc=0
+    rows=$(closure_rows <"$work/frontier") || rc=$?
+    if [ "$rc" != 0 ]; then
+      printf 'UNKNOWN\t(closure check: a worker failed, status %s)\n' "$rc"
+      rm -rf "$work"
+      return 2
+    fi
+    # Every row must be a row: STATUS, a store path, a references column.
+    if [ -n "$rows" ] && printf '%s\n' "$rows" | awk -F'\t' 'NF != 3 || $1 !~ /^(HIT|UPSTREAM|MISS|UNKNOWN)$/ || $2 !~ /^\/nix\/store\// { exit 1 }'; then :; else
+      printf 'UNKNOWN\t(closure check: a worker printed something that is not a row)\n'
+      rm -rf "$work"
+      return 2
+    fi
+    printf '%s\n' "$rows" >>"$rows_all" || {
+      printf 'UNKNOWN\t(closure check: rows file)\n'
+      rm -rf "$work"
+      return 2
+    }
+    # Each path asked about must have exactly one row; a missing one is unconfirmed.
+    printf '%s\n' "$rows" | cut -f2 | sort -u >"$work/answered" || {
+      printf 'UNKNOWN\t(closure check: sort failed)\n'
+      rm -rf "$work"
+      return 2
+    }
+    rc=0
+    comm -23 "$work/frontier" "$work/answered" >"$work/unanswered" || rc=$?
+    if [ "$rc" != 0 ]; then
+      printf 'UNKNOWN\t(closure check: comm failed)\n'
+      rm -rf "$work"
+      return 2
+    fi
+    sed 's/^/UNKNOWN\t/' "$work/unanswered" >>"$bad" || {
+      printf 'UNKNOWN\t(closure check: sed failed)\n'
+      rm -rf "$work"
+      return 2
+    }
+    printf '%s\n' "$rows" | awk -F'\t' '$1 == "MISS" || $1 == "UNKNOWN" { print $1 "\t" $2 }' >>"$bad" || {
+      printf 'UNKNOWN\t(closure check: awk failed)\n'
+      rm -rf "$work"
+      return 2
+    }
+    printf '%s\n' "$rows" | awk -F'\t' '$1 == "HIT" { n = split($3, a, " "); for (i = 1; i <= n; i++) print a[i] }' | sort -u >"$work/refs" || {
+      printf 'UNKNOWN\t(closure check: references)\n'
+      rm -rf "$work"
+      return 2
+    }
+    rc=0
+    grep -vxFf "$seen" "$work/refs" >"$work/frontier" || rc=$?
+    if [ "$rc" != 0 ] && [ "$rc" != 1 ]; then
+      printf 'UNKNOWN\t(closure check: grep failed, status %s)\n' "$rc"
+      rm -rf "$work"
+      return 2
+    fi
+  done
+
+  # Every root must have been visited.
+  sort -u "$rows_all" | cut -f2 | sort -u >"$work/visited" || {
+    printf 'UNKNOWN\t(closure check: visited)\n'
+    rm -rf "$work"
+    return 2
+  }
+  rc=0
+  comm -23 "$work/roots" "$work/visited" >"$work/unvisited" || rc=$?
+  if [ "$rc" != 0 ]; then
+    printf 'UNKNOWN\t(closure check: comm failed)\n'
+    rm -rf "$work"
+    return 2
+  fi
+  sed 's/^/UNKNOWN\t/' "$work/unvisited" >>"$bad" || {
+    printf 'UNKNOWN\t(closure check: sed failed)\n'
+    rm -rf "$work"
+    return 2
+  }
+  sort -u "$bad" || {
+    printf 'UNKNOWN\t(closure check: sort failed)\n'
+    rm -rf "$work"
+    return 2
+  }
+  worst=$(awk -F'\t' '$1 == "MISS" { m = 1 } $1 == "UNKNOWN" { u = 1 } END { print m ? 1 : (u ? 2 : 0) }' "$bad") || worst=2
+  rm -rf "$work"
+  case "$worst" in 0 | 1 | 2) return "$worst" ;; *) return 2 ;; esac
 }
 
 # HIT (our cache), UPSTREAM (cache.nixos.org has it), MISS, or UNKNOWN (could not tell).

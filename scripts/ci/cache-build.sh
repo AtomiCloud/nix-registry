@@ -35,6 +35,7 @@ fail() {
 
 mkdir -p "$out"
 : >"$out/roots.tsv"
+rm -f "$out/expected-count"
 
 system=$(current_system)
 rows=$(cache_outputs . "$system") || fail "could not evaluate .#packages.${system}"
@@ -57,6 +58,7 @@ done <<<"$paths"
 [ -z "$missing" ] || fail "built, but these expected outputs are not in the store:"$'\n'"$missing"
 
 printf '%s\n' "$rows" | awk -F'\t' '{ print "main\t" $1 "\t" $2 "\t" $3 }' >"$out/roots.tsv"
+printf '%s\n' "$rows" | awk 'NF { n++ } END { print n + 0 }' >"$out/expected-count"
 
 # The client that will publish: the one this repository's lockfile pins, not a mutable nixpkgs.
 if attic_path=$(nix build --no-link --print-out-paths ".#packages.${system}.attic^out") && [ -x "$attic_path/bin/attic" ]; then

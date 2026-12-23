@@ -41,11 +41,22 @@ fail() {
 
 trap attic_logout EXIT
 
-# 1. Something to publish at all.
+# 1. Something to publish, and exactly what evaluation said there should be: the number of rows
+#    must be above 0 and equal to the expected number of outputs (written by the planning script).
+dir="$(dirname "$roots")"
 [ -s "$roots" ] || fail "nothing to publish: $roots is missing or empty (the build produced no outputs)."
+expected=""
+[ -f "$dir/expected-count" ] && expected=$(cat "$dir/expected-count")
+case "$expected" in
+"" | *[!0-9]*) fail "no valid expected-count next to $roots: cannot tell whether the list is complete." ;;
+esac
+[ "$expected" -gt 0 ] || fail "evaluation expected 0 outputs: nothing is never 'all confirmed'."
+actual=$(awk 'NF { n++ } END { print n + 0 }' "$roots")
+[ "$actual" = "$expected" ] || fail "$roots has $actual rows but evaluation expected $expected outputs."
+awk -F'\t' 'NF != 4 || $2 == "" || $3 == "" || $4 !~ /^\/nix\/store\// { bad = 1 } END { exit bad }' "$roots" || fail "$roots has a malformed row."
 
 # 2. The client, then the login. The token only ever comes from the environment.
-attic_file="$(dirname "$roots")/attic-bin"
+attic_file="$dir/attic-bin"
 if [ -f "$attic_file" ]; then ATTIC_BIN=$(cat "$attic_file"); fi
 ATTIC_BIN="${ATTIC_BIN:-$(command -v attic || true)}"
 export ATTIC_BIN
@@ -57,7 +68,7 @@ export ATTIC_BIN
 # 3. What can be pushed from this store: the roots that are here. A root that is not (an old
 #    release whose build failed) is not pushed; step 5 reports it as missing.
 local_paths=()
-while IFS=$'\t' read -r _label _pkg _out path; do
+while IFS=$'\t' read -r _label _pkg _out path || [ -n "$path" ]; do
   if nix path-info "$path" >/dev/null 2>&1; then local_paths+=("$path"); fi
 done <"$roots"
 
@@ -85,7 +96,7 @@ summary=""
 bad=0
 unknown=0
 total=0
-while IFS=$'\t' read -r label pkg out path; do
+while IFS=$'\t' read -r label pkg out path || [ -n "$path" ]; do
   total=$((total + 1))
   rc=0
   culprits=$(closure_check "$path") || rc=$?
@@ -114,8 +125,8 @@ if [ "$bad" -gt 0 ] || [ "$unknown" -gt 0 ]; then
   } | ci_summary
   fail "${bad} outputs have a path missing from the cache and ${unknown} could not be confirmed (of ${total}); see the log."
 fi
-if [ -e "$(dirname "$roots")/problems" ]; then
-  fail "the plan reported problems: $(cat "$(dirname "$roots")/problems")"
+if [ -e "$dir/problems" ]; then
+  fail "the plan reported problems: $(cat "$dir/problems")"
 fi
 echo "✅ All ${total} outputs and their whole closures are served"
 {

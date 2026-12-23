@@ -1,26 +1,25 @@
 #!/usr/bin/env bash
-# Plan the repair of the cache for one or more registry RELEASES: for each, check every output and
+# Plan the repair of the cache for the registry RELEASE this CI run just cut: check every output and
 # its whole runtime closure at the direct endpoint, and build what is missing. NO TOKEN here.
 #
-#   cache-heal.sh <out-dir> <ref>...        ref = a release tag, e.g. v3.3.0
+#   cache-heal.sh <out-dir> <ref>...        ref = a release tag, e.g. v6.9.0
 #
 # It writes <out-dir>/roots.tsv (every output of every release: label<TAB>package<TAB>output<TAB>
 # path) and <out-dir>/attic-bin, like cache-build.sh. cache-push.sh then publishes and verifies
-# them in a step that alone gets the token. Old release code is evaluated and BUILT HERE, so it
+# them in a step that alone gets the token. The release code is evaluated and BUILT HERE, so it
 # never runs with a push credential in its environment.
 #
-# This is the "every released version" half of the cache. A release commit is `[skip ci]`, and
-# versions before 5.9.1 were released by a CI that had no push step at all, so a template still
-# pinned to one of them builds that version's tools from source. Run per system on a native
-# runner: building another system's packages needs that system.
+# A release commit is `[skip ci]`, so it is never built on its own; this proves the new release is
+# cached. Old releases are NOT backfilled: running old code next to a push credential is a risk
+# not worth taking, and templates are moving to current pins. Run per system on a native runner:
+# building another system's packages needs that system.
 #
 # Safe to rerun: a release whose outputs and closures are all confirmed costs one evaluation and a
 # few hundred small HTTP requests, and builds nothing.
 #
 # Trust: refs must be release tags of this repository (vN, vN.M or vN.M.K). A branch name or a
-# SHA is refused. A tag existing is not proof the old code is trustworthy, which is why the token
-# is kept out of this step: the worst old code can do here is build wrongly, and the push step then
-# publishes only what is in the store, verified signed by our key.
+# SHA is refused. The workflow passes the tag the release job itself created. The token is kept out
+# of this step anyway; the push step then publishes only what is in the store.
 #
 # Exit: 0 always (64 on bad usage). A refused ref, an evaluation or a build that failed is an error
 # annotation and a line in <out-dir>/problems; cache-push.sh then publishes what there is and stays
@@ -41,6 +40,7 @@ source "$here/cache-lib.sh"
 mkdir -p "$out"
 : >"$out/roots.tsv"
 : >"$out/problems"
+echo 0 >"$out/expected-count"
 system=$(current_system)
 problem() {
   ci_error "$1" "$2"
@@ -60,6 +60,7 @@ for ref in "$@"; do
     continue
   fi
   printf '%s\n' "$rows" | awk -F'\t' -v l="$ref" '{ print l "\t" $1 "\t" $2 "\t" $3 }' >>"$out/roots.tsv"
+  echo $(($(cat "$out/expected-count") + $(printf '%s\n' "$rows" | awk 'NF { n++ } END { print n + 0 }'))) >"$out/expected-count"
 
   # What is missing, judged at the DIRECT endpoint and including the closure: the edge can say 200
   # for a path the origin lacks, and a root can be there with a dependency gone.

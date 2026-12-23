@@ -39,7 +39,7 @@ jobs:
   # THE CACHE PUSH (both legs). Nix is set up WITHOUT the Attic token, and everything that builds or
   # runs registry code runs without it. The token is handed to ONE step, "Push to Attic", on main
   # only, and the login is removed again afterwards (by the script, and by an always() step). The
-  # push is bounded (15 minutes), `continue-on-error`, and its failure, timeout or a failed login
+  # plan and push are bounded (5 and 10 minutes), `continue-on-error`, and its failure, timeout or a failed login
   # never holds a release: `release` needs this job, which stays green; `cache-alert` turns the run
   # red instead.
   build:
@@ -71,7 +71,7 @@ jobs:
         id: plan
         if: github.ref == 'refs/heads/main'
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 5
         run: ./scripts/ci/cache-build.sh "$RUNNER_TEMP/cache"
 
       # Publish and verify. `primordial:primordial` is the Attic login alias and cache the consumers
@@ -81,7 +81,7 @@ jobs:
         id: push
         if: github.ref == 'refs/heads/main' && steps.plan.outcome == 'success'
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 10
         env:
           ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}
         run: ./scripts/ci/cache-push.sh primordial:primordial "$RUNNER_TEMP/cache/roots.tsv"
@@ -117,14 +117,14 @@ jobs:
         id: plan
         if: github.ref == 'refs/heads/main'
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 5
         run: ./scripts/ci/cache-build.sh "$RUNNER_TEMP/cache"
 
       - name: Push to Attic
         id: push
         if: github.ref == 'refs/heads/main' && steps.plan.outcome == 'success'
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 10
         env:
           ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}
         run: ./scripts/ci/cache-push.sh primordial:primordial "$RUNNER_TEMP/cache/roots.tsv"
@@ -186,11 +186,10 @@ jobs:
         with:
           namespacelabs: 'false'
 
-      - name: Newest release before
-        id: before
+      - name: Release tags before
         run: |
           git fetch --tags --force origin
-          echo "tag=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | head -n 1)" >> "$GITHUB_OUTPUT"
+          git tag --list 'v[0-9]*.[0-9]*.[0-9]*' | sort >"$RUNNER_TEMP/tags-before.txt"
 
       # action
       - name: Release
@@ -199,15 +198,22 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: nix develop .#releaser -c scripts/ci/release.sh
 
-      - name: Newest release after
+      # The release THIS run cut is the tag that was not there before it. Never "the highest tag":
+      # that would name an older release if this run cut nothing, or a hand-made one.
+      - name: The release this run cut
         id: after
-        env:
-          BEFORE: ${{ steps.before.outputs.tag }}
         run: |
           git fetch --tags --force origin
-          tag=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | head -n 1)
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if [ -n "$tag" ] && [ "$tag" != "$BEFORE" ]; then echo "cut=true" >> "$GITHUB_OUTPUT"; else echo "cut=false" >> "$GITHUB_OUTPUT"; fi
+          git tag --list 'v[0-9]*.[0-9]*.[0-9]*' | sort >"$RUNNER_TEMP/tags-after.txt"
+          new=$(comm -13 "$RUNNER_TEMP/tags-before.txt" "$RUNNER_TEMP/tags-after.txt")
+          count=$(printf '%s\n' "$new" | awk 'NF { n++ } END { print n + 0 }')
+          if [ "$count" = 1 ]; then
+            echo "tag=$new" >> "$GITHUB_OUTPUT"
+            echo "cut=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "This run cut $count release tags; nothing to cache."
+            echo "cut=false" >> "$GITHUB_OUTPUT"
+          fi
 
   # The "every released version is cached" check, for a release THIS run cut (and only then). A
   # release commit is `[skip ci]`, so it is never built on its own; it carries the same packages

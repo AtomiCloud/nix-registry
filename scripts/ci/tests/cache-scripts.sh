@@ -17,6 +17,8 @@ fix="$tmp/fix"
 stubs="$tmp/bin"
 mkdir -p "$fix" "$stubs" "$tmp/home" "$fix/attic-pkg/bin"
 
+export REAL_COMM REAL_SORT REAL_GREP REAL_XARGS
+REAL_COMM=$(command -v comm) REAL_SORT=$(command -v sort) REAL_GREP=$(command -v grep) REAL_XARGS=$(command -v xargs)
 export PATH="$stubs:$PATH"
 export FIX="$fix"
 export HOME="$tmp/home"
@@ -57,7 +59,8 @@ for ((i = 0; i < ${#args[@]}; i++)); do
   case "${args[i]}" in -o) out="${args[i + 1]}" ;; -w) wflag=1 ;; esac
 done
 url="${*: -1}"
-hash="${url##*/}"; hash="${hash%.narinfo}"
+hash="${url##*/}"; hash="${hash%.narinfo}"; isnar=0
+case "$url" in */nar/*.nar) hash="${hash%.nar}"; isnar=1 ;; esac
 case "$url" in
   *attic-direct*) kind=direct ;;
   *attic.primordial*) kind=pull ;;
@@ -65,6 +68,11 @@ case "$url" in
   *) kind=other ;;
 esac
 code=404
+if [ "$isnar" = 1 ]; then
+  code=200; [ ! -f "$FIX/nar-$hash" ] || code=$(cat "$FIX/nar-$hash")
+  [ "$wflag" = 1 ] && printf '%s' "$code"
+  exit 0
+fi
 if [ -n "${HTTP_ALL:-}" ]; then code="$HTTP_ALL"
 elif [ -f "$FIX/http-$kind-$hash" ]; then code=$(cat "$FIX/http-$kind-$hash"); fi
 if [ -n "$out" ]; then
@@ -76,7 +84,6 @@ if [ -n "$out" ]; then
       echo "URL: nar/$hash.nar"
       echo "NarHash: sha256:stub"
       echo "References: $(cat "$FIX/refs-$hash" 2>/dev/null)"
-      [ -f "$FIX/nosig-$hash" ] || echo "Sig: primordial:stub"
     } >"$out"
   else : >"$out"; fi
 fi
@@ -99,6 +106,30 @@ if [ "$1" = push ]; then
 fi
 exit 0
 STUB
+# Wrappers that can be made to fail on demand, to prove the closure check fails closed when one of
+# its own steps breaks (callers run it under `||`, where `set -e` is off).
+cat >"$stubs/comm" <<'STUB'
+#!/usr/bin/env bash
+[ -z "${BREAK_COMM:-}" ] || exit 2
+exec "$REAL_COMM" "$@"
+STUB
+cat >"$stubs/sort" <<'STUB'
+#!/usr/bin/env bash
+[ -z "${BREAK_SORT:-}" ] || exit 2
+exec "$REAL_SORT" "$@"
+STUB
+cat >"$stubs/grep" <<'STUB'
+#!/usr/bin/env bash
+if [ -n "${BREAK_GREP:-}" ] && [ "${1:-}" = "-vxFf" ]; then exit 2; fi
+exec "$REAL_GREP" "$@"
+STUB
+cat >"$stubs/xargs" <<'STUB'
+#!/usr/bin/env bash
+[ -z "${BREAK_XARGS:-}" ] || exit 123
+if [ -n "${BREAK_XARGS_SILENT:-}" ]; then cat >/dev/null; exit 0; fi
+exec "$REAL_XARGS" "$@"
+STUB
+
 chmod +x "$stubs"/*
 ln -sf "$stubs/attic" "$fix/attic-pkg/bin/attic"
 
@@ -127,7 +158,7 @@ expect_lacks() {
 }
 
 reset() {
-  rm -f "$fix"/http-* "$fix"/refs-* "$fix"/wrongpath-* "$fix"/nosig-* "$fix"/curlrc-* "$fix/attic.log" "$fix/nix.log"
+  rm -f "$fix"/http-* "$fix"/refs-* "$fix"/nar-* "$fix"/wrongpath-* "$fix"/curlrc-* "$fix/problems" "$fix/attic.log" "$fix/nix.log"
   rm -rf "$tmp/home/.config" "$tmp/out"
   unset HTTP_ALL ATTIC_INFO_RC ATTIC_PUSH_RC ATTIC_LOGIN_RC ATTIC_TOKEN NIX_BUILD_RC NIX_PATHINFO_RC
   printf 'tool-a\tout\t%s\ntool-b\tout\t%s\ntool-c\tout\t%s' "$P_A" "$P_B" "$P_C" >"$fix/outputs.tsv"
@@ -137,7 +168,8 @@ reset() {
   echo 200 >"$fix/http-up-$H_D" # glibc: cache.nixos.org has it
   echo 200 >"$fix/http-up-$H_C" # tool-c is public
   printf 'main\ttool-a\tout\t%s\nmain\ttool-b\tout\t%s\nmain\ttool-c\tout\t%s\n' "$P_A" "$P_B" "$P_C" >"$fix/roots.tsv"
-  cp "$fix/roots.tsv" "$fix/roots.good"
+  echo 3 >"$fix/expected-count"
+  unset BREAK_COMM BREAK_SORT BREAK_GREP BREAK_XARGS BREAK_XARGS_SILENT
   echo "$fix/attic-pkg/bin/attic" >"$fix/attic-bin"
 }
 # Both of ours served by the direct endpoint, each pointing at the public glibc.
@@ -224,11 +256,11 @@ expect_has "it reads UNKNOWN" "UNKNOWN	tool-a" "$out"
 
 reset
 served
-touch "$fix/nosig-$H_B"
+echo 404 >"$fix/nar-$H_B"
 out=$(scripts/ci/cache-audit.sh --closure --base "$CACHE_DIRECT_URL" 2>&1)
 rc=$?
-expect_rc "planted fault: a narinfo not signed by our key is not confirmed" 2 "$rc"
-expect_has "it reads UNKNOWN" "UNKNOWN	tool-b" "$out"
+expect_rc "planted fault: a narinfo whose NAR file is gone" 1 "$rc"
+expect_has "it reads MISS" "MISS	tool-b" "$out"
 
 reset
 served
@@ -359,10 +391,10 @@ expect_rc "planted fault: the edge says 200 while the origin says 404" 1 "$rc"
 
 reset
 served
-touch "$fix/nosig-$H_A"
+echo 404 >"$fix/nar-$H_A"
 out=$(push)
 rc=$?
-expect_rc "planted fault: served but not signed by our key" 1 "$rc"
+expect_rc "planted fault: the narinfo is served but its NAR file is gone" 1 "$rc"
 
 reset
 served
@@ -378,6 +410,70 @@ out=$(push)
 rc=$?
 expect_rc "planted fault: the plan reported problems" 1 "$rc"
 expect_has "says so" "a ref was refused" "$out"
+
+echo "closure_check fails closed"
+cc() { # run closure_check the way the scripts do: under if, where set -e is off
+  bash -c 'source scripts/ci/cache-lib.sh; if out=$(closure_check "$@"); then echo "green"; else echo "red:$?"; fi' _ "$@" 2>&1
+}
+reset
+served
+out=$(cc "$P_A" "$P_B")
+expect_has "a confirmed closure is green" "green" "$out"
+for broken in BREAK_COMM BREAK_SORT BREAK_GREP BREAK_XARGS BREAK_XARGS_SILENT; do
+  # shellcheck disable=SC2016 # the script is for the child bash
+  out=$(env "$broken=1" bash -c 'source scripts/ci/cache-lib.sh; if o=$(closure_check "$@"); then echo "green"; else echo "red:$?"; fi' _ "$P_A" "$P_B" 2>&1)
+  expect_has "planted fault: $broken inside the checker is red, not green" "red:2" "$out"
+done
+out=$(cc "")
+expect_has "planted fault: an empty path is red" "red:2" "$out"
+out=$(cc)
+expect_has "planted fault: nothing to check is red" "red:1" "$out"
+reset
+out=$(cc "$P_A" "$P_B")
+expect_has "planted fault: roots absent from the origin are red" "red:1" "$out"
+
+echo "cache-push.sh: the roots list"
+reset
+served
+rm -f "$fix/expected-count"
+out=$(push)
+rc=$?
+expect_rc "planted fault: no expected-count" 1 "$rc"
+reset
+served
+echo 0 >"$fix/expected-count"
+out=$(push)
+rc=$?
+expect_rc "planted fault: zero expected outputs" 1 "$rc"
+reset
+served
+echo 4 >"$fix/expected-count"
+out=$(push)
+rc=$?
+expect_rc "planted fault: fewer rows than evaluation expected" 1 "$rc"
+expect_has "says the counts" "has 3 rows but evaluation expected 4" "$out"
+reset
+served
+printf 'main\ttool-a\tout\t%s\nmain\ttool-b\tout\t%s' "$P_A" "$P_B" >"$fix/roots.tsv"
+echo 2 >"$fix/expected-count"
+rm -f "$fix/http-direct-$H_B"
+out=$(push)
+rc=$?
+expect_rc "planted fault: the last row has no newline and is not served (it must still be read)" 1 "$rc"
+expect_has "the unread row is named" "$P_B" "$out"
+reset
+served
+printf 'main\ttool-a\tout\t%s\nmain\ttool-b\tout\t%s' "$P_A" "$P_B" >"$fix/roots.tsv"
+echo 2 >"$fix/expected-count"
+out=$(push)
+rc=$?
+expect_rc "a last row without a newline is read and confirmed" 0 "$rc"
+reset
+served
+printf 'main\ttool-a\tout\tnot-a-store-path\nmain\ttool-b\tout\t%s\nmain\ttool-c\tout\t%s\n' "$P_B" "$P_C" >"$fix/roots.tsv"
+out=$(push)
+rc=$?
+expect_rc "planted fault: a malformed row" 1 "$rc"
 
 echo "cache-heal.sh (no token)"
 repo2="$tmp/repo2"
@@ -405,6 +501,7 @@ rc=$?
 expect_rc "a fully confirmed release is planned" 0 "$rc"
 expect_lacks "nothing is built for it" "build --no-link .*tool-" "$(grep 'v1.0.0#' "$fix/nix.log")"
 expect_has "its roots are recorded under the tag" "v1.0.0	tool-a	out	$P_A" "$(cat "$tmp/out/roots.tsv")"
+expect_has "it records how many outputs evaluation expected" "3" "$(cat "$tmp/out/expected-count")"
 if [ -e "$tmp/out/problems" ]; then bad "problems on a clean plan"; else ok "no problems on a clean plan"; fi
 
 reset
@@ -441,23 +538,21 @@ token_only_in_push_step() { # file
     END { exit bad }
   ' "$1"
 }
-for wf in .github/workflows/ci.yaml .github/workflows/cache-backfill.yaml; do
-  out=$(token_only_in_push_step "$wf")
-  rc=$?
-  expect_rc "$wf: the token appears only in the push step" 0 "$rc"
-done
+out=$(token_only_in_push_step .github/workflows/ci.yaml)
+rc=$?
+expect_rc "ci.yaml: the token appears only in the push step" 0 "$rc"
+if [ -e .github/workflows/cache-backfill.yaml ]; then bad "the old-release backfill workflow is back"; else ok "there is no old-release backfill (old code never sits next to the token)"; fi
 sed 's/^\(          namespacelabs: .false.\)$/\1\n          attic-token: ${{ secrets.ATTIC_TOKEN }}/' .github/workflows/ci.yaml >"$tmp/ci-mut.yaml"
 out=$(token_only_in_push_step "$tmp/ci-mut.yaml")
 rc=$?
 expect_rc "planted fault: a token handed to setup-nix is caught" 1 "$rc"
-for wf in .github/workflows/ci.yaml .github/workflows/cache-backfill.yaml; do
-  steps=$(grep -c 'name: Push to Attic' "$wf")
-  timed=$(awk '/name: Push to Attic/ { f = 1 } f && /timeout-minutes:/ { n++; f = 0 } END { print n + 0 }' "$wf")
-  logout=$(grep -c 'name: Remove the Attic login' "$wf")
-  if [ "$steps" = "$timed" ] && [ "$steps" = "$logout" ] && [ "$steps" -gt 0 ]; then ok "$wf: every push step has a time limit and a login removal"; else bad "$wf: push steps $steps, with a time limit $timed, with a login removal $logout"; fi
-done
+wf=.github/workflows/ci.yaml
+steps=$(grep -c 'name: Push to Attic' "$wf")
+timed=$(awk '/- name:/ { f = ($0 ~ /Push to Attic/) } f && /timeout-minutes:/ { n++; f = 0 } END { print n + 0 }' "$wf")
+logout=$(grep -c 'name: Remove the Attic login' "$wf")
+if [ "$steps" = "$timed" ] && [ "$steps" = "$logout" ] && [ "$steps" -gt 0 ]; then ok "$wf: every push step has a time limit and a login removal"; else bad "$wf: push steps $steps, with a time limit $timed, with a login removal $logout"; fi
 if grep -q "needs.release.outputs.cut == 'true'" .github/workflows/ci.yaml; then ok "cache-release runs only when a release was cut"; else bad "cache-release does not check that a release was cut"; fi
-if grep -q "default: 'v3.3.0 v2.27.0'" .github/workflows/cache-backfill.yaml; then ok "the backfill default is the tags templates use in a shell"; else bad "the backfill default list changed"; fi
+if grep -q "head -n 1" .github/workflows/ci.yaml; then bad "a release tag is picked as the highest tag"; else ok "the release tag is the one this run created, not the highest"; fi
 
 echo "count_miss (zero matches must not end a set -e script)"
 out=$(bash -c 'set -e; source scripts/ci/cache-lib.sh; n=$(printf "UNKNOWN\tx\n" | count_miss); echo "after:$n"' 2>&1)

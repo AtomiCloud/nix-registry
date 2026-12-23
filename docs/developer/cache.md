@@ -19,24 +19,24 @@ else configures it: a plain `nix develop` on a developer machine or a server rea
 | ---------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------- |
 | every push to `main`         | every output of every package, on x86_64-linux, aarch64-linux and aarch64-darwin | the `Push to Attic` step of `build` / `build-macos` |
 | after a release THIS run cut | the new release tag: every output and closure checked, what is missing is pushed | `cache-release` (runs only when a tag was cut)      |
-| on demand                    | release tags you name; the default is v3.3.0 and v2.27.0, the pins in templates  | `Cache backfill` workflow                           |
 
-Older pins (v2.6.1, v2.3.0, v1.0.4) appear in templates only as inputs of `cyanprintpkgs`; no dev shell
-realises them, so the default list leaves them out. Name them if a template starts using one.
+**Old releases are not backfilled.** Building old code in the same job as a push token is the one real
+risk of this design, and templates are moving to current pins. A template still on an old registry pin
+builds those tools from source (or fetches what an earlier main run pushed); bump the pin.
 
 **Never from a pull request.** The workflow runs on `push`, and the push step runs only when
-`github.ref == 'refs/heads/main'`. `Cache backfill` runs only from `main` and only for release tags
-(`cache-heal.sh` refuses a branch name or a SHA).
+`github.ref == 'refs/heads/main'`. `cache-release` takes the tag from the `release` job's own effect (the
+one new `vX.Y.Z` tag that run created, never "the highest tag"), and `cache-heal.sh` refuses anything that is
+not a release tag.
 
 ## The token is in one step, and only there
 
-Building, smoke-testing and evaluating old releases never run with the push token. Every job that
-publishes has the same three steps:
+Building, smoke-testing and evaluating never run with the push token. Every job that publishes has the
+same three steps:
 
 1. **Plan, no token.** Nix is set up without `attic-token`. `cache-build.sh` (main) or `cache-heal.sh`
-   (old tags) evaluates and builds, then writes `roots.tsv`: every output that should be published. **Old
-   release code runs here, without the token**: a tag existing is not proof that its code is trustworthy,
-   so the worst it can do is build something wrong, and the verification below refuses to call that green.
+   (the new release) evaluates and builds, then writes `roots.tsv` (every output that should be published)
+   and `expected-count` (how many evaluation says there are).
 2. **Push to Attic, token.** `ATTIC_TOKEN` is in the `env:` of this one step. `cache-push.sh` logs in,
    pushes, verifies, and removes the login on exit. The step has a time limit.
 3. **Remove the Attic login**, an `always()` step, in case the script was killed.
@@ -47,14 +47,24 @@ time limit or no login removal.
 ## Green means confirmed, and nothing less
 
 `cache-push.sh` is green only when, for **every** root, the output and its **whole runtime closure** are
-confirmed: each path has a valid narinfo, signed by our key, at the **direct** endpoint (the Cloudflare edge
-can say 200 for a path the origin lost), or is served by cache.nixos.org. The check walks `References:` of
-each narinfo (`closure_check` in `cache-lib.sh`). Anything it cannot tell is UNKNOWN and red:
+confirmed at the **direct** endpoint (the Cloudflare edge can say 200 for a path the origin lost), or are
+served by cache.nixos.org. `closure_check` (`cache-lib.sh`) walks the `References:` of each narinfo, and for
+each path of ours asks for the narinfo (it must be for exactly that path and carry a `NarHash`) and sends one
+`HEAD` for its NAR file (the origin answers 200, or 307 to the storage backend).
 
-- `nix path-info` failing, a push that exits 0, a curl that dies after a 200 header, a 200 that is not a
-  narinfo for that path, an unsigned narinfo, a build with no outputs, an empty roots file, a plan that
-  reported a problem. None of these is "nothing missing".
-- Expected outputs come from evaluation, not from what `nix build` printed.
+**What this proves:** the metadata of the whole closure is at the origin, and the origin answers for each NAR
+file. **What it does not prove:** that the NAR's bytes are intact (that needs a download), or anything about
+signatures: Nix checks those when a consumer downloads.
+
+It fails closed. Anything it cannot tell is UNKNOWN and red, and every step of the checker checks its own
+status (callers run it under `||`, where `set -e` is off):
+
+- a failing `nix path-info`, `sort`, `comm`, `awk` or `grep` (status 2 or more; status 1 only means "no
+  lines"), a dead worker, a row that is not a row, a root that was never visited, an empty list;
+- a push that exits 0, a curl that dies after a 200 header, a 200 that is not a narinfo for that path, a
+  narinfo whose NAR file is gone, a build with no outputs;
+- a roots list whose row count is 0 or differs from the number of outputs evaluation expected, or has a
+  malformed row. A last line without a newline is read, not dropped.
 
 ## A failed push is loud, and does not hold a release
 
@@ -62,12 +72,17 @@ each narinfo (`closure_check` in `cache-lib.sh`). Anything it cannot tell is UNK
 
 1. `cache-build.sh` / `cache-push.sh` fail with an error annotation and a job summary (no token, login
    refused, push failed three times, something missing from the closure, or unconfirmed).
-2. Both steps are `continue-on-error` with a time limit (15 minutes), so a slow or down cache delays a
-   release by at most that, and a login or setup failure of the cache stops nothing: the token is not even
-   set up before the build. `Report a failed push` marks the leg (failure or timeout).
+2. Both steps are `continue-on-error` with time limits, so a slow or down cache delays a release by at most
+   **5 + 10 = 15 minutes**: plan 5, push 10. A login or setup failure of the cache stops nothing: the token is
+   not even set up before the build. `Report a failed push` marks the leg (failure or timeout).
 3. `cache-alert` fails, which turns the whole run red. Nothing lists it in `needs`.
 
-To repair: run the `Cache backfill` workflow for the affected tag.
+Real times: on 23 Dec 2026 the old push step took 4 to 5 seconds when everything was already in the cache,
+and a read-only closure check of a whole release (62 outputs, about 700 paths) took 77 seconds from a busy
+box. The limits leave a margin over that, and a push that runs out of time simply continues on the next main
+build (what is already stored is skipped).
+
+To repair after a failure: the next push to `main` retries everything.
 
 ## Keeping the list honest
 
