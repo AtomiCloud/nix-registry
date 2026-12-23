@@ -1,345 +1,294 @@
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
-
 namespace DnCheck;
 
-/// <summary>Turns usage into findings. Rule names follow JetBrains InspectCode, so results can be compared one to one.</summary>
-internal static class DeadCode
+/// <summary>Turns sheets into findings. Rule names follow JetBrains InspectCode, so results can be compared one to one.</summary>
+internal sealed class DeadCode
 {
-    // Attributes that mean "something outside this code calls it".
-    private static readonly HashSet<string> ImplicitUse = new(StringComparer.Ordinal)
-    {
-        "FactAttribute", "TheoryAttribute", "CollectionDefinitionAttribute", "ModuleInitializerAttribute", "UsedImplicitlyAttribute",
-        "PublicAPIAttribute", "MeansImplicitUseAttribute", "JsonConstructorAttribute", "DiagnosticAnalyzerAttribute", "GeneratorAttribute",
-        "ExportCodeFixProviderAttribute", "ApiControllerAttribute", "HttpGetAttribute", "HttpPostAttribute", "HttpPutAttribute",
-        "HttpDeleteAttribute", "HttpPatchAttribute", "UnmanagedCallersOnlyAttribute", "JSInvokableAttribute", "BenchmarkAttribute",
-        "DbContextAttribute", "MigrationAttribute", "CollectionBuilderAttribute", InterpolatedStringHandler,
-        // MSTest and NUnit. Attributes derived from these count as well.
-        "TestMethodAttribute", "TestInitializeAttribute", "TestCleanupAttribute", "ClassInitializeAttribute", "ClassCleanupAttribute",
-        "AssemblyInitializeAttribute", "AssemblyCleanupAttribute", "TestAttribute", "TestCaseAttribute", "TestCaseSourceAttribute",
-        "SetUpAttribute", "TearDownAttribute", "OneTimeSetUpAttribute", "OneTimeTearDownAttribute",
-    };
+    private const string Comment = "// ReSharper ";
 
-    private const string InterpolatedStringHandler = "InterpolatedStringHandlerAttribute";
+    private readonly string pass;
+    private readonly List<Sheet> sheets;
+    private readonly Dictionary<string, Use> uses = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> same = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Member> members = new(StringComparer.Ordinal);
+    private readonly HashSet<string> created = new(StringComparer.Ordinal);
+    private readonly HashSet<string> viaInterface = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<string>> implementations = new(StringComparer.Ordinal);
+    private readonly List<Finding> findings = [];
 
-    public static List<Finding> Report(string root, List<LoadedProject> projects, Usage usage, Scope scope, bool productionOnly)
+    private DeadCode(string pass, List<Sheet> sheets)
     {
-        var pass = productionOnly ? "dead-code/production" : "dead-code/all";
-        var chosen = productionOnly ? projects.Where(p => !p.IsTest).ToList() : projects;
-        var findings = new List<Finding>();
-        var context = new Context(usage, productionOnly, chosen);
-        foreach (var project in chosen)
+        this.pass = pass;
+        this.sheets = sheets;
+        this.Join();
+        foreach (var (name, use) in sheets.SelectMany(s => s.Uses)) this.Add(name, (Use)use);
+
+        var types = new Dictionary<string, TypeSheet>(StringComparer.Ordinal);
+        foreach (var type in sheets.SelectMany(s => s.Types)) types.TryAdd(this.Known(type.Self.Id), type);
+        foreach (var type in sheets.SelectMany(s => s.Types)) this.ByFramework(type, types);
+        foreach (var type in sheets.SelectMany(s => s.Types))
         {
-            foreach (var type in Types(project.Compilation.Assembly.GlobalNamespace))
+            if (this.Has(type.Self.Id, Use.Create))
             {
-                foreach (var (rule, symbol, message) in context.Check(type)) Add(rule, symbol, message);
+                for (var t = type; t is not null; t = t.Base is { } b ? types.GetValueOrDefault(this.Known(b)) : null) this.created.Add(this.Known(t.Self.Id));
             }
-        }
-        foreach (var (symbol, isTest) in usage.Inner)
-        {
-            if (productionOnly && isTest) continue;
-            foreach (var (rule, inner, message) in context.CheckInner(symbol)) Add(rule, inner, message);
-        }
-        return findings;
-
-        void Add(string rule, ISymbol symbol, string message)
-        {
-            if (symbol.Locations.FirstOrDefault(l => l.IsInSource && !Workspace.IsGenerated(l.SourceTree!.FilePath, scope)) is not { } place) return;
-            var line = place.GetLineSpan().StartLinePosition.Line;
-            if (Suppressed(place.SourceTree!, line, rule)) return;
-            findings.Add(new Finding(pass, rule, Path.GetRelativePath(root, place.SourceTree!.FilePath).Replace('\\', '/'), line + 1, message));
+            foreach (var member in type.Members)
+            {
+                this.members.TryAdd(this.Known(member.Id), member);
+                if (member.Overrides is { } basis) this.Implements(basis, member.Id);
+            }
+            foreach (var (contract, implementation) in type.Contracts)
+            {
+                if (contract.Length > 0) this.Implements(contract, implementation);
+                this.viaInterface.Add(this.Known(implementation));
+            }
         }
     }
 
-    // Honours the comments the old tool honours: `// ReSharper disable [once] Rule`, for the next line or until `// ReSharper restore Rule`.
-    private static bool Suppressed(SyntaxTree tree, int line, string rule)
+    /// <param name="pass">The name of this look at the code: with or without its tests.</param>
+    public static List<Finding> Report(string pass, List<Sheet> sheets)
     {
-        var text = tree.GetText();
-        var off = false;
-        for (var i = 0; i <= line; i++)
+        var report = new DeadCode(pass, sheets);
+        foreach (var type in sheets.SelectMany(s => s.Types)) report.Check(type);
+        foreach (var member in sheets.SelectMany(s => s.Inner)) report.CheckInner(member);
+        return report.findings;
+    }
+
+    // A file that two projects share declares one thing, under two names.
+    private void Join()
+    {
+        var places = new Dictionary<(string, int, Kind), string>();
+        foreach (var member in this.sheets.SelectMany(s => s.Types).SelectMany(t => t.Members.Prepend(t.Self)))
         {
-            var current = text.Lines[i].ToString();
-            var at = current.IndexOf(Comment, StringComparison.Ordinal);
-            if (at < 0) continue;
-            var words = current[(at + Comment.Length)..].Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (member.Place.File is not { } file || places.TryAdd((file, member.Place.Start, member.Kind), member.Id)) continue;
+            var first = places[(file, member.Place.Start, member.Kind)];
+            if (first == member.Id) continue;
+            this.same[member.Id] = first;
+        }
+    }
+
+    // A parameter belongs to its method: `method#p0`.
+    private string Known(string name)
+    {
+        if (this.same.Count == 0) return name;
+        var end = name.IndexOf('#', name.IndexOf('|') + 1);
+        while (end >= 0 && end + 1 < name.Length && name[end + 1] is not ('p' or 't')) end = name.IndexOf('#', end + 1);
+        return this.same.TryGetValue(name, out var first) ? first
+            : end > 0 && this.same.TryGetValue(name[..end], out var owner) ? owner + name[end..]
+            : name;
+    }
+
+    private void Add(string name, Use use)
+    {
+        name = this.Known(name);
+        this.uses[name] = this.uses.GetValueOrDefault(name) | use;
+    }
+
+    private Use Of(string name) => this.uses.GetValueOrDefault(this.Known(name));
+
+    private bool Has(string name, Use use) => (this.Of(name) & use) != 0;
+
+    private void ByFramework(TypeSheet type, Dictionary<string, TypeSheet> types)
+    {
+        if (type.Scans.Any(s => this.Has(Frameworks.Scan(type.Self.Id.Split('|')[0], s), Use.Call))) this.Add(type.Self.Id, Use.Create | Use.Mention);
+        var use = (this.Has(type.Self.Id, Use.Fill) ? Use.Write | Use.Framework : Use.None) | (this.Has(type.Self.Id, Use.Track) ? Use.Write | Use.Read | Use.Framework : Use.None);
+        if (use == Use.None) return;
+        for (var t = type; t is not null; t = t.Base is { } b ? types.GetValueOrDefault(this.Known(b)) : null)
+        {
+            foreach (var property in t.Members.Where(m => m.Kind == Kind.Property)) this.Add(property.Id, use);
+        }
+    }
+
+    private void Implements(string contract, string implementation)
+    {
+        contract = this.Known(contract);
+        if (!this.implementations.TryGetValue(contract, out var list)) this.implementations[contract] = list = new(StringComparer.Ordinal);
+        list.Add(this.Known(implementation));
+    }
+
+    // Every member that can run when this one is called.
+    private IEnumerable<string> Bodies(string member)
+    {
+        member = this.Known(member);
+        yield return member;
+        if (!this.implementations.TryGetValue(member, out var list)) yield break;
+        foreach (var body in list.SelectMany(this.Bodies)) yield return body;
+    }
+
+    private void Found(string rule, Place place, string message)
+    {
+        if (place.File is null || this.IsDisabled(place, rule)) return;
+        this.findings.Add(new Finding(this.pass, rule, place.File, place.Line, message));
+    }
+
+    // Honours the comments the old tool honours: `// ReSharper disable [once] Rule`, for the next line or until `// ReSharper restore Rule`.
+    private bool IsDisabled(Place place, string rule)
+    {
+        if (this.sheets.Select(s => s.Comments.GetValueOrDefault(place.File!)).FirstOrDefault(c => c is not null) is not { } comments) return false;
+        var off = false;
+        foreach (var (line, text) in comments.TakeWhile(c => c.Line <= place.Line))
+        {
+            var words = text.Split(' ');
             if (words.Length < 2 || !(words.Contains("All") || words.Contains(rule))) continue;
             if (words[0] == "restore") off = false;
             else if (words[0] == "disable" && words[1] != "once") off = true;
-            else if (words[0] == "disable" && i >= line - 1) return true;
+            else if (words[0] == "disable" && line >= place.Line - 1) return true;
         }
         return off;
     }
 
-    private const string Comment = "// ReSharper ";
+    public static List<(int Line, string Words)> Comments(IEnumerable<string> lines) => [.. lines
+        .Select((text, i) => (Line: i + 1, Text: text, At: text.IndexOf(Comment, StringComparison.Ordinal)))
+        .Where(l => l.At >= 0)
+        .Select(l => (l.Line, string.Join(' ', l.Text[(l.At + Comment.Length)..].Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries))))];
 
-    private static IEnumerable<INamedTypeSymbol> Types(INamespaceOrTypeSymbol container)
+    private void Check(TypeSheet type)
     {
-        foreach (var member in container.GetMembers())
+        var self = type.Self;
+        if (self.Kind == Kind.Extension)
         {
-            if (member is INamespaceSymbol space)
-            {
-                foreach (var type in Types(space)) yield return type;
-            }
-            else if (member is INamedTypeSymbol type)
-            {
-                yield return type;
-                foreach (var nested in Types(type)) yield return nested;
-            }
+            foreach (var member in type.Members) this.CheckMember(type, member);
+            return;
+        }
+        var isOutside = self.Is.HasFlag(Is.Outside);
+        var isAlive = isOutside || self.Is.HasFlag(Is.Host) || self.Is.HasFlag(Is.Entry);
+        if ((this.Of(self.Id) & ~Use.Create) == Use.None && !isAlive)
+            this.Found($"UnusedType.{Scope(self)}", self.Place, $"Type '{self.Name}' is never used");
+        else if (self.Is.HasFlag(Is.Creatable) && !this.created.Contains(this.Known(self.Id)) && !isAlive)
+            this.Found($"ClassNeverInstantiated.{Scope(self)}", self.Place, $"Class '{self.Name}' is never instantiated");
+
+        this.CheckTypeParameters(self);
+        foreach (var member in type.Members)
+        {
+            // A framework calls the public methods of such a type itself.
+            if (isOutside && member.Kind == Kind.Method && member.Is.HasFlag(Is.Public)) continue;
+            this.CheckMember(type, member);
         }
     }
 
-    private sealed class Context
+    private void CheckTypeParameters(Member member)
     {
-        private readonly Usage usage;
-        private readonly bool productionOnly;
-        private readonly HashSet<Key> overridden = [];
-        private readonly HashSet<Key> created = [];
-        private readonly HashSet<Key> viaInterface = [];
-        private readonly Dictionary<Key, List<ISymbol>> implementations = [];
-
-        public Context(Usage usage, bool productionOnly, List<LoadedProject> projects)
+        foreach (var parameter in member.TypeParameters)
         {
-            this.usage = usage;
-            this.productionOnly = productionOnly;
-            foreach (var type in projects.SelectMany(p => Types(p.Compilation.Assembly.GlobalNamespace)))
-            {
-                if (this.Has(type, Use.Create))
-                {
-                    for (var b = type; b is not null; b = b.BaseType) this.created.Add(Key.Of(b));
-                }
-                foreach (var member in type.GetMembers())
-                {
-                    if (Overridden(member) is { } basis) this.Implements(basis, member);
-                }
-                foreach (var contract in type.AllInterfaces)
-                {
-                    foreach (var member in contract.GetMembers())
-                    {
-                        if (type.FindImplementationForInterfaceMember(member) is not { } implementation) continue;
-                        this.Implements(member, implementation);
-                        this.viaInterface.Add(Key.Of(implementation));
-                    }
-                }
-            }
+            if (this.Of(parameter.Id) == Use.None) this.Found("UnusedTypeParameter", parameter.Place, $"Type parameter '{parameter.Name}' is never used");
         }
+    }
 
-        private void Implements(ISymbol contract, ISymbol implementation)
+    private void CheckMember(TypeSheet type, Member member)
+    {
+        if (member.Is.HasFlag(Is.Outside) || member.Is.HasFlag(Is.Entry)) return;
+        var scope = Scope(member);
+        var isContract = this.viaInterface.Contains(this.Known(member.Id)) || member.Is.HasFlag(Is.Override);
+        var isBase = this.implementations.ContainsKey(this.Known(member.Id));
+        var isRecord = type.Self.Is.HasFlag(Is.Record);
+        var used = this.Of(member.Id);
+
+        switch (member.Kind)
         {
-            var key = Key.Of(contract);
-            this.overridden.Add(key);
-            if (!this.implementations.TryGetValue(key, out var list)) this.implementations[key] = list = [];
-            list.Add(implementation);
-        }
+            case Kind.Constructor:
+                if (used == Use.None && !isRecord && !type.Self.Is.HasFlag(Is.Host) && type.Constructors.Any(c => this.Of(c) != Use.None))
+                    this.Found($"UnusedMember.{scope}", member.Place, $"Constructor '{type.Self.Name}' is never used");
+                // The compiler dictates what a string handler's constructor takes.
+                if (!isRecord && !type.Self.Is.HasFlag(Is.StringHandler)) this.CheckParameters(member, "Local");
+                break;
 
-        // Every member that can run when this one is called.
-        private IEnumerable<ISymbol> Bodies(ISymbol member)
-        {
-            yield return member;
-            if (!this.implementations.TryGetValue(Key.Of(member), out var list)) yield break;
-            foreach (var body in list.SelectMany(this.Bodies)) yield return body;
-        }
-
-        private (string, ISymbol, string) NeverUsed(ISymbol member, string scope, string kind) =>
-            this.Bodies(member).Skip(1).Any(b => this.Of(b) != Use.None)
-                ? ($"UnusedMemberInSuper.{scope}", member, $"{kind} '{member.Name}' is only used through its implementations")
-                : ($"UnusedMember.{scope}", member, $"{kind} '{member.Name}' is never used");
-
-        private IEnumerable<(string, ISymbol, string)> CheckParameters(IMethodSymbol method, string scope)
-        {
-            var bodies = this.Bodies(method).OfType<IMethodSymbol>().ToList();
-            var withBody = bodies.Where(b => !b.IsAbstract && !b.IsExtern && !b.IsPartialDefinition && b.DeclaringSyntaxReferences.Length > 0).ToList();
-            if (withBody.Count == 0) yield break;
-            foreach (var parameter in method.Parameters)
-            {
-                if (parameter.Name.Trim('_').Length == 0 || parameter.IsDiscard) continue;
-                if (withBody.All(b => b.Parameters.Length > parameter.Ordinal && (this.Of(b.Parameters[parameter.Ordinal]) & (Use.Read | Use.Write)) == 0))
-                    yield return ($"UnusedParameter.{scope}", parameter, $"Parameter '{parameter.Name}' is never used");
-            }
-        }
-
-        public IEnumerable<(string Rule, ISymbol Symbol, string Message)> CheckInner(ISymbol symbol)
-        {
-            var used = this.Of(symbol);
-            if (symbol is ILocalSymbol local)
-            {
-                if (local.Name.Trim('_').Length == 0) yield break;
-                if (used == Use.None) yield return ("UnusedVariable", local, $"Local variable '{local.Name}' is never used");
-                else if ((used & Use.Read) == 0) yield return ("NotAccessedVariable", local, $"Local variable '{local.Name}' is assigned but never read");
-            }
-            else if (symbol is IParameterSymbol { Name: var name } lambda)
-            {
-                if (used == Use.None && name.Trim('_').Length > 0) yield return ("UnusedParameter.Local", lambda, $"Lambda parameter '{name}' is never used");
-            }
-            else if (symbol is IMethodSymbol method)
-            {
+            case Kind.Method or Kind.Operator:
+                if (isRecord && member.Name == "PrintMembers") return;
+                if (isContract) return;
                 if (used == Use.None)
                 {
-                    yield return ("UnusedLocalFunction", method, $"Local function '{method.Name}' is never used");
-                    yield break;
+                    this.NeverUsed(member, scope, "Method");
+                    this.CheckParameters(member, scope);
+                    return;
                 }
-                if (ReturnIgnored(method, used)) yield return ("UnusedLocalFunctionReturnValue", method, $"Return value of '{method.Name}' is never used");
-                foreach (var finding in this.CheckParameters(method, "Local")) yield return finding;
-            }
-        }
+                if (!isBase && member.Kind == Kind.Method && ReturnIgnored(member, used))
+                    this.Found($"UnusedMethodReturnValue.{scope}", member.Place, $"Return value of '{member.Name}' is never used");
+                this.CheckParameters(member, scope);
+                this.CheckTypeParameters(member);
+                break;
 
-        private static bool ReturnIgnored(IMethodSymbol method, Use used) =>
-            !method.ReturnsVoid && !IsPlainTask(method.ReturnType) && (used & Use.Call) != 0 && (used & Use.ResultUsed) == 0
-            && ((used & Use.AwaitDiscarded) == 0 || method.IsAsync);
+            case Kind.Property:
+                if (isContract) return;
+                if (member.Is.HasFlag(Is.Positional))
+                {
+                    if ((used & Use.Read) == 0) this.Found($"NotAccessedPositionalProperty.{scope}", member.Place, $"Positional property '{member.Name}' is never read");
+                    return;
+                }
+                if (used == Use.None)
+                {
+                    this.NeverUsed(member, scope, "Property");
+                    return;
+                }
+                if (isBase || !member.Is.HasFlag(Is.Auto)) return;
+                if ((used & Use.Read) == 0 && member.Is.HasFlag(Is.Getter))
+                    this.Found($"UnusedAutoPropertyAccessor.{scope}", member.Place, $"Getter of '{member.Name}' is never used");
+                if ((used & Use.Write) == 0 && member.Is.HasFlag(Is.Setter) && !member.Is.HasFlag(Is.Initialized))
+                    this.Found($"UnusedAutoPropertyAccessor.{scope}", member.Place, $"Setter of '{member.Name}' is never used");
+                break;
 
-        private Use Of(ISymbol symbol) => this.usage.Of(symbol, this.productionOnly);
+            case Kind.EnumMember:
+                if (used == Use.None) this.Found($"UnusedMember.{scope}", member.Place, $"Enum member '{member.Name}' is never used");
+                break;
 
-        private bool Has(ISymbol symbol, Use use) => (this.Of(symbol) & use) != 0;
+            case Kind.Field:
+                if (used == Use.None) this.Found($"UnusedMember.{scope}", member.Place, $"Field '{member.Name}' is never used");
+                else if ((used & Use.Read) == 0) this.Found($"NotAccessedField.{scope}", member.Place, $"Field '{member.Name}' is assigned but never read");
+                else if ((used & Use.Write) == 0 && !member.Is.HasFlag(Is.Const) && !member.Is.HasFlag(Is.Initialized))
+                    this.Found($"UnassignedField.{scope}", member.Place, $"Field '{member.Name}' is never assigned");
+                break;
 
-        public IEnumerable<(string Rule, ISymbol Symbol, string Message)> Check(INamedTypeSymbol type)
-        {
-            // An extension block has no name and no use of its own, only its members do.
-            if (type is { Name.Length: 0, IsImplicitlyDeclared: false })
-            {
-                foreach (var finding in type.GetMembers().Where(m => !m.IsImplicitlyDeclared).SelectMany(m => this.CheckMember(type, m, []))) yield return finding;
-            }
-            if (type.IsImplicitlyDeclared || type.Name.Length == 0) yield break;
-            var isFramework = Implicit(type);
-            var scope = Scope(type);
-            var isTestClass = type.GetMembers().Any(Implicit);
-            var isEntry = type.GetMembers().Any(IsMain);
-            if ((this.Of(type) & ~Use.Create) == Use.None && !isTestClass && !isEntry && !isFramework)
-                yield return ($"UnusedType.{scope}", type, $"Type '{type.Name}' is never used");
-            else
-            if (type is { TypeKind: TypeKind.Class, IsStatic: false, IsAbstract: false } && !this.created.Contains(Key.Of(type)) && !isTestClass && !isEntry && !isFramework)
-                yield return ($"ClassNeverInstantiated.{scope}", type, $"Class '{type.Name}' is never instantiated");
-
-            foreach (var parameter in type.TypeParameters)
-            {
-                if (this.Of(parameter) == Use.None) yield return ("UnusedTypeParameter", parameter, $"Type parameter '{parameter.Name}' is never used");
-            }
-
-            var positional = type.IsRecord ? type.InstanceConstructors.SelectMany(c => c.Parameters).Select(p => p.Locations.FirstOrDefault()).ToHashSet() : [];
-            foreach (var member in type.GetMembers())
-            {
-                if (member is INamedTypeSymbol || (member.IsImplicitlyDeclared && member is not IPropertySymbol)) continue;
-                // A framework calls the public methods of such a type itself.
-                if (isFramework && member is IMethodSymbol { MethodKind: MethodKind.Ordinary, DeclaredAccessibility: Accessibility.Public }) continue;
-                foreach (var finding in this.CheckMember(type, member, positional)) yield return finding;
-            }
-        }
-
-        private IEnumerable<(string, ISymbol, string)> CheckMember(INamedTypeSymbol type, ISymbol member, HashSet<Location?> positional)
-        {
-            if (Implicit(member) || IsMain(member)) yield break;
-            var scope = Scope(member);
-            var isContract = this.viaInterface.Contains(Key.Of(member)) || Overridden(member) is not null;
-            var isBase = this.overridden.Contains(Key.Of(member));
-            var used = this.Of(member);
-
-            switch (member)
-            {
-                case IMethodSymbol method:
-                    if (type.IsRecord && method.Name == "PrintMembers") yield break;
-                    if (method.MethodKind is not (MethodKind.Ordinary or MethodKind.UserDefinedOperator or MethodKind.Conversion or MethodKind.Constructor)) yield break;
-                    if (method.MethodKind == MethodKind.Constructor)
-                    {
-                        if (used == Use.None && !type.IsRecord && !type.GetMembers().Any(Implicit)
-                            && type.InstanceConstructors.Any(c => this.Of(c) != Use.None))
-                            yield return ($"UnusedMember.{scope}", method, $"Constructor '{type.Name}' is never used");
-                        // The compiler dictates what a string handler's constructor takes.
-                        if (!type.IsRecord && !type.GetAttributes().Any(a => a.AttributeClass?.Name == InterpolatedStringHandler))
-                        {
-                            foreach (var finding in this.CheckParameters(method, "Local")) yield return finding;
-                        }
-                        break;
-                    }
-                    if (used == Use.None && !isContract)
-                    {
-                        yield return this.NeverUsed(method, scope, "Method");
-                        foreach (var finding in this.CheckParameters(method, scope)) yield return finding;
-                        yield break;
-                    }
-                    if (!isContract && !isBase && method.MethodKind == MethodKind.Ordinary && ReturnIgnored(method, used))
-                        yield return ($"UnusedMethodReturnValue.{scope}", method, $"Return value of '{method.Name}' is never used");
-                    if (!isContract)
-                    {
-                        foreach (var finding in this.CheckParameters(method, scope)) yield return finding;
-                    }
-                    foreach (var parameter in method.TypeParameters)
-                    {
-                        if (this.Of(parameter) == Use.None && !isContract) yield return ("UnusedTypeParameter", parameter, $"Type parameter '{parameter.Name}' is never used");
-                    }
-                    break;
-
-                case IPropertySymbol property:
-                    if (property.IsImplicitlyDeclared && !positional.Contains(property.Locations.FirstOrDefault())) yield break;
-                    if (isContract) yield break;
-                    if (positional.Contains(property.Locations.FirstOrDefault()))
-                    {
-                        if ((used & Use.Read) == 0) yield return ($"NotAccessedPositionalProperty.{scope}", property, $"Positional property '{property.Name}' is never read");
-                        yield break;
-                    }
-                    if (used == Use.None)
-                    {
-                        yield return this.NeverUsed(property, scope, "Property");
-                        yield break;
-                    }
-                    if (isBase || !IsAuto(property)) yield break;
-                    if ((used & Use.Read) == 0 && property.GetMethod is not null)
-                        yield return ($"UnusedAutoPropertyAccessor.{scope}", property, $"Getter of '{property.Name}' is never used");
-                    if ((used & Use.Write) == 0 && property.SetMethod is not null && !HasInitializer(property))
-                        yield return ($"UnusedAutoPropertyAccessor.{scope}", property, $"Setter of '{property.Name}' is never used");
-                    break;
-
-                case IFieldSymbol field:
-                    if (field.ContainingType.TypeKind == TypeKind.Enum)
-                    {
-                        if (used == Use.None) yield return ($"UnusedMember.{scope}", field, $"Enum member '{field.Name}' is never used");
-                        yield break;
-                    }
-                    if (used == Use.None) yield return ($"UnusedMember.{scope}", field, $"Field '{field.Name}' is never used");
-                    else if ((used & Use.Read) == 0) yield return ($"NotAccessedField.{scope}", field, $"Field '{field.Name}' is assigned but never read");
-                    else if ((used & Use.Write) == 0 && !field.IsConst && !HasInitializer(field)) yield return ($"UnassignedField.{scope}", field, $"Field '{field.Name}' is never assigned");
-                    break;
-
-                case IEventSymbol @event:
-                    if (isContract) yield break;
-                    if ((used & Use.Subscribe) == 0) yield return ($"EventNeverSubscribedTo.{scope}", @event, $"Event '{@event.Name}' is never subscribed to");
-                    break;
-            }
-        }
-
-        private static ISymbol? Overridden(ISymbol member) => member switch
-        {
-            IMethodSymbol m => m.OverriddenMethod,
-            IPropertySymbol p => p.OverriddenProperty,
-            IEventSymbol e => e.OverriddenEvent,
-            _ => null,
-        };
-
-        private static bool IsAuto(IPropertySymbol property) =>
-            property.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<PropertyDeclarationSyntax>()
-                .Any(p => p.ExpressionBody is null && p.AccessorList is { } list && list.Accessors.All(a => a.Body is null && a.ExpressionBody is null));
-
-        private static bool HasInitializer(ISymbol symbol) => symbol.DeclaringSyntaxReferences.Select(r => r.GetSyntax())
-            .Any(s => s is VariableDeclaratorSyntax { Initializer: not null } or PropertyDeclarationSyntax { Initializer: not null });
-
-        private static bool IsPlainTask(ITypeSymbol type) => type is INamedTypeSymbol { Arity: 0, Name: "Task" or "ValueTask" };
-
-        private static bool IsMain(ISymbol member) => member is IMethodSymbol { IsStatic: true, Name: WellKnownMemberNames.EntryPointMethodName or WellKnownMemberNames.TopLevelStatementsEntryPointMethodName };
-
-        private static bool Implicit(ISymbol symbol) => symbol.GetAttributes().Any(a =>
-        {
-            for (var type = a.AttributeClass; type is not null; type = type.BaseType)
-            {
-                if (ImplicitUse.Contains(type.Name) || type.GetAttributes().Any(m => m.AttributeClass?.Name == "MeansImplicitUseAttribute")) return true;
-            }
-            return false;
-        });
-
-        private static string Scope(ISymbol symbol)
-        {
-            for (var s = symbol; s is not null and not INamespaceSymbol; s = s.ContainingSymbol)
-            {
-                if (s.DeclaredAccessibility == Accessibility.Private) return "Local";
-            }
-            return "Global";
+            case Kind.Event:
+                if (!isContract && (used & Use.Subscribe) == 0) this.Found($"EventNeverSubscribedTo.{scope}", member.Place, $"Event '{member.Name}' is never subscribed to");
+                break;
         }
     }
+
+    private void NeverUsed(Member member, string scope, string kind)
+    {
+        if (this.Bodies(member.Id).Skip(1).Any(b => this.Of(b) != Use.None))
+            this.Found($"UnusedMemberInSuper.{scope}", member.Place, $"{kind} '{member.Name}' is only used through its implementations");
+        else
+            this.Found($"UnusedMember.{scope}", member.Place, $"{kind} '{member.Name}' is never used");
+    }
+
+    private void CheckParameters(Member method, string scope)
+    {
+        var bodies = this.Bodies(method.Id).Select(b => b == this.Known(method.Id) ? method : this.members.GetValueOrDefault(b)).OfType<Member>().Where(b => b.Is.HasFlag(Is.Body)).ToList();
+        if (bodies.Count == 0) return;
+        for (var i = 0; i < method.Parameters.Count; i++)
+        {
+            var parameter = method.Parameters[i];
+            if (parameter.Name.Trim('_').Length == 0) continue;
+            if (bodies.All(b => b.Parameters.Count > i && !this.Has(b.Parameters[i].Id, Use.Read | Use.Write)))
+                this.Found($"UnusedParameter.{scope}", parameter.Place, $"Parameter '{parameter.Name}' is never used");
+        }
+    }
+
+    private void CheckInner(Member member)
+    {
+        var used = this.Of(member.Id);
+        if (member.Kind == Kind.LocalFunction)
+        {
+            if (used == Use.None)
+            {
+                this.Found("UnusedLocalFunction", member.Place, $"Local function '{member.Name}' is never used");
+                return;
+            }
+            if (ReturnIgnored(member, used)) this.Found("UnusedLocalFunctionReturnValue", member.Place, $"Return value of '{member.Name}' is never used");
+            this.CheckParameters(member, "Local");
+            return;
+        }
+        if (member.Name.Trim('_').Length == 0) return;
+        if (member.Kind == Kind.LambdaParameter)
+        {
+            if (used == Use.None) this.Found("UnusedParameter.Local", member.Place, $"Lambda parameter '{member.Name}' is never used");
+        }
+        else if (used == Use.None) this.Found("UnusedVariable", member.Place, $"Local variable '{member.Name}' is never used");
+        else if ((used & Use.Read) == 0) this.Found("NotAccessedVariable", member.Place, $"Local variable '{member.Name}' is assigned but never read");
+    }
+
+    private static string Scope(Member member) => member.Is.HasFlag(Is.Private) ? "Local" : "Global";
+
+    private static bool ReturnIgnored(Member method, Use used) =>
+        method.Is.HasFlag(Is.ReturnsValue) && (used & Use.Call) != 0 && (used & Use.ResultUsed) == 0
+        && ((used & Use.AwaitDiscarded) == 0 || method.Is.HasFlag(Is.Async));
 }

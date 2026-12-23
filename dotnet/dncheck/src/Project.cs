@@ -18,24 +18,28 @@ internal static class Paths
 /// <summary>One compiled project, for one target framework, as the build wrote it down.</summary>
 internal sealed class Project
 {
-    private Project(string id, ILookup<string, string> facts)
+    private readonly string run;
+    private readonly ILookup<string, string> facts;
+
+    private Project(string run, string id)
     {
-        string One(string key) => facts[key].FirstOrDefault() ?? "";
-        string? Maybe(string key) => One(key) is { Length: > 0 } value ? Path.GetFullPath(value) : null;
+        this.run = run;
         this.Id = id;
-        this.File = One("project");
+        this.facts = System.IO.File.ReadLines(Path.Combine(run, id + ".project")).Select(l => l.Split('=', 2)).Where(l => l.Length == 2).ToLookup(l => l[0], l => l[1]);
+        this.File = this.One("project");
         this.Folder = Path.GetDirectoryName(this.File)!;
-        this.RoslynDir = Path.GetFullPath(One("roslyn"));
-        this.Sdk = Path.TrimEndingDirectorySeparator(Path.GetFullPath(One("sdk")));
-        this.IsTest = One("test").Equals("true", StringComparison.OrdinalIgnoreCase);
-        this.ArgumentsFile = Path.Combine(One("record"), "dncheck.args");
-        this.Output = Maybe("output");
-        this.Reference = Maybe("reference");
-        this.Packages = Maybe("packages");
-        this.Own = [.. facts["own"].Select(o => Path.TrimEndingDirectorySeparator(Path.GetFullPath(o)))];
-        this.Compiled = facts["compiled"].ToHashSet(Paths.Comparer);
-        this.Read = [.. facts["read"]];
+        this.RoslynDir = Path.GetFullPath(this.One("roslyn"));
+        this.Sdk = Path.TrimEndingDirectorySeparator(Path.GetFullPath(this.One("sdk")));
+        this.IsTest = this.One("test").Equals("true", StringComparison.OrdinalIgnoreCase);
+        this.HasDefaults = this.One("defaults") == "true";
+        this.Own = [.. this.facts["own"].Select(o => Path.TrimEndingDirectorySeparator(Path.GetFullPath(o)))];
+        this.Compiled = this.facts["compiled"].ToHashSet(Paths.Comparer);
+        this.Read = [.. this.facts["read"]];
     }
+
+    private string One(string key) => this.facts[key].FirstOrDefault() ?? "";
+
+    private string? Maybe(string key) => this.One(key) is { Length: > 0 } value ? Path.GetFullPath(value) : null;
 
     public string Id { get; }
 
@@ -52,16 +56,28 @@ internal sealed class Project
 
     public bool IsTest { get; }
 
-    /// <summary>The exact compiler arguments. Written after a compile that worked, so it doubles as proof of one.</summary>
-    public string ArgumentsFile { get; }
-
     /// <summary>The assembly in the output folder.</summary>
-    public string? Output { get; }
+    public string? Output => this.Maybe("output");
 
     /// <summary>The assembly's public face, which other projects compile against.</summary>
-    public string? Reference { get; }
+    public string? Reference => this.Maybe("reference");
 
-    public string? Packages { get; }
+    /// <summary>The assembly in obj.</summary>
+    public string? Built => this.Maybe("built");
+
+    public string? Packages => this.Maybe("packages");
+
+    /// <summary>What NuGet chose.</summary>
+    public string? Restored => this.Maybe("restored");
+
+    public string Configuration => this.One("configuration");
+
+    /// <summary>What tells the builds of one project file apart, besides the configuration.</summary>
+    public string Framework => this.One("framework");
+
+    public string Language => this.One("language");
+
+    public string Objects => this.One("obj");
 
     /// <summary>The folders this project's builds write to.</summary>
     public List<string> Own { get; }
@@ -72,20 +88,31 @@ internal sealed class Project
     /// <summary>Other files the build read.</summary>
     public List<string> Read { get; }
 
+    private bool HasDefaults { get; }
+
+    /// <summary>The exact compiler arguments. Written after a compile that worked, so it doubles as proof of one.</summary>
+    public string ArgumentsFile => Path.Combine(this.run, this.Id + ".args");
+
     public bool HasRecord => System.IO.File.Exists(this.ArgumentsFile);
 
-    public string[] Arguments => this.arguments ??= System.IO.File.ReadAllLines(this.ArgumentsFile);
+    public CSharpCommandLineArguments Parsed => this.parsed ??= CSharpCommandLineParser.Default.Parse(System.IO.File.ReadAllLines(this.ArgumentsFile), this.Folder, sdkDirectory: null);
 
-    public CSharpCommandLineArguments Parsed => this.parsed ??= CSharpCommandLineParser.Default.Parse(this.Arguments, this.Folder, sdkDirectory: null);
-
-    private string[]? arguments;
     private CSharpCommandLineArguments? parsed;
 
-    public string? LintLog => this.Parsed.ErrorLogOptions?.Path;
+    /// <summary>The arguments that name no source file. Analyzers run here whatever the build does with them.</summary>
+    public IEnumerable<string> Switches
+    {
+        get
+        {
+            var sources = this.Parsed.SourceFiles.Select(s => s.Path).ToHashSet(StringComparer.Ordinal);
+            return System.IO.File.ReadLines(this.ArgumentsFile).Where(a => !sources.Contains(Path.GetFullPath(a, this.Folder)) && !a.StartsWith("/skipanalyzers", StringComparison.Ordinal));
+        }
+    }
 
     public string Assembly => Path.GetFileName(this.Parsed.OutputFileName ?? this.Name + ".dll");
 
-    public IEnumerable<string> Sources => this.Parsed.SourceFiles.Select(s => this.Full(s.Path));
+    /// <summary>By name, so that how a build lists them makes no difference.</summary>
+    public IEnumerable<string> Sources => this.Parsed.SourceFiles.Select(s => this.Full(s.Path)).Order(StringComparer.Ordinal);
 
     public IEnumerable<string> References => this.Parsed.MetadataReferences.Select(r => this.Full(r.Reference));
 
@@ -96,18 +123,58 @@ internal sealed class Project
     /// <summary>Whether the last compile read exactly the files this build would give the compiler.</summary>
     public bool IsCurrent => this.HasRecord && this.Compiled.SetEquals(this.Sources.Concat(this.References).Concat(this.Analyzers).Concat(this.Settings));
 
-    /// <summary>Everything the answer about this project rests on, its own record included.</summary>
-    public IEnumerable<string> Inputs => this.Compiled.Concat(this.Read).Append(this.File).Append(this.ArgumentsFile)
-        .Concat(new[] { this.LintLog, this.Reference ?? this.Output }.OfType<string>());
+    /// <summary>Everything the answer about this project rests on.</summary>
+    public IEnumerable<string> Inputs => this.Compiled.Concat(this.Read).Append(this.File);
 
-    private string Full(string path) => Path.GetFullPath(path, this.Folder);
+    public string Full(string path) => Path.GetFullPath(path, this.Folder);
+
+    // What the build itself wrote is copied, so the answer does not depend on bin and obj staying as they are.
+    private static string Copy(string run, string file) => Path.Combine(run, "own", Stamps.Hash(System.Text.Encoding.UTF8.GetBytes(file)) + Path.GetExtension(file));
+
+    public string? CopyOf(string file) => System.IO.File.Exists(Copy(this.run, file)) ? Copy(this.run, file) : null;
+
+    public void CopyOwn(Scope scope, HashSet<string> ours)
+    {
+        Directory.CreateDirectory(Path.Combine(this.run, "own"));
+        foreach (var file in this.Sources.Concat(this.Settings).Concat(this.References.Where(r => !ours.Contains(r))).Where(f => scope.IsOwn(f) && System.IO.File.Exists(f))) System.IO.File.Copy(file, Copy(this.run, file), overwrite: true);
+    }
+
+    /// <summary>Whether the SDK's own pattern alone decides if this C# file belongs to the project.</summary>
+    public bool IsPlain(string file, Scope scope)
+    {
+        if (!this.HasDefaults) return false;
+        for (var folder = Path.GetDirectoryName(file); folder is not null && folder.Length >= this.Folder.Length; folder = Path.GetDirectoryName(folder))
+        {
+            if (Stamps.Inherited.Select(n => Path.Combine(folder, n)).Any(f => System.IO.File.Exists(f) && !this.Compiled.Contains(f) && !scope.Imports.Contains(f))) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Whether a build would compile this file, if it is there.</summary>
+    public bool Takes(string file) => Paths.IsUnder(file, this.Folder) && !Globs.Matches(this.One("excludes"), this.Folder, file);
+
+    /// <summary>The same projects, with files that came or went. In a new folder, because the old one belongs to the last answer.</summary>
+    public static void Rewrite(List<Project> projects, string run, List<string> changes)
+    {
+        Directory.CreateDirectory(Path.Combine(run, "own"));
+        foreach (var file in Directory.EnumerateFiles(projects[0].run, "*", SearchOption.AllDirectories)) System.IO.File.Copy(file, Path.Combine(run, Path.GetRelativePath(projects[0].run, file)));
+        foreach (var project in projects)
+        {
+            var sources = project.Sources.ToHashSet(Paths.Comparer);
+            var gone = changes.Where(c => sources.Contains(c) && !System.IO.File.Exists(c)).ToHashSet(Paths.Comparer);
+            var come = changes.Where(c => !sources.Contains(c) && System.IO.File.Exists(c) && project.Takes(c)).ToList();
+            if (gone.Count + come.Count == 0) continue;
+            System.IO.File.WriteAllLines(Path.Combine(run, project.Id + ".args"), System.IO.File.ReadLines(project.ArgumentsFile).Where(a => !gone.Contains(project.Full(a))).Concat(come.Select(c => Path.GetRelativePath(project.Folder, c))));
+            System.IO.File.WriteAllLines(Path.Combine(run, project.Id + ".project"), System.IO.File.ReadLines(Path.Combine(project.run, project.Id + ".project"))
+                .Where(l => !l.StartsWith("compiled=", StringComparison.Ordinal) || !gone.Contains(l["compiled=".Length..])).Concat(come.Select(c => $"compiled={c}")));
+        }
+    }
 
     /// <summary>The projects of one build. Temporary ones (WPF makes them) are gone by now.</summary>
     public static List<Project> Load(string run) =>
-        [.. Directory.EnumerateFiles(run, "*.project")
-            .Select(f => new Project(Path.GetFileNameWithoutExtension(f), System.IO.File.ReadLines(f).Select(l => l.Split('=', 2)).Where(l => l.Length == 2).ToLookup(l => l[0], l => l[1])))
+        [.. Directory.EnumerateFiles(run, "*.project").Select(f => new Project(run, Path.GetFileNameWithoutExtension(f)))
             .Where(p => System.IO.File.Exists(p.File))
-            .OrderBy(p => p.File, StringComparer.Ordinal).ThenBy(p => p.ArgumentsFile, StringComparer.Ordinal)];
+            .OrderBy(p => p.File, StringComparer.Ordinal).ThenBy(p => p.Id, StringComparer.Ordinal)];
 
     /// <summary>The C# projects the solution names, wherever they are.</summary>
     public static List<string> Named(string solution)

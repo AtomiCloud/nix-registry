@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.IO.Enumeration;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text;
@@ -17,6 +19,8 @@ public static class Program
             return Clean;
         }
         if (Options.Parse(args) is not { } options) return Unchecked;
+        // An old answer must not pass for this one.
+        if (options.Json is not null) File.Delete(options.Json);
         try
         {
             using var store = new Store(options);
@@ -31,58 +35,108 @@ public static class Program
 
     private static int Check(Options options, Store store)
     {
+        // An answer about code that changed under it is no answer, so it is asked again.
+        for (var left = 3; ; left--)
+        {
+            var (code, moved) = CheckOnce(options, store);
+            foreach (var file in moved) Console.Error.WriteLine($"⚠️ {Named(options, file)} changed while this ran.{(left > 1 ? " Checking again." : "")}");
+            if (moved.Count == 0) return code;
+            if (left == 1) throw new InvalidOperationException("the code keeps changing while this runs");
+        }
+    }
+
+    private static (int Code, List<string> Moved) CheckOnce(Options options, Store store)
+    {
+        var watch = Stopwatch.StartNew();
+        void Mark(string what)
+        {
+            if (options.Timing) Console.Error.WriteLine($"⏱ {what}: {watch.ElapsedMilliseconds} ms");
+        }
+
         var start = DateTime.UtcNow;
         var memory = store.Load();
         var before = Take(options, memory?.Scope ?? Scope.Unknown);
-        var changes = memory is null ? null : Stamps.Changes(memory.Files, before);
-        if (changes is { Count: 0 } && memory!.Answers.TryGetValue(options.Question, out var known)) return Print(options, memory.Scope, known);
+        var changes = memory is null ? null : Stamps.Changes(memory.Files, before, memory.Scope);
+        Mark("changes");
+        if (changes is { Count: 0 } && memory!.Scope.Unclear.Count > 0 && options.Build) changes = memory.Scope.Unclear;
+        if (changes is { Count: 0 } && memory!.Answers.TryGetValue(options.Question, out var known)) return (Print(options, memory.Scope, known), []);
         if (!options.Build && changes is not { Count: 0 })
         {
             foreach (var change in (changes ?? []).Take(20)) Console.Error.WriteLine($"❌ {Named(options, change)} changed after the last build");
-            Console.Error.WriteLine($"❌ {(changes is null ? $"dncheck has not built {options.Root} in {options.Configuration}" : "The last build is out of date")}. Run without --no-build.");
-            return Unchecked;
+            Console.Error.WriteLine($"❌ {(changes is null ? $"dncheck has not checked {options.Root} in {string.Join(" and ", options.Configurations)}" : "The last build is out of date")}. Run without --no-build.");
+            return (Unchecked, []);
         }
 
+        var projects = memory is null ? [] : Project.Load(memory.Run);
         var run = memory?.Run;
         var scope = memory?.Scope;
-        var projects = memory is null ? [] : Project.Load(memory.Run);
-        if (projects.Count == 0 || changes is not { Count: 0 })
+        // A new SDK speaks for no old record, and the old compiler may be gone.
+        var trusted = projects.Count > 0 && !changes!.Any(c => c.StartsWith("sdk:", StringComparison.Ordinal));
+        if (trusted) UseCompilerOf(projects[0]);
+        var way = !trusted || !IsEnough(projects, scope!, changes!) ? How.Quick : How.Alone;
+        if (way == How.Quick && (changes is null || changes.Any(c => IsInvisible(c, before, memory!)))) store.Forget();
+        for (; ; way++)
         {
-            // A new SDK or a shared setting speaks for no old record, and the old compiler may be gone.
-            var trusted = projects.Count > 0 && !changes!.Any(scope!.IsShared);
-            if (trusted) UseCompilerOf(projects[0]);
-            if (trusted && IsEnough(projects, scope!, changes!))
-            {
-                if (Patch(projects, changes!) != 0) return Failed();
-            }
-            else
+            if (way != How.Alone)
             {
                 Sdk.Check(options.Root);
                 run = store.NewRun();
-                var code = Rebuild(options, store.Output, run, trusted ? Unchanged(projects, changes!) : [], changes is not null && changes.Any(c => IsInvisible(c, before, memory!)), out projects);
-                if (code != Clean) return code;
-                scope = Scope.Of(projects, Build.Imports(run));
+                Directory.CreateDirectory(run);
+                if (trusted) KeepRecords(projects, scope!, changes!, run);
+                if (!Record(options, store, run, way == How.Full, out projects))
+                {
+                    if (way == How.Quick) continue;
+                    Console.Error.WriteLine("❌ The build failed, so nothing was checked.");
+                    return (Broken, []);
+                }
+                scope = Scope.Of(projects, run, options.Root);
+                foreach (var search in scope.Unclear) Console.Error.WriteLine($"⚠️ {search}, and dncheck cannot tell where that is, so every run starts MSBuild.");
             }
-        }
-        UseCompilerOf(projects[0]);
-
-        var findings = Run(options, projects, scope!);
-        var torn = false;
-        if (options.Build)
-        {
-            var after = Take(options, scope!);
-            foreach (var moved in Moved(before, after, scope!, start))
+            else if (NeedsRewrite(projects, changes!))
             {
-                Console.Error.WriteLine($"⚠️ {Named(options, moved)} changed while this ran. Run again to check it.");
-                if (before.TryGetValue(moved, out var old)) after[moved] = old;
-                else after.Remove(moved);
-                torn |= old is not null && scope!.Inputs.Contains(moved);
+                run = store.NewRun();
+                Project.Rewrite(projects, run, changes!);
+                projects = Project.Load(run);
             }
-            store.Save(new Memory(run!, DateTime.UtcNow, scope!, after, new(changes is { Count: 0 } ? memory!.Answers : []) { [options.Question] = findings }));
+            UseCompilerOf(projects[0]);
+            Mark(way == How.Alone ? "arguments" : "msbuild");
+
+            var state = way == How.Alone ? before : Take(options, scope!);
+            var (findings, used, problem, changed) = Analyze(options, projects, scope!, state, store);
+            Mark("check");
+            // A build may need what an earlier step of it has built.
+            if (problem is { IsSure: false } && way == How.Quick) continue;
+
+            var moved = Moved(before, Take(options, memory?.Scope ?? Scope.Unknown), scope!).Concat(Moved(state, Take(options, scope!), scope!)).Concat(changed)
+                .Concat(Written(state, scope!, start)).ToHashSet(Paths.Comparer).ToList();
+            if (problem is not null && moved.Count == 0)
+            {
+                if (problem is { IsSure: false } && way == How.Full) throw new InvalidOperationException($"the build passed, but not when dncheck compiles the same code:\n{problem.Text}");
+                Console.Error.WriteLine(problem.Text);
+                Console.Error.WriteLine("❌ The build failed, so nothing was checked.");
+                return (Broken, []);
+            }
+
+            // What the compiler reads was read once and is known. For the rest, only MSBuild knows what it saw.
+            foreach (var file in moved.Where(f => !IsDirect(projects, f) || before.GetValueOrDefault(f) != state.GetValueOrDefault(f))) state[file] = "moved";
+            var answers = new Dictionary<string, List<Finding>>(changes is { Count: 0 } ? memory!.Answers : []);
+            if (moved.Count == 0) answers[options.Question] = findings;
+            if (problem is null) store.Save(new Memory(run!, DateTime.UtcNow, scope!, state, answers), used, projects.Count);
+            Mark("save");
+            return (moved.Count == 0 ? Print(options, scope, findings) : Unchecked, moved);
         }
-        // Part of this answer is about code that is no longer there, so it is never good news.
-        if (torn && findings.Count == 0) throw new InvalidOperationException("the code changed while this ran");
-        return Print(options, scope, findings);
+    }
+
+    private enum How
+    {
+        /// <summary>With the compiler arguments of the last build.</summary>
+        Alone,
+
+        /// <summary>MSBuild, up to where the compiler would start.</summary>
+        Quick,
+
+        /// <summary>All of the build.</summary>
+        Full,
     }
 
     // The answer itself is no input.
@@ -93,32 +147,31 @@ public static class Program
         return stamps;
     }
 
-    private static int Rebuild(Options options, string output, string run, List<string> keep, bool fromScratch, out List<Project> projects)
+    private static bool Record(Options options, Store store, string run, bool isFull, out List<Project> projects)
     {
         projects = [];
         // A second round only when MSBuild skipped a project that it should compile with other files than last time.
-        for (var round = 0; round < 2; round++)
+        for (var round = 0; ; round++)
         {
-            if (Directory.Exists(run)) Directory.Delete(run, recursive: true);
-            if (Build.Run(options, output, run, keep, fromScratch) != 0)
-            {
-                if (Build.StyleErrors(options, run) is not { } errors) return Failed();
-                Console.Error.WriteLine("❌ A style rule set to error stopped the build, so there may be more, and dead code was not checked.");
-                return Print(options, null, errors);
-            }
+            if (!Build.Run(options, store, run, isFull)) return false;
             projects = Project.Load(run);
+            if (projects.FirstOrDefault(p => p.Language != "C#") is { } other)
+                throw new InvalidOperationException($"{Named(options, other.File)} is not C#. dncheck cannot see what it uses, so it does not check a solution that has one.");
             if (projects.Count == 0) throw new InvalidOperationException("the build compiled no C# project");
             UseCompilerOf(projects[0]);
-            keep = Current(projects);
-            if (keep.Count == projects.Count) break;
+            var stale = Stale(projects);
+            if (stale.Count == 0) break;
+            if (round > 0) throw new InvalidOperationException($"the build left no usable record of {stale[0].Name}");
+            foreach (var project in stale) File.Delete(project.ArgumentsFile);
         }
-        var current = keep;
-        if (projects.FirstOrDefault(p => !current.Contains(p.Id)) is { } stale) throw new InvalidOperationException($"the build left no usable record of {stale.Name}");
 
-        var built = projects.Select(p => p.File).ToHashSet(Paths.Comparer);
-        if ((options.Solution ?? OnlySolution(options.Root)) is { } solution && Project.Named(solution).FirstOrDefault(p => !built.Contains(p)) is { } missing)
-            throw new InvalidOperationException($"{Named(options, missing)} is in the solution, but the {options.Configuration} build leaves it out");
-        return Clean;
+        foreach (var configuration in options.Configurations)
+        {
+            var built = projects.Where(p => p.Configuration.Equals(configuration, StringComparison.OrdinalIgnoreCase)).Select(p => p.File).ToHashSet(Paths.Comparer);
+            if ((options.Solution ?? OnlySolution(options.Root)) is { } solution && Project.Named(solution).FirstOrDefault(p => !built.Contains(p)) is { } missing)
+                throw new InvalidOperationException($"{Named(options, missing)} is in the solution, but the {configuration} build leaves it out");
+        }
+        return true;
     }
 
     // What `dotnet build` picks by itself. It refuses to choose between two.
@@ -130,25 +183,21 @@ public static class Program
         Path.IsPathRooted(change) && !change.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && !memory.Scope.IsOwn(change)
         && (!before.ContainsKey(change) || !File.Exists(change) || File.GetLastWriteTimeUtc(change) < memory.Taken);
 
-    private static List<string> Moved(Dictionary<string, string> before, Dictionary<string, string> after, Scope scope, DateTime start) =>
-        [.. after.Where(a => before.TryGetValue(a.Key, out var old) ? old != a.Value : File.Exists(a.Key) && File.GetLastWriteTimeUtc(a.Key) >= start && !scope.IsImmutable(a.Key))
-            .Select(a => a.Key).Concat(before.Keys.Where(b => !after.ContainsKey(b) && !File.Exists(b)))
-            .Where(p => Path.IsPathRooted(p) && !scope.IsOwn(p))];
+    private static List<string> Moved(Dictionary<string, string> before, Dictionary<string, string> after, Scope scope) =>
+        [.. Stamps.Changes(before, after, scope).Where(p => Path.IsPathRooted(p) && !scope.IsOwn(p))];
+
+    // Also what was changed and put back, or came with an old date: MSBuild may have read what is no longer there.
+    private static IEnumerable<string> Written(Dictionary<string, string> state, Scope scope, DateTime start) =>
+        state.Keys.AsParallel().Where(p => Path.IsPathRooted(p) && !scope.IsOwn(p) && !scope.IsImmutable(p) && ChangeTime.Of(p) >= start - ChangeTime.Step);
 
     private static string Named(Options options, string change) => Path.IsPathRooted(change) ? Paths.Shown(options.Root, change) : change;
-
-    private static int Failed()
-    {
-        Console.Error.WriteLine("❌ The build failed, so nothing was checked.");
-        return Broken;
-    }
 
     private static int Print(Options options, Scope? scope, List<Finding> findings)
     {
         if (options.Json is not null) File.WriteAllText(options.Json, JsonSerializer.Serialize(findings));
         var output = new StringBuilder();
         foreach (var f in findings) output.AppendLine($"{f.File}:{f.Line}: [{f.Pass}] {f.Rule}: {f.Message}");
-        var of = scope is null ? "" : $"{scope.Folders.Count} projects, SDK {Path.GetFileName(scope.Sdk)}: ";
+        var of = scope is null ? "" : $"{scope.Folders.Count} projects, SDK {Path.GetFileName(scope.Sdk)}, {string.Join(" and ", options.Configurations)}: ";
         Console.Write(output.AppendLine(findings.Count == 0 ? $"✅ {of}no issues found" : $"❌ {of}{findings.Count} issue(s)"));
         return findings.Count == 0 ? Clean : Found;
     }
@@ -168,30 +217,92 @@ public static class Program
     private static string? compiler;
 
     // The compiler's types may only be touched after UseCompilerOf, so each step that needs them is a method of its own.
+
+    // Whether the last build's compiler arguments still say it all: only the content of files that go straight to the compiler changed, or C# files came and went.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool IsEnough(List<Project> projects, Scope scope, List<string> changes) => Recompile.IsEnough(projects, scope, changes);
+    private static bool IsEnough(List<Project> projects, Scope scope, List<string> changes)
+    {
+        if (changes.Count == 0) return true;
+        var direct = projects.SelectMany(p => p.Sources.Concat(p.Settings)).ToHashSet(Paths.Comparer);
+        var other = projects.SelectMany(p => p.Read).Concat(scope.Imports).ToHashSet(Paths.Comparer);
+        return changes.TrueForAll(c => Path.IsPathRooted(c) && !other.Contains(c) && !scope.IsOwn(c) && !scope.IsImmutable(c) && ((direct.Contains(c) && File.Exists(c)) || IsOnlySource(c)));
+
+        bool IsOnlySource(string file) => Path.GetExtension(file) == ".cs" && !projects.Any(p => p.Settings.Contains(file, Paths.Comparer))
+            && projects.TrueForAll(p => p.IsPlain(file, scope) || !(Paths.IsUnder(file, p.Folder) || p.Compiled.Contains(file)))
+            && !scope.Imports.Concat(projects.Select(p => p.File)).Distinct(Paths.Comparer).Where(i => !Paths.IsUnder(i, Path.GetDirectoryName(Path.GetDirectoryName(scope.Sdk))!)).AsParallel().Any(i => Globs.CanTake(i, file, scope.IsImmutable(i)));
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static List<string> Unchanged(List<Project> projects, List<string> changes) => [.. projects.Where(p => p.HasRecord && !p.Inputs.Any(changes.ToHashSet(Paths.Comparer).Contains)).Select(p => p.Id)];
+    private static bool NeedsRewrite(List<Project> projects, List<string> changes)
+    {
+        var sources = projects.SelectMany(p => p.Sources.Concat(p.Settings)).ToHashSet(Paths.Comparer);
+        return changes.Exists(c => !sources.Contains(c) || !File.Exists(c));
+    }
+
+    // A project that nothing touched keeps its record, so MSBuild may skip it.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void KeepRecords(List<Project> projects, Scope scope, List<string> changes, string run)
+    {
+        if (changes.Any(scope.IsShared)) return;
+        var changed = changes.ToHashSet(Paths.Comparer);
+        foreach (var project in projects.Where(p => p.HasRecord && !p.Inputs.Any(changed.Contains))) File.Copy(project.ArgumentsFile, Path.Combine(run, Path.GetFileName(project.ArgumentsFile)));
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static List<string> Current(List<Project> projects) => [.. projects.Where(p => p.IsCurrent).Select(p => p.Id)];
+    private static List<Project> Stale(List<Project> projects) => [.. projects.Where(p => !p.IsCurrent)];
+
+    private sealed record Problem(string Text, bool IsSure);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int Patch(List<Project> projects, List<string> changes) => Recompile.Run(projects, changes);
+    private static bool IsDirect(List<Project> projects, string file) => projects.Exists(p => p.Sources.Contains(file, Paths.Comparer));
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static List<Finding> Run(Options options, List<Project> projects, Scope scope) => Runner.Run(options, projects, scope);
+    private static (List<Finding> Findings, List<string> Used, Problem? Problem, List<string> Changed) Analyze(Options options, List<Project> projects, Scope scope, Dictionary<string, string> state, Store store)
+    {
+        // Production is what the caller lists, or every project that is not a test project.
+        bool Matches(string glob, Project project) => FileSystemName.MatchesSimpleExpression(glob, Paths.Shown(options.Root, project.File));
+        if (options.Production.FirstOrDefault(glob => !projects.Any(p => Matches(glob, p))) is { } nothing)
+            throw new InvalidOperationException($"--production '{nothing}' matches no project, so nothing would be checked for it.");
+        bool IsTest(Project project) => options.Production.Count > 0 ? !options.Production.Any(glob => Matches(glob, project)) : project.IsTest;
+
+        var ours = projects.SelectMany(p => new[] { p.Reference, p.Output, p.Built }).OfType<string>().ToHashSet(Paths.Comparer);
+        foreach (var project in projects) project.CopyOwn(scope, ours);
+        List<(string Name, Sheet Sheet)> made;
+        try
+        {
+            made = new Compiler(projects, scope, state, store).Run().GetAwaiter().GetResult();
+        }
+        catch (Changed e)
+        {
+            return ([], [], null, [e.File]);
+        }
+        catch (BrokenCode e)
+        {
+            return ([], [], new Problem(e.Message, e.IsSure), []);
+        }
+
+        var findings = new List<Finding>();
+        if (options.Lint) findings.AddRange(made.SelectMany(m => m.Sheet.Lint));
+        if (options.DeadCode)
+        {
+            findings.AddRange(DeadCode.Report("dead-code/all", [.. made.Select(m => m.Sheet).Distinct()]));
+            findings.AddRange(DeadCode.Report("dead-code/production", [.. made.Zip(projects).Where(m => !IsTest(m.Second)).Select(m => m.First.Sheet).Distinct()]));
+        }
+        var shown = findings.Select(f => f with { File = Paths.Shown(options.Root, f.File) }).Distinct()
+            .OrderBy(f => f.Pass, StringComparer.Ordinal).ThenBy(f => f.File, StringComparer.Ordinal).ThenBy(f => f.Line).ThenBy(f => f.Rule, StringComparer.Ordinal).ThenBy(f => f.Message, StringComparer.Ordinal);
+        return ([.. shown], [.. made.SelectMany(m => new[] { store.Sheet(m.Name), store.Assembly(m.Sheet.Reference) })], null, []);
+    }
 }
 
-public sealed record Options(string Root, string? Solution, string Configuration, bool Build, bool Lint, bool DeadCode, bool Timing, string? Json, List<string> Production)
+public sealed record Options(string Root, string? Solution, List<string> Configurations, bool Build, bool Lint, bool DeadCode, bool Timing, string? Json, List<string> Production)
 {
     /// <summary>The options that change the findings.</summary>
     public string Question => string.Join('|', this.Lint, this.DeadCode, string.Join(',', this.Production));
 
     public static Options? Parse(string[] args)
     {
-        string root = Directory.GetCurrentDirectory(), configuration = "Release";
+        var root = Directory.GetCurrentDirectory();
+        var configurations = new List<string>();
         bool build = true, lint = false, dead = false, timing = false;
         string? json = null, solution = null;
         var production = new List<string>();
@@ -203,7 +314,7 @@ public sealed record Options(string Root, string? Solution, string Configuration
                 case "--lint": lint = true; break;
                 case "--dead-code": dead = true; break;
                 case "--timing": timing = true; break;
-                case "-c" or "--configuration" when i + 1 < args.Length: configuration = args[++i]; break;
+                case "-c" or "--configuration" when i + 1 < args.Length: configurations.Add(args[++i]); break;
                 case "--production" when i + 1 < args.Length: production.Add(args[++i]); break;
                 case "--json" when i + 1 < args.Length: json = Path.GetFullPath(args[++i]); break;
                 case var path when !path.StartsWith('-') && Directory.Exists(path): root = Path.GetFullPath(path); break;
@@ -212,15 +323,17 @@ public sealed record Options(string Root, string? Solution, string Configuration
                     root = Path.GetDirectoryName(solution)!;
                     break;
                 default:
-                    Console.Error.WriteLine("usage: dncheck [folder or solution] [--no-build] [--lint] [--dead-code] [--production 'App*/*.csproj']... [-c Release] [--json file] [--timing]");
+                    Console.Error.WriteLine("usage: dncheck [folder or solution] [--no-build] [--lint] [--dead-code] [--production 'App*/*.csproj']... [-c Release]... [--json file] [--timing]");
                     return null;
             }
         }
         if (!lint && !dead) lint = dead = true;
+        // Code between `#if DEBUG` counts, and so does code between `#if !DEBUG`.
+        if (configurations.Count == 0) configurations.AddRange(["Release", "Debug"]);
         // The compiler reports real paths, so a root behind a link (macOS's /tmp and /var) must be one too.
         root = RealPath(root);
         if (solution is not null) solution = Path.Combine(root, Path.GetFileName(solution));
-        return new Options(root, solution, configuration, build, lint, dead, timing, json, production);
+        return new Options(root, solution, configurations, build, lint, dead, timing, json, production);
     }
 
     private static string RealPath(string path)

@@ -1,0 +1,275 @@
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Emit;
+using Microsoft.CodeAnalysis.Text;
+
+namespace DnCheck;
+
+/// <summary>A file is no longer what it was when this run started.</summary>
+internal sealed class Changed(string file) : Exception
+{
+    public string File { get; } = file;
+}
+
+/// <summary>The code does not compile.</summary>
+/// <param name="isSure">A rule says so, and MSBuild runs no rules here. Otherwise a build may still know better.</param>
+internal sealed class BrokenCode(IEnumerable<Diagnostic> errors, bool isSure) : Exception(string.Join('\n', errors.Where(d => d is { Severity: DiagnosticSeverity.Error, IsSuppressed: false }).Select(e => e.ToString()).Distinct().Order(StringComparer.Ordinal)))
+{
+    public bool IsSure { get; } = isSure;
+}
+
+/// <summary>
+/// Makes the sheet of every project from the compiler arguments of the last build, with the compiler of that build, in this process.
+/// A sheet is kept under a name made from everything it depends on, so only projects whose inputs differ are compiled.
+/// </summary>
+/// <param name="stamps">The state of the files that the answer is about. A file that is no longer in that state stops the run.</param>
+internal sealed class Compiler(List<Project> projects, Scope scope, Dictionary<string, string> stamps, Store store)
+{
+    // What the compiler says about doc comments only because the style rules need it to read them.
+    private static readonly string[] DocWarnings =
+    [
+        "CS0419", "CS1570", "CS1571", "CS1572", "CS1573", "CS1574", "CS1580", "CS1581", "CS1584", "CS1587", "CS1589", "CS1590", "CS1591", "CS1592", "CS1598", "CS1658",
+        "CS1710", "CS1711", "CS1712", "CS1723", "CS1734", "CS1735",
+    ];
+
+    private readonly ConcurrentDictionary<Project, Lazy<Task<Made>>> made = new();
+    private readonly ConcurrentDictionary<Project, Lazy<Task<string>>> tools = new();
+    private readonly ConcurrentDictionary<string, PortableExecutableReference> metadata = new(Paths.Comparer);
+    private readonly Dictionary<string, Project> byPath = projects.SelectMany(p => new[] { p.Reference, p.Output, p.Built }.OfType<string>().Select(path => (path, p)))
+        .GroupBy(p => p.path, Paths.Comparer).ToDictionary(g => g.Key, g => g.First().p, Paths.Comparer);
+
+    // A copy of one of our assemblies, wherever it was put, is still that project.
+    private readonly ILookup<string, Project> byName = projects.ToLookup(p => p.Assembly, Paths.Comparer);
+
+    private readonly Dictionary<Project, Project> firsts = projects.GroupBy(p => (p.File, p.Framework)).SelectMany(g => g.Skip(1).Select(p => (p, First: g.First()))).ToDictionary(p => p.p, p => p.First);
+
+    private readonly SemaphoreSlim turns = new(Math.Clamp(Environment.ProcessorCount, 1, 8));
+
+    /// <summary>The names of the sheets, in the order of the projects.</summary>
+    public async Task<List<(string Name, Sheet Sheet)>> Run()
+    {
+        var work = projects.Select(async p =>
+        {
+            var one = await this.Make(p);
+            return (one.Name, await one.Sheet);
+        }).ToList();
+        await Task.WhenAll(work);
+        return [.. work.Select(w => w.Result)];
+    }
+
+    /// <param name="Reference">The assembly that others compile against.</param>
+    private sealed record Made(string Name, string Reference, Task<Sheet> Sheet);
+
+    private Project? Ours(string path, Project user)
+    {
+        var project = this.byPath.GetValueOrDefault(path) ?? (scope.IsImmutable(path) ? null : this.byName[Path.GetFileName(path)].OrderBy(p => p.Configuration != user.Configuration).FirstOrDefault());
+        return project != user ? project : null;
+    }
+
+    // Most projects are the same code in Debug as in Release: then one look at it does for both.
+    private async Task<Made?> SameAsFirst(Project project)
+    {
+        if (!this.firsts.TryGetValue(project, out var first)) return null;
+        var made = await this.Make(first);
+        var symbols = (await made.Sheet).Symbols;
+        return this.Outline(project, symbols) == this.Outline(first, symbols) && await SameReferences() ? made : null;
+
+        async Task<bool> SameReferences()
+        {
+            var pairs = project.References.Concat(project.Analyzers).Select(r => this.Ours(project.Full(r), project)).Zip(first.References.Concat(first.Analyzers).Select(r => this.Ours(first.Full(r), first)));
+            foreach (var (one, other) in pairs)
+            {
+                if (one is not null && other is not null && (await this.Make(one)).Name != (await this.Make(other)).Name) return false;
+            }
+            return true;
+        }
+    }
+
+    // Everything the compiler is given, but for where the output goes and the symbols that no source asks about.
+    private string Outline(Project project, HashSet<string> symbols)
+    {
+        var text = new StringBuilder().AppendJoin(',', project.Parsed.ParseOptions.PreprocessorSymbolNames.Where(symbols.Contains).Order(StringComparer.Ordinal)).AppendLine();
+        foreach (var argument in project.Switches.Where(a => !NoMatter.Any(n => a.StartsWith(n, StringComparison.OrdinalIgnoreCase)))) text.AppendLine(argument);
+        foreach (var path in project.References.Concat(project.Analyzers)) text.AppendLine(this.Ours(path, project)?.File ?? path);
+        foreach (var file in project.Sources.Concat(project.Settings).Where(f => !f.EndsWith(".AssemblyInfo.cs", StringComparison.Ordinal)))
+            text.Append(project.CopyOf(file) is null ? file : Path.GetFileName(file)).Append('=').AppendLine(this.StampOf(project, file));
+        return text.ToString();
+    }
+
+    private static readonly string[] NoMatter =
+        ["/define:", "/optimize", "/debug", "/out:", "/refout:", "/pdb:", "/doc:", "/reference:", "/analyzer:", "/analyzerconfig:", "/additionalfile:", "/embed", "/generatedfilesout:", "/resource:", "/sourcelink:"];
+
+    private Task<Made> Make(Project project) => this.made.GetOrAdd(project, p => new(() => Task.Run(() => this.MakeNow(p)))).Value;
+
+    private async Task<Made> MakeNow(Project project)
+    {
+        // Nonsense in the arguments themselves, such as an unknown language version.
+        if (project.Parsed.Errors.Any(e => e.Severity == DiagnosticSeverity.Error)) throw new BrokenCode(project.Parsed.Errors, isSure: false);
+        if (project.Sources.FirstOrDefault(s => project.CopyOf(s) is null && !File.Exists(s)) is { } gone) throw new BrokenCode([Diagnostic.Create("CS2001", "Compiler", $"Source file '{gone}' could not be found", DiagnosticSeverity.Error, DiagnosticSeverity.Error, true, 0)], isSure: false);
+        if (await this.SameAsFirst(project) is { } same) return same;
+        var references = await Task.WhenAll(project.Parsed.MetadataReferences.Select(async r =>
+        {
+            var path = project.Full(r.Reference);
+            return (Owner: this.Ours(path, project), Path: this.Ours(path, project) is { } other ? (await this.Make(other)).Reference : project.CopyOf(path) ?? path, r.Properties);
+        }));
+        var analyzers = await Task.WhenAll(project.Analyzers.Select(async a => this.Ours(a, project) is { } other ? await this.Tool(other) : a));
+
+        var name = this.NameOf(project, references.Select(r => r.Path).Concat(analyzers));
+        var place = store.Sheet(name);
+        if (File.Exists(place))
+        {
+            var sheet = DnCheck.Sheet.Load(place);
+            if (File.Exists(store.Assembly(sheet.Reference))) return new Made(name, store.Assembly(sheet.Reference), Task.FromResult(sheet));
+        }
+
+        await this.turns.WaitAsync();
+        try
+        {
+            var inputs = this.Read(project, analyzers);
+            var links = references.Select(r => (r.Owner, Reference: this.metadata.GetOrAdd(r.Path, p => MetadataReference.CreateFromFile(p)).WithProperties(r.Properties))).ToList();
+            var compilation = this.Compile(project, inputs, links.Select(l => l.Reference));
+
+            using var face = new MemoryStream();
+            var emitted = compilation.Emit(face, options: new EmitOptions(metadataOnly: true, includePrivateMembers: false));
+            if (!emitted.Success) throw new BrokenCode(compilation.GetDiagnostics(), isSure: false);
+            var reference = store.Keep(face, project.Assembly);
+
+            var owners = new Dictionary<IAssemblySymbol, string>(SymbolEqualityComparer.Default) { [compilation.Assembly] = Shown(project) };
+            foreach (var (owner, link) in links)
+            {
+                if (owner is not null && compilation.GetAssemblyOrModuleSymbol(link) is IAssemblySymbol assembly) owners[assembly] = Shown(owner);
+            }
+            var rest = Task.Run(async () =>
+            {
+                var sheet = await this.Analyze(project, inputs, compilation, new Names(Shown(project), owners), reference);
+                sheet.Save(place);
+                return sheet;
+            });
+            return new Made(name, store.Assembly(reference), rest);
+        }
+        finally
+        {
+            this.turns.Release();
+        }
+
+        string Shown(Project p) => Paths.Shown(store.Root, p.File);
+    }
+
+    /// <summary>A project that others use as an analyzer or generator, compiled in full.</summary>
+    private Task<string> Tool(Project project) => this.tools.GetOrAdd(project, p => new(() => Task.Run(async () =>
+    {
+        var made = await this.Make(p);
+        var place = store.Tool(made.Name, p.Assembly);
+        Loader.Instance.Stands(place, p.Output ?? place);
+        if (File.Exists(place)) return place;
+        var references = await Task.WhenAll(p.Parsed.MetadataReferences.Select(async r => this.Ours(p.Full(r.Reference), p) is { } other ? (await this.Make(other)).Reference : p.Full(r.Reference)));
+        var inputs = this.Read(p, [.. p.Analyzers]);
+        var compilation = this.Compile(p, inputs, references.Zip(p.Parsed.MetadataReferences, (path, r) => MetadataReference.CreateFromFile(path).WithProperties(r.Properties)));
+        using var code = new MemoryStream();
+        var emitted = compilation.Emit(code, options: p.Parsed.EmitOptions, manifestResources: p.Parsed.ManifestResources);
+        if (!emitted.Success) throw new BrokenCode(emitted.Diagnostics, isSure: false);
+        Store.Write(place, code);
+        return place;
+    }))).Value;
+
+    // Everything that can change the sheet: the compiler and its arguments, and the content of each file it reads.
+    private string NameOf(Project project, IEnumerable<string> libraries)
+    {
+        var parts = new StringBuilder().AppendLine(project.RoslynDir).AppendLine(stamps.GetValueOrDefault("sdk:version")).AppendLine(Paths.Shown(store.Root, project.File));
+        foreach (var argument in project.Switches) parts.AppendLine(argument);
+        foreach (var file in project.Sources.Concat(project.Settings)) parts.Append(file).Append('=').AppendLine(this.StampOf(project, file));
+        foreach (var file in libraries) parts.Append(Path.GetFileName(file)).Append('=').AppendLine(this.StampOf(project, file));
+        return Stamps.Hash(Encoding.UTF8.GetBytes(parts.ToString()));
+    }
+
+    // What the store holds is named after its content.
+    private string StampOf(Project project, string file) =>
+        store.Holds(file) ? file : project.CopyOf(file) is { } copy ? Stamps.Hash(File.ReadAllBytes(copy)) : stamps.GetValueOrDefault(file) ?? Stamps.Of(file, isInput: true, scope.IsImmutable(file));
+
+    private sealed record Inputs(List<SyntaxTree> Trees, List<AdditionalText> Texts, Severities Severities, List<AnalyzerFileReference> Analyzers);
+
+    private Inputs Read(Project project, string[] analyzers)
+    {
+        var options = project.Parsed.ParseOptions.WithDocumentationMode(DocumentationMode.Diagnose);
+        var trees = project.Sources.AsParallel().AsOrdered().Select(file => CSharpSyntaxTree.ParseText(this.Text(project, file), options, file)).ToList();
+        var texts = project.Parsed.AdditionalFiles.Select(f => project.Full(f.Path)).Select(f => (AdditionalText)new FileText(f, this.Text(project, f))).ToList();
+        var configs = project.Parsed.AnalyzerConfigPaths.Select(project.Full).Select(c => (c, this.Text(project, c))).ToList();
+        return new Inputs(trees, texts, new Severities(configs), [.. analyzers.Select(a => new AnalyzerFileReference(a, Loader.Instance))]);
+    }
+
+    private SourceText Text(Project project, string file)
+    {
+        var bytes = File.ReadAllBytes(project.CopyOf(file) ?? file);
+        if (project.CopyOf(file) is null && stamps.TryGetValue(file, out var stamp) && !scope.IsImmutable(file) && stamp != Stamps.Hash(bytes)) throw new Changed(file);
+        return SourceText.From(new MemoryStream(bytes), Encoding.UTF8, project.Parsed.ChecksumAlgorithm);
+    }
+
+    private CSharpCompilation Compile(Project project, Inputs inputs, IEnumerable<MetadataReference> references)
+    {
+        var parsed = project.Parsed;
+        var options = parsed.CompilationOptions
+            .WithAssemblyIdentityComparer(DesktopAssemblyIdentityComparer.Default)
+            .WithStrongNameProvider(new DesktopStrongNameProvider(parsed.KeyFileSearchPaths))
+            .WithXmlReferenceResolver(new XmlFileResolver(project.Folder))
+            .WithSourceReferenceResolver(new SourceFileResolver([], project.Folder))
+            .WithSyntaxTreeOptionsProvider(inputs.Severities);
+        // Without a doc file the compiler would not look at doc comments at all.
+        if (parsed.DocumentationPath is null) options = options.WithSpecificDiagnosticOptions(options.SpecificDiagnosticOptions.SetItems(DocWarnings.Select(id => KeyValuePair.Create(id, ReportDiagnostic.Suppress))));
+        var compilation = CSharpCompilation.Create(parsed.CompilationName ?? project.Name, inputs.Trees, references, options);
+
+        var generators = inputs.Analyzers.SelectMany(a => Generators(a)).ToImmutableArray();
+        if (generators.IsEmpty) return compilation;
+        CSharpGeneratorDriver.Create(generators, inputs.Texts, (CSharpParseOptions)inputs.Trees.FirstOrDefault()?.Options! ?? parsed.ParseOptions, inputs.Severities.Options)
+            .RunGeneratorsAndUpdateCompilation(compilation, out var updated, out var diagnostics);
+        // CS8784 and CS8785: a generator crashed, so code is missing and "unused" would be a guess.
+        if (diagnostics.FirstOrDefault(d => d.Id is "CS8784" or "CS8785") is { } crash) throw new InvalidOperationException($"{project.Name}: {crash.GetMessage()}");
+        if (diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error)) throw new BrokenCode(diagnostics, isSure: false);
+        return (CSharpCompilation)updated;
+    }
+
+    private static ImmutableArray<ISourceGenerator> Generators(AnalyzerFileReference reference)
+    {
+        AnalyzerLoadFailureEventArgs? failure = null;
+        reference.AnalyzerLoadFailed += (_, e) => failure = e.ErrorCode == AnalyzerLoadFailureEventArgs.FailureErrorCode.NoAnalyzers ? failure : e;
+        var generators = reference.GetGenerators(LanguageNames.CSharp);
+        return failure is null ? generators : throw new InvalidOperationException($"{reference.FullPath} did not load, so the code it generates is missing: {failure.Message}");
+    }
+
+    // Every symbol that some `#if` looks at. A [Conditional] call is still code that is there.
+    private static HashSet<string> Asked(IEnumerable<SyntaxTree> trees) => trees.AsParallel().Where(t => t.GetRoot().ContainsDirectives)
+        .SelectMany(t => t.GetRoot().DescendantTrivia(descendIntoTrivia: false).Select(r => r.GetStructure()).OfType<ConditionalDirectiveTriviaSyntax>())
+        .SelectMany(d => d.DescendantTokens()).Where(t => t.IsKind(SyntaxKind.IdentifierToken)).Select(t => t.ValueText).ToHashSet(StringComparer.Ordinal);
+
+    private async Task<Sheet> Analyze(Project project, Inputs inputs, CSharpCompilation compilation, Names names, string reference)
+    {
+        await this.turns.WaitAsync();
+        try
+        {
+            bool IsGenerated(string path) => scope.IsGenerated(path) || project.CopyOf(path) is not null;
+            var lint = Task.Run(() => Lint.Run(project, compilation, inputs.Severities, inputs.Texts, inputs.Analyzers, IsGenerated));
+            var emitted = Task.Run(() => compilation.Emit(Stream.Null, xmlDocumentationStream: project.Parsed.DocumentationPath is null ? null : Stream.Null, manifestResources: project.Parsed.ManifestResources, options: project.Parsed.EmitOptions));
+            var declarations = new Declarations(compilation, names, IsGenerated);
+            var types = Task.Run(declarations.Types);
+            var (uses, inner) = new Usage(compilation, names, declarations).Collect();
+            if (!(await emitted).Success) throw new BrokenCode((await emitted).Diagnostics, isSure: false);
+            var comments = inputs.Trees.Where(t => !IsGenerated(t.FilePath)).Select(t => (t.FilePath, DeadCode.Comments(t.GetText().Lines.Select(l => l.ToString())))).Where(c => c.Item2.Count > 0);
+            return new Sheet(reference, Asked(inputs.Trees), await lint, await types, inner, uses, comments.ToDictionary(c => c.FilePath, c => c.Item2, StringComparer.Ordinal));
+        }
+        finally
+        {
+            this.turns.Release();
+        }
+    }
+
+    private sealed class FileText(string path, SourceText text) : AdditionalText
+    {
+        public override string Path => path;
+
+        public override SourceText GetText(CancellationToken cancellationToken = default) => text;
+    }
+}

@@ -1,0 +1,231 @@
+using System.Text;
+
+namespace DnCheck;
+
+public sealed record Finding(string Pass, string Rule, string File, int Line, string Message);
+
+[Flags]
+internal enum Use
+{
+    None = 0,
+    Mention = 1,
+    Read = 2,
+    Write = 4,
+    Call = 8,
+    ResultUsed = 16,
+    Create = 32,
+    Subscribe = 64,
+    AwaitDiscarded = 128,
+    Framework = 256,
+
+    /// <summary>On a type: a framework sets every property, private ones too, which other projects cannot see.</summary>
+    Fill = 512,
+
+    /// <summary>On a type: a framework sets and reads every property.</summary>
+    Track = 1024,
+}
+
+/// <summary>What the rules need to know about a declaration.</summary>
+[Flags]
+internal enum Is
+{
+    None = 0,
+
+    /// <summary>It, or a type around it, is private.</summary>
+    Private = 1,
+
+    /// <summary>An attribute says that something outside this code uses it.</summary>
+    Outside = 2,
+
+    /// <summary>The program starts here.</summary>
+    Entry = 4,
+    Record = 8,
+    StringHandler = 16,
+
+    /// <summary>A class that code could create.</summary>
+    Creatable = 32,
+
+    /// <summary>A record's positional property.</summary>
+    Positional = 64,
+    Public = 128,
+
+    /// <summary>It overrides something, here or in a library.</summary>
+    Override = 256,
+    ReturnsValue = 512,
+    Async = 1024,
+
+    /// <summary>It has code of its own, so its parameters could be read.</summary>
+    Body = 2048,
+    Auto = 4096,
+    Getter = 8192,
+    Setter = 16384,
+    Initialized = 32768,
+    Const = 65536,
+
+    /// <summary>A type with a member that something outside this code uses, such as a test class.</summary>
+    Host = 131072,
+}
+
+internal enum Kind
+{
+    Type,
+    Extension,
+    Method,
+    Operator,
+    Constructor,
+    Property,
+    Field,
+    EnumMember,
+    Event,
+    Local,
+    LocalFunction,
+    LambdaParameter,
+}
+
+/// <param name="File">Null for code that no person wrote.</param>
+internal readonly record struct Place(string? File, int Line, int Start);
+
+internal sealed record Parameter(string Id, string Name, Place Place);
+
+/// <summary>One declaration. <paramref name="Overrides"/> is set only when the other member is ours as well.</summary>
+internal sealed record Member(Kind Kind, string Id, string Name, Is Is, Place Place, string? Overrides, List<Parameter> Parameters, List<Parameter> TypeParameters);
+
+/// <param name="Constructors">All of them, also those nobody wrote.</param>
+/// <param name="Contracts">Interface members and what implements them. The first is empty when a library declares it.</param>
+/// <param name="Scans">What a library that searches the assembly would create it as.</param>
+internal sealed record TypeSheet(Member Self, string? Base, List<string> Constructors, List<(string Contract, string Implementation)> Contracts, List<string> Scans, List<Member> Members);
+
+/// <summary>
+/// All that is known about one project for one framework, apart from every other: what it declares, what it does with
+/// each symbol, and its lint findings. Dead code follows from all sheets together, so an edit costs one new sheet.
+/// </summary>
+/// <param name="Reference">The name of the assembly other projects compile against, by content.</param>
+/// <param name="Inner">Locals, lambda parameters and local functions.</param>
+/// <param name="Comments">The `// ReSharper` comments of each file: line and words.</param>
+/// <param name="Symbols">The preprocessor symbols that the code asks about.</param>
+internal sealed record Sheet(string Reference, HashSet<string> Symbols, List<Finding> Lint, List<TypeSheet> Types, List<Member> Inner, Dictionary<string, int> Uses, Dictionary<string, List<(int Line, string Words)>> Comments)
+{
+    public void Save(string path)
+    {
+        var texts = new Dictionary<string, int>(StringComparer.Ordinal);
+        using var body = new MemoryStream();
+        using (var to = new BinaryWriter(body, Encoding.UTF8, leaveOpen: true)) this.Write(to, texts);
+        var draft = $"{path}.{Environment.ProcessId}.{Environment.CurrentManagedThreadId}";
+        using (var file = new BinaryWriter(File.Create(draft)))
+        {
+            file.Write(texts.Count);
+            foreach (var text in texts.OrderBy(t => t.Value)) file.Write(text.Key);
+            file.Write(body.GetBuffer(), 0, (int)body.Length);
+        }
+        File.Move(draft, path, overwrite: true);
+    }
+
+    private void Write(BinaryWriter to, Dictionary<string, int> texts)
+    {
+        // 0 is null.
+        void Text(string? text)
+        {
+            if (text is null) to.Write7BitEncodedInt(0);
+            else
+            {
+                if (!texts.TryGetValue(text, out var at)) texts[text] = at = texts.Count;
+                to.Write7BitEncodedInt(at + 1);
+            }
+        }
+        void All<T>(IReadOnlyCollection<T> list, Action<T> write)
+        {
+            to.Write7BitEncodedInt(list.Count);
+            foreach (var item in list) write(item);
+        }
+        void At(Place place)
+        {
+            Text(place.File);
+            to.Write7BitEncodedInt(place.Line);
+            to.Write7BitEncodedInt(place.Start);
+        }
+        void OfParameter(Parameter p)
+        {
+            Text(p.Id);
+            Text(p.Name);
+            At(p.Place);
+        }
+        void OfMember(Member m)
+        {
+            to.Write((byte)m.Kind);
+            Text(m.Id);
+            Text(m.Name);
+            to.Write7BitEncodedInt((int)m.Is);
+            At(m.Place);
+            Text(m.Overrides);
+            All(m.Parameters, OfParameter);
+            All(m.TypeParameters, OfParameter);
+        }
+
+        Text(this.Reference);
+        All(this.Symbols, Text);
+        All(this.Lint, f =>
+        {
+            Text(f.Rule);
+            Text(f.File);
+            to.Write7BitEncodedInt(f.Line);
+            Text(f.Message);
+        });
+        All(this.Types, t =>
+        {
+            OfMember(t.Self);
+            Text(t.Base);
+            All(t.Constructors, Text);
+            All(t.Contracts, c =>
+            {
+                Text(c.Contract);
+                Text(c.Implementation);
+            });
+            All(t.Scans, Text);
+            All(t.Members, OfMember);
+        });
+        All(this.Inner, OfMember);
+        All(this.Uses, u =>
+        {
+            Text(u.Key);
+            to.Write7BitEncodedInt(u.Value);
+        });
+        All(this.Comments, c =>
+        {
+            Text(c.Key);
+            All(c.Value, l =>
+            {
+                to.Write7BitEncodedInt(l.Line);
+                Text(l.Words);
+            });
+        });
+    }
+
+    public static Sheet Load(string path)
+    {
+        using var from = new BinaryReader(new MemoryStream(File.ReadAllBytes(path)));
+        var texts = new string[from.ReadInt32()];
+        for (var i = 0; i < texts.Length; i++) texts[i] = from.ReadString();
+
+        string? Maybe() => from.Read7BitEncodedInt() is > 0 and var at ? texts[at - 1] : null;
+        string Text() => Maybe()!;
+        int Number() => from.Read7BitEncodedInt();
+        List<T> All<T>(Func<T> read)
+        {
+            var list = new List<T>(Number());
+            for (var left = list.Capacity; left > 0; left--) list.Add(read());
+            return list;
+        }
+        Place At() => new(Maybe(), Number(), Number());
+        Parameter OfParameter() => new(Text(), Text(), At());
+        Member OfMember() => new((Kind)from.ReadByte(), Text(), Text(), (Is)Number(), At(), Maybe(), All(OfParameter), All(OfParameter));
+
+        return new Sheet(
+            Text(),
+            All(Text).ToHashSet(StringComparer.Ordinal),
+            All(() => new Finding("lint", Text(), Text(), Number(), Text())),
+            All(() => new TypeSheet(OfMember(), Maybe(), All(Text), All(() => (Text(), Text())), All(Text), All(OfMember))),
+            All(OfMember),
+            All(() => KeyValuePair.Create(Text(), Number())).ToDictionary(StringComparer.Ordinal),
+            All(() => KeyValuePair.Create(Text(), All(() => (Number(), Text())))).ToDictionary(StringComparer.Ordinal));
+    }
+}

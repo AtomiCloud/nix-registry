@@ -1,0 +1,49 @@
+namespace DnCheck;
+
+/// <summary>Library methods that use code without naming its members.</summary>
+internal static class Frameworks
+{
+    public const string Configuration = "IEntityTypeConfiguration", Validator = "IValidator", InternalValidator = "IValidator:internal";
+
+    /// <summary>The name under which a scan of a project for one kind of class counts as a use.</summary>
+    public static string Scan(string project, string kind) => $"scan:{project}:{kind}";
+
+    /// <summary>The kind of class that a method creates from a whole assembly.</summary>
+    public static string? ScannedBy(string method) => method switch
+    {
+        "ApplyConfigurationsFromAssembly" => Configuration,
+        "AddValidatorsFromAssembly" or "AddValidatorsFromAssemblyContaining" => Validator,
+        _ => null,
+    };
+
+    /// <summary>The method writes out the public properties of the values it is given.</summary>
+    public static bool Serializes(string type, string method) => type switch
+    {
+        "JsonSerializer" => method.StartsWith("Serialize", StringComparison.Ordinal),
+        "JsonContent" => method == "Create",
+        "HttpClientJsonExtensions" => method is "PostAsJsonAsync" or "PutAsJsonAsync" or "PatchAsJsonAsync",
+        "HttpResponseJsonExtensions" => method == "WriteAsJsonAsync",
+        "Results" or "TypedResults" => method is "Ok" or "Json" or "Created" or "CreatedAtRoute" or "Accepted" or "AcceptedAtRoute" or "BadRequest" or "Conflict" or "NotFound" or "UnprocessableEntity" or "InternalServerError",
+        _ => false,
+    };
+
+    /// <summary>The method makes text of the objects it is given.</summary>
+    public static bool Prints(string type, string method) => type switch
+    {
+        "Console" or "TextWriter" or "StreamWriter" or "Debug" or "Trace" => method.StartsWith("Write", StringComparison.Ordinal),
+        "String" => method is "Format" or "Concat" or "Join",
+        "StringBuilder" => method.StartsWith("Append", StringComparison.Ordinal),
+        "Convert" => method == "ToString",
+        "LoggerExtensions" => method.StartsWith("Log", StringComparison.Ordinal),
+        _ => false,
+    };
+
+    /// <summary>The method takes a handler whose parameters come from a request and whose result becomes the response.</summary>
+    public static bool Routes(string type, string method) => type == "EndpointRouteBuilderExtensions" && method.StartsWith("Map", StringComparison.Ordinal);
+
+    /// <summary>The attribute names a member in a string, and the test framework reads it.</summary>
+    public static bool NamesMember(string attribute) => attribute is "MemberDataAttribute" or "TestCaseSourceAttribute" or "ValueSourceAttribute" or "DynamicDataAttribute";
+
+    /// <summary>The test framework creates the type argument.</summary>
+    public static bool IsFixture(string type) => type is "IClassFixture" or "ICollectionFixture" or "IAssemblyFixture";
+}

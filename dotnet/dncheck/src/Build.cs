@@ -2,50 +2,55 @@ using System.Diagnostics;
 
 namespace DnCheck;
 
-/// <summary>Builds the solution with the recording rules attached. The run folder receives one `.project` file per project, and the build log.</summary>
+/// <summary>Runs MSBuild on the repository. The run folder receives one `.project` and one `.args` file per project, and the build log.</summary>
 internal static class Build
 {
-    /// <param name="keep">Projects whose record still matches the files on disk. Every other project compiles again.</param>
-    /// <param name="fromScratch">Some input is older than MSBuild's file times can show.</param>
-    public static int Run(Options options, string output, string run, IEnumerable<string> keep, bool fromScratch)
+    /// <param name="isFull">Runs every step and the compiler, for a repository whose build needs what it has built so far. Otherwise it stops where the compiler would start.</param>
+    public static bool Run(Options options, Store store, string run, bool isFull)
     {
-        Directory.CreateDirectory(Path.Combine(run, "keep"));
-        foreach (var id in keep) File.WriteAllText(Path.Combine(run, "keep", id), "");
-
-        var start = Sdk.Start(options.Root, "build");
-        start.Environment["MSBUILDLOGIMPORTS"] = "1";
-        if (options.Solution is { } solution) start.ArgumentList.Add(solution);
-        string[] arguments =
-        [
-            "-c", options.Configuration, "-v", "quiet", "-nologo",
-            // Everything goes to a folder of dncheck's own. In the usual obj, a later `dotnet build` would find a finished compile and stay silent about what this one tolerates.
-            $"-p:ArtifactsPath={output}", "-p:UseArtifactsOutput=true", "-p:IncludeProjectNameInArtifactsPaths=true",
-            $"-p:CustomBeforeDirectoryBuildProps={Path.Combine(AppContext.BaseDirectory, "build", "dncheck.props")}",
-            $"-p:CustomAfterMicrosoftCommonTargets={Path.Combine(AppContext.BaseDirectory, "build", "dncheck.targets")}",
-            $"-p:DnCheckRun={run}",
-            $"-logger:{typeof(Build).Namespace}.BuildLog,{typeof(Build).Assembly.Location};{LogOf(run)}",
-        ];
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        if (fromScratch) start.ArgumentList.Add("--no-incremental");
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("dotnet did not start");
-        process.WaitForExit();
-        return process.ExitCode;
+        // Until the answer is saved nobody can say what these files were made from.
+        File.WriteAllText(store.Unfinished, "");
+        foreach (var configuration in options.Configurations)
+        {
+            var start = Sdk.Start(options.Root, "build");
+            start.Environment["MSBUILDLOGIMPORTS"] = "1";
+            start.Environment[BuildLog.Busy] = store.Busy;
+            if (options.Solution is { } solution) start.ArgumentList.Add(solution);
+            string[] arguments =
+            [
+                "-c", configuration, "-v", "quiet", "-nologo", "-clp:ErrorsOnly;NoSummary",
+                // Everything goes to a folder of dncheck's own: a build before or after this one behaves as if this one had not run.
+                $"-p:ArtifactsPath={store.Output}", "-p:UseArtifactsOutput=true", "-p:IncludeProjectNameInArtifactsPaths=true",
+                $"-p:CustomBeforeDirectoryBuildProps={Attached("dncheck.props")}",
+                $"-p:CustomAfterMicrosoftCommonTargets={Attached("dncheck.targets")}",
+                $"-p:CustomAfterMicrosoftCommonCrossTargetingTargets={Attached("dncheck.outer.targets")}",
+                $"-p:DnCheckRun={run}",
+                $"-logger:{typeof(Build).Namespace}.BuildLog,{typeof(Build).Assembly.Location};{Path.Combine(run, configuration + ".log")}",
+                // The analyzers run in dncheck.
+                .. isFull ? new[] { "-p:RunAnalyzers=false", "-p:DnCheckFull=true" } : ["-t:DnCheck", "-p:ProjectReferenceBuildTargets=DnCheck", "-p:SkipCompilerExecution=true"],
+            ];
+            foreach (var argument in arguments) start.ArgumentList.Add(argument);
+            // A build that fails is done again in full, and that one says why.
+            start.RedirectStandardOutput = !isFull;
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("dotnet did not start");
+            if (!isFull) process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+            if (process.ExitCode != 0) return false;
+        }
+        return true;
     }
 
-    /// <summary>Every file the projects of this build imported.</summary>
-    public static HashSet<string> Imports(string run) => Log(run, "import").Select(l => Path.GetFullPath(l[1])).ToHashSet(Paths.Comparer);
+    private static string Attached(string file) => Path.Combine(AppContext.BaseDirectory, "build", file);
 
-    /// <summary>The style findings that stopped a build, or null when anything else is broken as well.</summary>
-    public static List<Finding>? StyleErrors(Options options, string run)
-    {
-        var errors = Log(run, "error").ToList();
-        return errors.Count == 0 || errors.Any(e => !e[1].StartsWith("IDE", StringComparison.Ordinal))
-            ? null
-            : [.. errors.Select(e => new Finding("lint", e[1], Paths.Shown(options.Root, e[2]), int.Parse(e[3], System.Globalization.CultureInfo.InvariantCulture), e[4].Split(" (https://")[0]))];
-    }
+    /// <summary>The files of one kind that the build wrote down.</summary>
+    public static HashSet<string> Files(string run, string kind) => Log(run, kind).Select(l => Path.GetFullPath(l[1])).ToHashSet(Paths.Comparer);
+
+    /// <summary>The folders in which a new file can matter, and whether those below them count.</summary>
+    public static Dictionary<string, bool> Watched(string run) => Log(run, "watch").GroupBy(l => l[1], Paths.Comparer).ToDictionary(g => g.Key, g => g.Any(l => l[2] == "deep"), Paths.Comparer);
+
+    /// <summary>Where a project file looks for files in a way dncheck cannot follow.</summary>
+    public static List<string> Unclear(string run) => [.. Log(run, "unclear").Select(l => $"{l[1]} looks for '{l[2]}'").Distinct()];
 
     private static IEnumerable<string[]> Log(string run, string kind) =>
-        File.Exists(LogOf(run)) ? File.ReadLines(LogOf(run)).Select(l => l.Split('\t')).Where(l => l[0] == kind) : [];
-
-    private static string LogOf(string run) => Path.Combine(run, "build.log");
+        Directory.EnumerateFiles(run, "*.log").SelectMany(File.ReadLines).Select(l => l.Split('\t')).Where(l => l[0] == kind);
 }

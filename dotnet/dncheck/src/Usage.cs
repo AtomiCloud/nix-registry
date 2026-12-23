@@ -5,95 +5,56 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace DnCheck;
 
-[Flags]
-internal enum Use
+/// <summary>Walks one project's code and writes down what it does with every symbol of this solution.</summary>
+internal sealed class Usage(Compilation compilation, Names names, Declarations declarations)
 {
-    None = 0,
-    Mention = 1,
-    Read = 2,
-    Write = 4,
-    Call = 8,
-    ResultUsed = 16,
-    Create = 32,
-    Subscribe = 64,
-    AwaitDiscarded = 128,
-    Framework = 256,
-}
+    private readonly ConcurrentDictionary<string, int> uses = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Member> inner = new(StringComparer.Ordinal);
+    private bool conversions;
 
-/// <summary>
-/// A symbol's identity: where it is declared. Two projects can hold different objects for one symbol
-/// (when their references differ, or for two target frameworks), so object equality would miss uses across them.
-/// </summary>
-internal readonly record struct Key(string? File, SyntaxTree? Generated, int Start, SymbolKind Kind, ISymbol? Undeclared)
-{
-    private Key(SyntaxTree tree, int start, SymbolKind kind)
-        // A generator's output has the same made-up path in every project.
-        : this(Path.IsPathRooted(tree.FilePath) ? tree.FilePath : null, Path.IsPathRooted(tree.FilePath) ? null : tree, start, kind, null)
+    public (Dictionary<string, int> Uses, List<Member> Inner) Collect()
     {
+        // Asking for the conversion of every expression is slow, and most solutions declare none.
+        this.conversions = compilation.References.Select(compilation.GetAssemblyOrModuleSymbol).OfType<IAssemblySymbol>().Append(compilation.Assembly)
+            .Any(a => names.IsOurs(a.GlobalNamespace) && HasConversion(a.GlobalNamespace));
+        compilation.SyntaxTrees.AsParallel().ForAll(tree => new Walker(this, names, compilation.GetSemanticModel(tree)).Visit(tree.GetRoot()));
+        return (new(this.uses, StringComparer.Ordinal), [.. this.inner.OrderBy(i => i.Key, StringComparer.Ordinal).Select(i => i.Value)]);
     }
 
-    public static Key Of(ISymbol symbol)
+    private static bool HasConversion(INamespaceOrTypeSymbol container) =>
+        container is INamedTypeSymbol type && (type.MemberNames.Contains(WellKnownMemberNames.ImplicitConversionName) || type.MemberNames.Contains(WellKnownMemberNames.ExplicitConversionName))
+        || container.GetMembers().OfType<INamespaceOrTypeSymbol>().Any(HasConversion);
+
+    public void Add(string name, Use use) => this.uses.AddOrUpdate(name, (int)use, (_, old) => old | (int)use);
+
+    public void Add(ISymbol symbol, Use use)
     {
-        symbol = symbol.OriginalDefinition;
-        if (symbol.DeclaringSyntaxReferences is { Length: > 0 } declared) return new Key(declared[0].SyntaxTree, declared[0].Span.Start, symbol.Kind);
-        return symbol.Locations.FirstOrDefault(l => l.IsInSource) is { } place
-            ? new Key(place.SourceTree!, place.SourceSpan.Start, symbol.Kind)
-            : new Key(null, null, 0, symbol.Kind, symbol);
+        if (names.Of(symbol) is { } name) this.Add(name, use);
     }
 
-    public bool Equals(Key other) => this.Start == other.Start && this.Kind == other.Kind && this.File == other.File && this.Generated == other.Generated
-        && SymbolEqualityComparer.Default.Equals(this.Undeclared, other.Undeclared);
-
-    public override int GetHashCode() => HashCode.Combine(this.File, this.Generated, this.Start, this.Kind);
-}
-
-/// <summary>What production code and test code each do with every symbol declared in the solution.</summary>
-internal sealed class Usage
-{
-    private readonly ConcurrentDictionary<Key, int> uses = new();
-
-    /// <summary>Parameters, locals and local functions: only the walk over method bodies sees these.</summary>
-    public ConcurrentBag<(ISymbol Symbol, bool IsTest)> Inner { get; } = [];
-
-    /// <summary>Projects with a name that means nothing. Rare in code that builds, so worth a full look for errors.</summary>
-    public ConcurrentDictionary<Compilation, bool> Doubtful { get; } = [];
-
-    public void Add(ISymbol symbol, Use use, bool isTest)
+    // Parameters of lambdas, locals and local functions: only the walk over method bodies sees these.
+    private void Declare(ISymbol symbol)
     {
-        var bits = (int)use << (isTest ? 16 : 0);
-        this.uses.AddOrUpdate(Key.Of(symbol), bits, (_, old) => old | bits);
+        if (declarations.Of(symbol) is { } member) this.inner[member.Id] = member;
     }
 
-    public Use Of(ISymbol symbol, bool productionOnly)
+    private sealed class Walker : CSharpSyntaxWalker
     {
-        if (!this.uses.TryGetValue(Key.Of(symbol), out var bits)) return Use.None;
-        return (Use)(productionOnly ? bits & 0xFFFF : (bits & 0xFFFF) | (bits >> 16));
-    }
-}
-
-internal static class UsageCollector
-{
-    public static Usage Collect(List<LoadedProject> projects)
-    {
-        var usage = new Usage();
-        var ours = projects.Select(p => p.Compilation.Assembly.Name).ToHashSet(StringComparer.Ordinal);
-        var conversions = projects.Any(p => p.Compilation.ContainsSymbolsWithName(
-            n => n is WellKnownMemberNames.ImplicitConversionName or WellKnownMemberNames.ExplicitConversionName, SymbolFilter.Member));
-        Parallel.ForEach(
-            projects.SelectMany(p => p.Compilation.SyntaxTrees.Select(t => (p, t))),
-            new ParallelOptions { MaxDegreeOfParallelism = Math.Min(8, Environment.ProcessorCount) },
-            work => new Walker(usage, ours, work.p.Compilation.GetSemanticModel(work.t), work.p.IsTest, conversions).Visit(work.t.GetRoot()));
-        // The build was fine, so an error here means this is not the code it compiled: a generator that gave nothing, for one.
-        if (usage.Doubtful.Keys.SelectMany(c => c.GetDiagnostics()).FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error) is { } error)
-            throw new InvalidOperationException($"the code could not be read the way the build read it: {error}");
-        return usage;
-    }
-
-    private sealed class Walker(Usage usage, HashSet<string> ours, SemanticModel model, bool isTest, bool conversions)
-        : CSharpSyntaxWalker(SyntaxWalkerDepth.Node)
-    {
+        private readonly Usage usage;
+        private readonly Names names;
+        private readonly SemanticModel model;
+        private readonly Reach reach;
         private readonly Stack<ISymbol> inside = new();
         private readonly HashSet<ISymbol> frameworkTypes = new(SymbolEqualityComparer.Default);
+
+        public Walker(Usage usage, Names names, SemanticModel model)
+            : base(SyntaxWalkerDepth.Node)
+        {
+            this.usage = usage;
+            this.names = names;
+            this.model = model;
+            this.reach = new Reach(model, names, usage, type => this.CreatedByFramework(type, members: true));
+        }
 
         public override void Visit(SyntaxNode? node)
         {
@@ -101,12 +62,12 @@ internal static class UsageCollector
             ISymbol? declared = node switch
             {
                 FieldDeclarationSyntax or EventFieldDeclarationSyntax or BaseNamespaceDeclarationSyntax or GlobalStatementSyntax => null,
-                MemberDeclarationSyntax or LocalFunctionStatementSyntax => model.GetDeclaredSymbol(node),
+                MemberDeclarationSyntax or LocalFunctionStatementSyntax => this.model.GetDeclaredSymbol(node),
                 _ => null,
             };
             if (declared is not null) this.inside.Push(declared);
             this.Declare(node, declared);
-            if (conversions && node is ExpressionSyntax expression && model.GetConversion(expression).MethodSymbol is { } convert)
+            if (this.usage.conversions && node is ExpressionSyntax expression && this.model.GetConversion(expression).MethodSymbol is { } convert)
                 this.Record(convert, Use.Call | Use.ResultUsed | Use.Read);
             base.Visit(node);
             if (declared is not null) this.inside.Pop();
@@ -117,18 +78,18 @@ internal static class UsageCollector
             switch (node)
             {
                 case LocalFunctionStatementSyntax when declared is IMethodSymbol local:
-                    usage.Inner.Add((local, isTest));
+                    this.usage.Declare(local);
                     break;
                 case VariableDeclaratorSyntax { Parent.Parent: LocalDeclarationStatementSyntax { UsingKeyword.RawKind: 0 } or ForStatementSyntax or UsingStatementSyntax }:
                 case SingleVariableDesignationSyntax:
-                    if (model.GetDeclaredSymbol(node) is ILocalSymbol variable) usage.Inner.Add((variable, isTest));
+                    if (this.model.GetDeclaredSymbol(node) is ILocalSymbol variable) this.usage.Declare(variable);
                     break;
                 // A lambda that becomes a query expression has its shape dictated by the query API.
-                case ParameterSyntax parameter when Lambda(parameter) is { } owner && model.GetTypeInfo(owner).ConvertedType?.Name != "Expression":
-                    if (model.GetDeclaredSymbol(node) is IParameterSymbol { IsDiscard: false } lambda) usage.Inner.Add((lambda, isTest));
+                case ParameterSyntax parameter when Lambda(parameter) is { } owner && this.model.GetTypeInfo(owner).ConvertedType?.Name != "Expression":
+                    if (this.model.GetDeclaredSymbol(node) is IParameterSymbol { IsDiscard: false } lambda) this.usage.Declare(lambda);
                     break;
                 case CatchDeclarationSyntax when node is CatchDeclarationSyntax { Identifier.RawKind: not 0 }:
-                    if (model.GetDeclaredSymbol(node) is ILocalSymbol caught) usage.Inner.Add((caught, isTest));
+                    if (this.model.GetDeclaredSymbol(node) is ILocalSymbol caught) this.usage.Declare(caught);
                     break;
                 case ConstructorDeclarationSyntax { Initializer: null } when declared is IMethodSymbol { IsStatic: false } constructor:
                     this.ImplicitBase(constructor.ContainingType);
@@ -147,17 +108,17 @@ internal static class UsageCollector
         // `class B : A` calls A's constructor without a word.
         private void ImplicitBase(INamedTypeSymbol type)
         {
-            if (type is not { TypeKind: TypeKind.Class, BaseType: { } basis } || !ours.Contains(basis.ContainingAssembly.Name)) return;
+            if (type is not { TypeKind: TypeKind.Class, BaseType: { } basis } || !this.names.IsOurs(basis)) return;
             this.Record(basis.InstanceConstructors.Where(c => c.Parameters.All(p => p.IsOptional || p.IsParams)).MinBy(c => c.Parameters.Length), Use.Call | Use.ResultUsed);
         }
 
         // Members the compiler calls by their name alone.
-        private void Pattern(ExpressionSyntax value, int at, params string[] names) => this.Pattern(model.GetTypeInfo(value).Type, at, names);
+        private void Pattern(ExpressionSyntax value, int at, params string[] members) => this.Pattern(this.model.GetTypeInfo(value).Type, at, members);
 
-        private void Pattern(ITypeSymbol? type, int at, params string[] names)
+        private void Pattern(ITypeSymbol? type, int at, params string[] members)
         {
-            if (type is not INamedTypeSymbol { ContainingAssembly: { } assembly } || !ours.Contains(assembly.Name)) return;
-            foreach (var member in names.SelectMany(n => model.LookupSymbols(at, type, n, includeReducedExtensionMethods: true))) this.Record(member, Use.Call | Use.ResultUsed | Use.Read);
+            if (type is not INamedTypeSymbol || !this.names.IsOurs(type)) return;
+            foreach (var member in members.SelectMany(n => this.model.LookupSymbols(at, type, n, includeReducedExtensionMethods: true))) this.Record(member, Use.Call | Use.ResultUsed | Use.Read);
         }
 
         // ASP.NET builds the arguments of controller actions from the request.
@@ -176,20 +137,12 @@ internal static class UsageCollector
             if (type is IArrayTypeSymbol array) this.CreatedByFramework(array.ElementType, members);
             if (type is not INamedTypeSymbol named || !this.frameworkTypes.Add(named)) return;
             foreach (var argument in named.TypeArguments) this.CreatedByFramework(argument, members);
-            if (named.OriginalDefinition.ContainingAssembly is not { } assembly || !ours.Contains(assembly.Name)) return;
-            usage.Add(named.OriginalDefinition, Use.Create | Use.Mention, isTest);
-            if (!members) return;
-            for (var t = named; t is not null && ours.Contains(t.ContainingAssembly.Name); t = t.BaseType)
-            {
-                foreach (var property in t.GetMembers().OfType<IPropertySymbol>())
-                {
-                    usage.Add(property.OriginalDefinition, Use.Write | Use.Framework, isTest);
-                }
-            }
+            if (!this.names.IsOurs(named)) return;
+            this.usage.Add(named, Use.Create | Use.Mention | (members ? Use.Fill : Use.None));
         }
 
         // .NET marks type parameters whose constructors or members a framework reaches by reflection
-        // (dependency injection, options, EF Core's DbSet). Follow those marks instead of a list of names.
+        // (dependency injection, options, EF Core's DbSet). Follow those marks instead of a list of this.names.
         private void TypeArguments(ISymbol symbol)
         {
             var (parameters, arguments) = symbol switch
@@ -210,19 +163,46 @@ internal static class UsageCollector
                     or IMethodSymbol { ContainingType.Name: "HttpContentJsonExtensions" or "HttpClientJsonExtensions", Name: "ReadFromJsonAsync" or "GetFromJsonAsync" or "ReadFromJsonAsAsyncEnumerable" or "GetFromJsonAsAsyncEnumerable" };
                 if (fills || symbol is IMethodSymbol { ContainingType.Name: "FilterCollection" }) marks |= Constructors;
                 if ((marks & Constructors) == 0 && !parameters[i].HasConstructorConstraint) continue;
-                if (argument.OriginalDefinition.ContainingAssembly is not { } assembly || !ours.Contains(assembly.Name)) continue;
-                usage.Add(argument.OriginalDefinition, Use.Create | Use.Mention, isTest);
+                if (!this.names.IsOurs(argument)) continue;
+                this.usage.Add(argument, Use.Create | Use.Mention | ((marks & Properties) != 0 || fills ? Use.Track : Use.None));
                 if ((marks & Methods) != 0)
                 {
                     foreach (var method in argument.GetMembers().OfType<IMethodSymbol>().Where(m => m.DeclaredAccessibility == Accessibility.Public))
-                        usage.Add(method.OriginalDefinition, Use.Call | Use.ResultUsed | Use.Mention | Use.Framework, isTest);
+                        this.usage.Add(method, Use.Call | Use.ResultUsed | Use.Mention | Use.Framework);
                 }
-                if ((marks & Properties) == 0 && !fills) continue;
-                for (var t = argument; t is not null && t.ContainingAssembly is not null && ours.Contains(t.ContainingAssembly.Name); t = t.BaseType)
-                {
-                    foreach (var property in t.GetMembers().OfType<IPropertySymbol>())
-                        usage.Add(property.OriginalDefinition, Use.Write | Use.Read | Use.Framework, isTest);
-                }
+            }
+        }
+
+        public override void VisitInvocationExpression(InvocationExpressionSyntax node)
+        {
+            if (this.model.GetSymbolInfo(node).Symbol is IMethodSymbol method) this.reach.Call(node, method);
+            base.VisitInvocationExpression(node);
+        }
+
+        public override void VisitInterpolation(InterpolationSyntax node)
+        {
+            this.reach.Text(node);
+            base.VisitInterpolation(node);
+        }
+
+        public override void VisitSimpleBaseType(SimpleBaseTypeSyntax node)
+        {
+            if (this.model.GetTypeInfo(node.Type).Type is INamedTypeSymbol type && Frameworks.IsFixture(type.Name))
+            {
+                foreach (var argument in type.TypeArguments) this.usage.Add(argument, Use.Create | Use.Mention);
+            }
+            base.VisitSimpleBaseType(node);
+        }
+
+        // `[MemberData("Cases")]`: the member of that name, here or in the type given next to it.
+        private void NamedMember(AttributeSyntax node)
+        {
+            var arguments = node.ArgumentList?.Arguments.Select(a => a.Expression).ToList() ?? [];
+            if (arguments.Select(a => this.model.GetConstantValue(a).Value).OfType<string>().FirstOrDefault() is not { } name) return;
+            var type = arguments.OfType<TypeOfExpressionSyntax>().Select(o => this.model.GetTypeInfo(o.Type).Type).FirstOrDefault() ?? this.inside.OfType<INamedTypeSymbol>().FirstOrDefault();
+            for (; type is not null; type = type.BaseType)
+            {
+                foreach (var member in type.GetMembers(name)) this.Record(member, Use.Call | Use.Read | Use.ResultUsed);
             }
         }
 
@@ -259,31 +239,32 @@ internal static class UsageCollector
 
         public override void VisitConstructorInitializer(ConstructorInitializerSyntax node)
         {
-            this.Record(model.GetSymbolInfo(node).Symbol, Use.Call | Use.ResultUsed);
+            this.Record(this.model.GetSymbolInfo(node).Symbol, Use.Call | Use.ResultUsed);
             base.VisitConstructorInitializer(node);
         }
 
         public override void VisitPrimaryConstructorBaseType(PrimaryConstructorBaseTypeSyntax node)
         {
-            this.Record(model.GetSymbolInfo(node).Symbol, Use.Call | Use.ResultUsed);
+            this.Record(this.model.GetSymbolInfo(node).Symbol, Use.Call | Use.ResultUsed);
             base.VisitPrimaryConstructorBaseType(node);
         }
 
         public override void VisitAttribute(AttributeSyntax node)
         {
-            if (model.GetSymbolInfo(node).Symbol is IMethodSymbol constructor)
+            if (this.model.GetSymbolInfo(node).Symbol is IMethodSymbol constructor)
             {
                 this.Record(constructor, Use.Call | Use.ResultUsed);
                 this.Record(constructor.ContainingType, Use.Create | Use.Mention);
+                if (Frameworks.NamesMember(constructor.ContainingType.Name)) this.NamedMember(node);
             }
             base.VisitAttribute(node);
         }
 
         public override void VisitCollectionExpression(CollectionExpressionSyntax node)
         {
-            var type = model.GetTypeInfo(node).ConvertedType;
+            var type = this.model.GetTypeInfo(node).ConvertedType;
             this.Record(type, Use.Create | Use.Mention);
-            if (model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.ICollectionExpressionOperation { ConstructMethod: { } method }) this.Record(method, Use.Call | Use.ResultUsed);
+            if (this.model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.ICollectionExpressionOperation { ConstructMethod: { } method }) this.Record(method, Use.Call | Use.ResultUsed);
             this.Pattern(type, node.SpanStart, "Add");
             base.VisitCollectionExpression(node);
         }
@@ -320,7 +301,7 @@ internal static class UsageCollector
 
         public override void VisitListPattern(ListPatternSyntax node)
         {
-            if (model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.IListPatternOperation pattern)
+            if (this.model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.IListPatternOperation pattern)
             {
                 this.Record(pattern.LengthSymbol, Use.Read);
                 this.Record(pattern.IndexerSymbol, Use.Read);
@@ -330,15 +311,15 @@ internal static class UsageCollector
 
         public override void VisitSlicePattern(SlicePatternSyntax node)
         {
-            if (model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.ISlicePatternOperation slice) this.Record(slice.SliceSymbol, Use.Call | Use.ResultUsed | Use.Read);
+            if (this.model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.ISlicePatternOperation slice) this.Record(slice.SliceSymbol, Use.Call | Use.ResultUsed | Use.Read);
             base.VisitSlicePattern(node);
         }
 
         // `x[^1]` and `x[1..]` read x's length, and a range calls Slice.
         private void ImplicitIndex(ExpressionSyntax node, BracketedArgumentListSyntax list)
         {
-            if (list.Arguments is not [{ Expression: var index }] || model.GetTypeInfo(index).Type?.Name is not ("Index" or "Range")) return;
-            if (model.GetOperation(node) is not Microsoft.CodeAnalysis.Operations.IImplicitIndexerReferenceOperation access) return;
+            if (list.Arguments is not [{ Expression: var index }] || this.model.GetTypeInfo(index).Type?.Name is not ("Index" or "Range")) return;
+            if (this.model.GetOperation(node) is not Microsoft.CodeAnalysis.Operations.IImplicitIndexerReferenceOperation access) return;
             this.Record(access.LengthSymbol, Use.Read);
             this.Record(access.IndexerSymbol, Use.Call | Use.ResultUsed | Access(node));
         }
@@ -346,7 +327,7 @@ internal static class UsageCollector
         // `if (x)` and `x && y` call operator true or false.
         private void Condition(ExpressionSyntax? node)
         {
-            if (node is not null && model.GetTypeInfo(node).Type is INamedTypeSymbol { SpecialType: SpecialType.None } type)
+            if (node is not null && this.model.GetTypeInfo(node).Type is INamedTypeSymbol { SpecialType: SpecialType.None } type)
             {
                 foreach (var member in type.GetMembers(WellKnownMemberNames.TrueOperatorName)) this.Record(member, Use.Call | Use.ResultUsed);
             }
@@ -385,20 +366,20 @@ internal static class UsageCollector
         public override void VisitTypeOfExpression(TypeOfExpressionSyntax node)
         {
             // Reflection may create it: `[ClassData(typeof(X))]`, containers, serializers.
-            this.Record(model.GetTypeInfo(node.Type).Type, Use.Create);
+            this.Record(this.model.GetTypeInfo(node.Type).Type, Use.Create);
             base.VisitTypeOfExpression(node);
         }
 
         public override void VisitElementAccessExpression(ElementAccessExpressionSyntax node)
         {
-            this.Record(model.GetSymbolInfo(node).Symbol, Access(node));
+            this.Record(this.model.GetSymbolInfo(node).Symbol, Access(node));
             this.ImplicitIndex(node, node.ArgumentList);
             base.VisitElementAccessExpression(node);
         }
 
         public override void VisitElementBindingExpression(ElementBindingExpressionSyntax node)
         {
-            this.Record(model.GetSymbolInfo(node).Symbol, Use.Read | Use.Write);
+            this.Record(this.model.GetSymbolInfo(node).Symbol, Use.Read | Use.Write);
             this.ImplicitIndex(node, node.ArgumentList);
             base.VisitElementBindingExpression(node);
         }
@@ -406,6 +387,7 @@ internal static class UsageCollector
         public override void VisitBinaryExpression(BinaryExpressionSyntax node)
         {
             this.Operator(node);
+            this.reach.Text(node);
             if (node.IsKind(SyntaxKind.LogicalAndExpression) || node.IsKind(SyntaxKind.LogicalOrExpression)) this.Condition(node.Left);
             base.VisitBinaryExpression(node);
         }
@@ -431,7 +413,7 @@ internal static class UsageCollector
         public override void VisitAssignmentExpression(AssignmentExpressionSyntax node)
         {
             if (!node.IsKind(SyntaxKind.SimpleAssignmentExpression)) this.Operator(node);
-            else if (node.Left is TupleExpressionSyntax or DeclarationExpressionSyntax) this.Deconstruct(model.GetDeconstructionInfo(node));
+            else if (node.Left is TupleExpressionSyntax or DeclarationExpressionSyntax) this.Deconstruct(this.model.GetDeconstructionInfo(node));
             base.VisitAssignmentExpression(node);
         }
 
@@ -444,20 +426,20 @@ internal static class UsageCollector
         public override void VisitForEachVariableStatement(ForEachVariableStatementSyntax node)
         {
             this.ForEach(node);
-            this.Deconstruct(model.GetDeconstructionInfo(node));
+            this.Deconstruct(this.model.GetDeconstructionInfo(node));
             base.VisitForEachVariableStatement(node);
         }
 
         public override void VisitRecursivePattern(RecursivePatternSyntax node)
         {
-            if (node.PositionalPatternClause is not null && model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.IRecursivePatternOperation pattern)
+            if (node.PositionalPatternClause is not null && this.model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.IRecursivePatternOperation pattern)
                 this.Deconstructed(pattern.DeconstructSymbol);
             base.VisitRecursivePattern(node);
         }
 
         public override void VisitAwaitExpression(AwaitExpressionSyntax node)
         {
-            var info = model.GetAwaitExpressionInfo(node);
+            var info = this.model.GetAwaitExpressionInfo(node);
             this.Record(info.GetAwaiterMethod, Use.Call | Use.ResultUsed);
             this.Record(info.GetResultMethod, Use.Call | Use.ResultUsed);
             this.Record(info.IsCompletedProperty, Use.Read);
@@ -468,7 +450,7 @@ internal static class UsageCollector
         {
             if (node.IsKind(SyntaxKind.CollectionInitializerExpression))
             {
-                foreach (var item in node.Expressions) this.Record(model.GetCollectionInitializerSymbolInfo(item).Symbol, Use.Call);
+                foreach (var item in node.Expressions) this.Record(this.model.GetCollectionInitializerSymbolInfo(item).Symbol, Use.Call);
             }
             base.VisitInitializerExpression(node);
         }
@@ -477,30 +459,30 @@ internal static class UsageCollector
         {
             foreach (var clause in node.DescendantNodes().OfType<QueryClauseSyntax>())
             {
-                var info = model.GetQueryClauseInfo(clause);
+                var info = this.model.GetQueryClauseInfo(clause);
                 this.Record(info.CastInfo.Symbol, Use.Call | Use.ResultUsed);
                 this.Record(info.OperationInfo.Symbol, Use.Call | Use.ResultUsed);
             }
             foreach (var part in node.DescendantNodes().Where(n => n is SelectOrGroupClauseSyntax or OrderingSyntax))
-                this.Record(model.GetSymbolInfo(part).Symbol, Use.Call | Use.ResultUsed);
+                this.Record(this.model.GetSymbolInfo(part).Symbol, Use.Call | Use.ResultUsed);
             base.VisitQueryExpression(node);
         }
 
         private void Creation(BaseObjectCreationExpressionSyntax node)
         {
-            this.Record(model.GetSymbolInfo(node).Symbol, Use.Call | Use.ResultUsed);
-            this.Record(model.GetTypeInfo(node).Type, Use.Create | Use.Mention);
+            this.Record(this.model.GetSymbolInfo(node).Symbol, Use.Call | Use.ResultUsed);
+            this.Record(this.model.GetTypeInfo(node).Type, Use.Create | Use.Mention);
         }
 
         private void Operator(ExpressionSyntax node)
         {
-            if (model.GetSymbolInfo(node).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion } method)
+            if (this.model.GetSymbolInfo(node).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion } method)
                 this.Record(method, Use.Call | Use.ResultUsed);
         }
 
         private void ForEach(CommonForEachStatementSyntax node)
         {
-            var info = model.GetForEachStatementInfo(node);
+            var info = this.model.GetForEachStatementInfo(node);
             this.Record(info.GetEnumeratorMethod, Use.Call | Use.ResultUsed);
             this.Record(info.MoveNextMethod, Use.Call | Use.ResultUsed);
             this.Record(info.CurrentProperty, Use.Read);
@@ -523,12 +505,11 @@ internal static class UsageCollector
 
         private void Name(SimpleNameSyntax node)
         {
-            var info = model.GetSymbolInfo(node);
+            var info = this.model.GetSymbolInfo(node);
             var use = Access(node);
             if (info.Symbol is IParameterSymbol parameter && PassedToItself(node, parameter)) use = Use.Mention;
             if (info.Symbol is IPropertySymbol && (use & Use.Write) != 0 && Unwrap(node).Parent is PostfixUnaryExpressionSyntax or PrefixUnaryExpressionSyntax) use |= Use.Read;
             if (IsNameOf(node)) use = Use.Mention;
-            if (info.Symbol is null && info.CandidateReason is not (CandidateReason.MemberGroup or CandidateReason.LateBound)) usage.Doubtful.TryAdd(model.Compilation, true);
             if (info.Symbol is { } symbol) this.Record(symbol, use);
             else foreach (var candidate in info.CandidateSymbols) this.Record(candidate, use | Use.Read | Use.ResultUsed | Use.Create);
         }
@@ -546,7 +527,7 @@ internal static class UsageCollector
         private bool PassedToItself(SimpleNameSyntax node, IParameterSymbol parameter)
         {
             if (parameter.ContainingSymbol is not IMethodSymbol method || node.Parent is not ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax call } list } argument) return false;
-            if (model.GetSymbolInfo(call).Symbol is not IMethodSymbol target || target.Name != method.Name || target.Parameters.Length != method.Parameters.Length || !Related(target.ContainingType, method.ContainingType)) return false;
+            if (this.model.GetSymbolInfo(call).Symbol is not IMethodSymbol target || target.Name != method.Name || target.Parameters.Length != method.Parameters.Length || !Related(target.ContainingType, method.ContainingType)) return false;
             var position = argument.NameColon is { } named
                 ? target.Parameters.FirstOrDefault(p => p.Name == named.Name.Identifier.ValueText)?.Ordinal ?? -1
                 : list.Arguments.IndexOf(argument);
@@ -573,25 +554,24 @@ internal static class UsageCollector
             this.TypeArguments(symbol);
             symbol = Canonical(symbol);
             if (symbol is IArrayTypeSymbol or IPointerTypeSymbol or IDynamicTypeSymbol) return;
-            if (symbol.ContainingAssembly is null || !ours.Contains(symbol.ContainingAssembly.Name))
-                return;
+            if (!this.names.IsOurs(symbol)) return;
             // Recursion and self-mention do not keep a symbol alive.
             if (symbol is IMethodSymbol or INamedTypeSymbol && this.inside.Contains(symbol, SymbolEqualityComparer.Default))
             {
                 // A static factory inside the type still creates it.
-                if (symbol is INamedTypeSymbol && (use & Use.Create) != 0) usage.Add(symbol, Use.Create, isTest);
+                if (symbol is INamedTypeSymbol && (use & Use.Create) != 0) this.usage.Add(symbol, Use.Create);
                 return;
             }
-            usage.Add(symbol, use | Use.Mention, isTest);
+            this.usage.Add(symbol, use | Use.Mention);
             // The language demands these in pairs.
             if (symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator } && Pairs.TryGetValue(symbol.Name, out var other))
             {
-                foreach (var twin in symbol.ContainingType.GetMembers(other)) usage.Add(twin, use | Use.Mention, isTest);
+                foreach (var twin in symbol.ContainingType.GetMembers(other)) this.usage.Add(twin, use | Use.Mention);
             }
             // Using a member uses its type, unless the use is inside that type.
             for (var type = symbol.ContainingType; type is not null; type = type.ContainingType)
             {
-                if (!this.inside.Contains(type, SymbolEqualityComparer.Default)) usage.Add(type.OriginalDefinition, Use.Mention, isTest);
+                if (!this.inside.Contains(type, SymbolEqualityComparer.Default)) this.usage.Add(type, Use.Mention);
             }
         }
 
@@ -676,7 +656,7 @@ internal static class UsageCollector
                     case ExpressionStatementSyntax: return true;
                     case ForStatementSyntax loop: return loop.Initializers.Contains(node) || loop.Incrementors.Contains(node);
                     case InitializerExpressionSyntax initializer: return node is AssignmentExpressionSyntax && (initializer.IsKind(SyntaxKind.ObjectInitializerExpression) || initializer.IsKind(SyntaxKind.WithInitializerExpression));
-                    case LambdaExpressionSyntax lambda: return model.GetSymbolInfo(lambda).Symbol is IMethodSymbol target
+                    case LambdaExpressionSyntax lambda: return this.model.GetSymbolInfo(lambda).Symbol is IMethodSymbol target
                         && (target.ReturnsVoid || (target.IsAsync && target.ReturnType is INamedTypeSymbol { Arity: 0, Name: "Task" or "ValueTask" }));
                     case ArrowExpressionClauseSyntax { Parent: MethodDeclarationSyntax method }: return DropsValue(method.ReturnType, method.Modifiers);
                     case ArrowExpressionClauseSyntax { Parent: LocalFunctionStatementSyntax local }: return DropsValue(local.ReturnType, local.Modifiers);

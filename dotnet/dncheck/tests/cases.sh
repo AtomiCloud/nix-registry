@@ -23,6 +23,8 @@ want() {
   esac
 }
 fail() { echo "FAILED at line ${BASH_LINENO[1]}: $1" && exit 1; }
+# Green, and without the seconds that MSBuild takes.
+no_msbuild() { want 0 '!msbuild:' "$@" --timing; }
 green() { want 0 "no issues found" "${@:-.}"; }
 
 lib() { printf 'namespace Lib;\n\npublic static class Calc\n{\n    public static int One() => %s;\n}\n' "$1" >src/Lib/Calc.cs; }
@@ -30,7 +32,7 @@ settings() { printf '<Project><PropertyGroup><TargetFramework>%s</TargetFramewor
 project() { printf '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>%s</PropertyGroup><ItemGroup>%s</ItemGroup></Project>\n' "$2" "${3:-}" >"$1"; }
 # solution <file without extension> <project>... A leading ! leaves that project out of the build.
 solution() {
-  local file="$1.$sln" project id left_out projects="" builds="" number=0
+  local file="$1.$sln" project id left_out configuration projects="" builds="" number=0
   shift
   for project in "$@"; do
     left_out=""
@@ -41,14 +43,16 @@ solution() {
     else
       id="{00000000-0000-0000-0000-00000000000$number}"
       projects="$projects"$'\n'"Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"P$number\", \"$project\", \"$id\""$'\n'EndProject
-      builds="$builds"$'\n'"$id.Release|Any CPU.ActiveCfg = Release|Any CPU"
-      [ -n "$left_out" ] || builds="$builds"$'\n'"$id.Release|Any CPU.Build.0 = Release|Any CPU"
+      for configuration in Release Debug; do
+        builds="$builds"$'\n'"$id.$configuration|Any CPU.ActiveCfg = $configuration|Any CPU"
+        [ -n "$left_out" ] || builds="$builds"$'\n'"$id.$configuration|Any CPU.Build.0 = $configuration|Any CPU"
+      done
     fi
   done
   if [ "$sln" = slnx ]; then
     echo "<Solution>$projects</Solution>" >"$file"
   else
-    printf 'Microsoft Visual Studio Solution File, Format Version 12.00%s\nGlobal\nGlobalSection(SolutionConfigurationPlatforms) = preSolution\nRelease|Any CPU = Release|Any CPU\nEndGlobalSection\nGlobalSection(ProjectConfigurationPlatforms) = postSolution%s\nEndGlobalSection\nEndGlobal\n' "$projects" "$builds" >"$file"
+    printf 'Microsoft Visual Studio Solution File, Format Version 12.00%s\nGlobal\nGlobalSection(SolutionConfigurationPlatforms) = preSolution\nRelease|Any CPU = Release|Any CPU\nDebug|Any CPU = Debug|Any CPU\nEndGlobalSection\nGlobalSection(ProjectConfigurationPlatforms) = postSolution%s\nEndGlobalSection\nEndGlobal\n' "$projects" "$builds" >"$file"
   fi
 }
 dead() { printf 'namespace %s;\n\npublic class %s;\n' "$2" "$3" >"$1"; }
@@ -149,7 +153,7 @@ generator_edit() {
 
 generator_gives_nothing() {
   generator Two 'AppDomain.CurrentDomain.FriendlyName != "dncheck"' && lib 'Made.Two()'
-  want 2 'could not be read' . --dead-code
+  want 2 "definition for 'Two'\|name 'Made'" . --dead-code
 }
 
 no_build_sees_a_moved_file() {
@@ -222,7 +226,7 @@ analyzers_off() {
   style
   want 1 IDE0044 . --lint
   echo '-p:RunAnalyzers=false' >Directory.Build.rsp
-  want 2 'without the style analyzers' . --lint
+  want 1 IDE0044 . --lint
 }
 
 links() {
@@ -326,6 +330,20 @@ leaves_no_trace() {
   [ -z "$(find . -name bin -o -name obj)" ] || fail 'the tree has build output'
 }
 
+# What the user's own build does, before and after dncheck, down to the files it writes.
+own_build_is_untouched() {
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  settings '<ErrorLog>$(MSBuildProjectDirectory)/mine.sarif</ErrorLog>'
+  green . --lint
+  [ ! -e src/Lib/mine.sarif ] || fail "dncheck wrote the project's own log"
+  dotnet build -c Release -v quiet
+  [ -e src/Lib/mine.sarif ] || fail 'the build after dncheck wrote no log'
+  touch "$work/then" && sleep 1
+  echo '// edit' >>src/Lib/Calc.cs
+  green
+  [ -z "$(find src -newer "$work/then" -path '*/bin/*' -o -newer "$work/then" -path '*/obj/*')" ] || fail 'dncheck touched bin or obj'
+}
+
 warnings_as_errors() {
   settings "<TreatWarningsAsErrors>true</TreatWarningsAsErrors><EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>${1:-}"
   style
@@ -342,6 +360,65 @@ same_project_name() {
   project src/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../Lib/Lib.csproj" /><ProjectReference Include="../../other/Lib/Lib.csproj" />'
   want 1 "'Dead' is never used" .
   grep -q '3 projects' "$out" || fail 'a project was lost'
+}
+
+debug_only_code() {
+  printf 'namespace Lib;\n\npublic static class Calc\n{\n#if DEBUG\n    private static int counter = 1;\n    public static int One() => counter;\n#else\n    public static int One() => 1;\n#endif\n}\n' >src/Lib/Calc.cs
+  want 1 'Calc.cs:6: \[lint\] IDE0044' .
+  green . -c Release
+}
+
+fsharp_project() {
+  mkdir src/F && project src/F/F.fsproj '' '<Compile Include="F.fs" /><ProjectReference Include="../Lib/Lib.csproj" />'
+  printf 'module F\n\nlet two () = Lib.Calc.One() + 1\n' >src/F/F.fs
+  solution all src/App/App.csproj src/Lib/Lib.csproj src/F/F.fsproj
+  want 2 'F.fsproj is not C#' .
+}
+
+old_json_is_removed() {
+  green . --json found.json
+  [ "$(cat found.json)" = '[]' ] || fail 'no findings were written'
+  echo broken >>src/Lib/Calc.cs
+  want 3 'build failed' . --json found.json
+  [ ! -e found.json ] || fail 'the answer of the last run is still there'
+}
+
+environment_in_a_response_file() {
+  # Windows alone reads the variable there under any name; elsewhere MSBuild does too, in the percent form.
+  echo '-p:LangVersion=%APP_LANG%' >Directory.Build.rsp
+  APP_LANG=latest want 0 'no issues' .
+  APP_LANG=nonsense want 3 'build failed' .
+}
+
+no_build_after_a_delete() {
+  dead src/Lib/Dead.cs Lib Dead
+  want 1 "'Dead' is never used" .
+  rm src/Lib/Dead.cs
+  want 0 '!changed while' .
+  green . --no-build
+}
+
+# Only dncheck dies; the build it started goes on.
+killed_with_a_build_running() {
+  project src/Lib/Lib.csproj '' '</ItemGroup><Target Name="Slow" BeforeTargets="CoreCompile"><Exec Command="sleep 4" /></Target><ItemGroup>'
+  "${dncheck[@]}" . >"$out.killed" 2>&1 &
+  sleep 3 && kill -9 $! && ! wait $!
+  dead src/Lib/Dead.cs Lib Dead
+  want 1 "'Dead' is never used" .
+}
+
+# Another commit's output, newer than the template it should be made from.
+output_of_another_state() {
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  project src/Lib/Lib.csproj '' '</ItemGroup><Target Name="Make" BeforeTargets="CoreCompile" Inputs="made.txt" Outputs="$(IntermediateOutputPath)Made.cs"><Copy SourceFiles="made.txt" DestinationFiles="$(IntermediateOutputPath)Made.cs" /></Target><Target Name="Add" BeforeTargets="CoreCompile"><ItemGroup><Compile Include="$(IntermediateOutputPath)Made.cs" /></ItemGroup></Target><ItemGroup>'
+  lib 'Made.A()'
+  printf 'namespace Lib;\n\npublic static class Made\n{\n    public static int A() => 1;\n}\n' >src/Lib/made.txt
+  old src/Lib/made.txt
+  dotnet build -c Release -v quiet
+  green
+  sed 's/A()/B()/' src/Lib/made.txt >"$work/made" && cat "$work/made" >src/Lib/made.txt && old src/Lib/made.txt
+  want 3 'build failed' .
+  XDG_CACHE_HOME="$work/${FUNCNAME[0]}.cache" want 3 'build failed' .
 }
 
 missing_sdk() {
@@ -381,8 +458,8 @@ style_rule_as_error() {
 one_edit_needs_no_build() {
   green
   echo "// edit" >>src/Lib/Calc.cs
-  want 0 "!Elapsed" .
-  want 0 "!Elapsed" . --lint
+  no_msbuild .
+  no_msbuild . --lint
 }
 
 internals() {
@@ -398,8 +475,7 @@ edited_while_running() {
   here="$(native "$PWD")"
   settings '' '<Target Name="Race" AfterTargets="CoreCompile" Condition="Exists('"'$here/once'"')"><Delete Files="'"$here/once"'" /><WriteLinesToFile File="'"$here/src/Lib/Calc.cs"'" Lines="broken" /></Target>'
   green
-  touch once && echo '// new' >src/Lib/New.cs
-  want 2 'changed while this ran' . --lint
+  touch once && project src/Lib/Lib.csproj '<NoWarn>CS0001</NoWarn>'
   want 3 'build failed' . --lint
 }
 
@@ -409,6 +485,142 @@ two_at_once() {
   want 1 "'Dead' is never used" .
   ! wait $! || fail 'the other run found nothing'
   grep -q "'Dead' is never used" "$out.2"
+}
+
+# A step of the build swaps the source for a clean one while the compiler reads it, and puts it back.
+source_swapped_for_the_build() {
+  local here
+  here="$(native "$PWD")"
+  style && cp src/Lib/Calc.cs dirty.txt && lib 1 && cp src/Lib/Calc.cs clean.txt && style
+  project src/Lib/Lib.csproj '' '</ItemGroup><Target Name="Swap" BeforeTargets="CoreCompile"><Copy SourceFiles="'"$here/clean.txt"'" DestinationFiles="'"$here/src/Lib/Calc.cs"'" /></Target><Target Name="Back" AfterTargets="CoreCompile"><Copy SourceFiles="'"$here/dirty.txt"'" DestinationFiles="'"$here/src/Lib/Calc.cs"'" /></Target><ItemGroup>'
+  want 1 IDE0044 . --lint
+  want 1 IDE0044 . --lint
+}
+
+new_file_for_an_outside_pattern() {
+  mkdir ws shared && mv src "all.$sln" ws/
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  (cd ws && project src/Lib/Lib.csproj '<Outside>../../../shared</Outside>' '<Compile Include="$(Outside)/**/*.cs" />')
+  green ws
+  mkdir shared/deep && dead shared/deep/Dead.cs Lib Dead && old shared/deep/Dead.cs shared/deep
+  want 2 'Dead.cs changed' ws --no-build
+  want 1 "'Dead' is never used" ws
+}
+
+new_file_that_a_condition_asks_for() {
+  mkdir ws && mv src "all.$sln" ws/
+  (cd ws && project src/Lib/Lib.csproj '' '</ItemGroup><Import Project="../../../more.xml" Condition="Exists('"'../../../more.xml'"')" /><ItemGroup>')
+  green ws
+  echo '<Project><PropertyGroup><LangVersion>nonsense</LangVersion></PropertyGroup></Project>' >more.xml && old more.xml
+  want 3 'build failed' ws
+}
+
+pattern_that_cannot_be_followed() {
+  mkdir shared
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  project src/Lib/Lib.csproj '' '<Compile Include="$([System.IO.Path]::GetFullPath('"'"'$(MSBuildProjectDirectory)/../../shared'"'"'))/*.cs" />'
+  want 0 'cannot tell where that is' .
+  dead shared/Dead.cs Lib Dead
+  want 1 "'Dead' is never used" .
+}
+
+file_added_while_running() {
+  local here
+  here="$(native "$PWD")"
+  settings '' '<Target Name="Race" AfterTargets="CoreCompile" Condition="Exists('"'$here/once'"')"><Delete Files="'"$here/once"'" /><WriteLinesToFile File="'"$here/src/App/Late.cs"'" Lines="namespace App%3B public class Late%3B" /></Target>'
+  touch once
+  want 1 "'Late' is never used" .
+}
+
+never_still() {
+  local here
+  here="$(native "$PWD")"
+  # shellcheck disable=SC2016 # MSBuild reads the expression
+  settings '' '<Target Name="Race" AfterTargets="CoreCompile"><WriteLinesToFile File="'"$here/src/App/more.props"'" Lines="&lt;Project&gt;&lt;!-- $([System.Guid]::NewGuid()) --&gt;&lt;/Project&gt;" Overwrite="true" /></Target>'
+  want 2 'keeps changing' .
+}
+
+large_file() {
+  {
+    printf 'namespace Lib;\n\npublic static class Calc\n{\n    private static readonly int counter = 1;\n    public static int One() => counter;\n}\n'
+    head -c 9000000 /dev/zero | tr '\0' ' '
+  } >src/Lib/Calc.cs
+  green . --lint
+  cp -p src/Lib/Calc.cs large.txt
+  sed 's/static readonly int counter/static          int counter/' large.txt >src/Lib/Calc.cs && touch -r large.txt src/Lib/Calc.cs
+  want 1 IDE0044 . --lint
+}
+
+second_main() {
+  printf 'return Lib.Calc.One();\n' >src/App/Program.cs
+  printf 'namespace App;\n\npublic static class Other\n{\n    public static int Main() => 1;\n}\n' >src/App/Other.cs
+  project src/App/App.csproj '<OutputType>Exe</OutputType><NoWarn>CS7022</NoWarn>' '<ProjectReference Include="../Lib/Lib.csproj" />'
+  want 1 "'Other' is never used" . --dead-code
+}
+
+partial_type_per_framework() {
+  project src/Lib/Lib.csproj '<TargetFramework></TargetFramework><TargetFrameworks>'"$net;$net"'-windows</TargetFrameworks><EnableWindowsTargeting>true</EnableWindowsTargeting><DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>'
+  printf '#if WINDOWS\nnamespace Lib;\n\npublic partial class Widget;\n#endif\n' >src/Lib/A.cs
+  printf 'namespace Lib;\n\npublic partial class Widget\n{\n    public int Value() => 42;\n}\n' >src/Lib/B.cs
+  printf 'namespace Lib;\n\npublic static class Calc\n{\n#if WINDOWS\n    public static int One() => new Widget().Value();\n#else\n    public static int One() => 1;\n#endif\n}\n' >src/Lib/Calc.cs
+  green . --dead-code
+}
+
+all_style_rules_off() {
+  style
+  want 1 IDE0044 . --lint
+  printf '[*.cs]\ndotnet_analyzer_diagnostic.category-Style.severity = none\n' >.editorconfig
+  green . --lint
+  printf '[*.cs]\ndotnet_analyzer_diagnostic.category-Style.severity = none\ndotnet_diagnostic.IDE0044.severity = warning\n' >.editorconfig
+  want 1 IDE0044 . --lint
+}
+
+style_error_in_an_edit() {
+  printf '[*.cs]\ndotnet_diagnostic.IDE0044.severity = error\n' >.editorconfig
+  settings '<EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>'
+  green . --lint
+  style
+  want 1 'Calc.cs:5: \[lint\] IDE0044' . --lint
+  cp "$out" "$out.warm"
+  XDG_CACHE_HOME="$work/${FUNCNAME[0]}.cache" want 1 'Calc.cs:5: \[lint\] IDE0044' . --lint
+  ! dotnet build -c Release -v quiet || fail 'a normal build passed because dncheck ran before it'
+}
+
+# What a library does with a type counts only when a call provably hands it over.
+libraries() {
+  mkdir library && project library/Library.csproj '' && cp "$here/library/Library.cs" library/
+  dotnet build library -c Release -o library/out -v quiet
+  project src/Lib/Lib.csproj '' '<Reference Include="Library" HintPath="../../library/out/Library.dll" />'
+  cp "$here/library/User.cs" src/Lib/ && lib 'Used.Run()'
+  want 1 'DeadHidden' "all.$sln" --dead-code
+  grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort >"$out.found"
+  grep -o 'Dead[A-Z][A-Za-z]*' "$here/library/User.cs" | sort -u | diff - "$out.found" || fail 'the names that start with Dead, and no others, must be reported'
+}
+
+scan_with_a_filter() {
+  mkdir library && project library/Library.csproj '' && cp "$here/library/Library.cs" library/
+  dotnet build library -c Release -o library/out -v quiet
+  project src/Lib/Lib.csproj '' '<Reference Include="Library" HintPath="../../library/out/Library.dll" />'
+  printf 'namespace Lib;\n\npublic class Entity;\n\npublic class Maybe : Library.IEntityTypeConfiguration<Entity>;\n' >src/Lib/Maybe.cs
+  printf 'namespace Lib;\n\npublic static class Calc\n{\n    public static int One()\n    {\n        Library.Scans.ApplyConfigurationsFromAssembly(typeof(Calc).Assembly, t => t.IsPublic);\n        return 1;\n    }\n}\n' >src/Lib/Calc.cs
+  want 1 "'Maybe' is never used" . --dead-code
+}
+
+web_handler() {
+  sed 's/Microsoft.NET.Sdk/Microsoft.NET.Sdk.Web/' src/App/App.csproj >"$work/web.csproj" && cat "$work/web.csproj" >src/App/App.csproj
+  printf 'using Microsoft.AspNetCore.Http.HttpResults;\n\nnamespace App;\n\npublic record Payload(string Name);\n\npublic record Reply(string Message);\n\npublic record Other(string DeadText);\n\npublic static class Program\n{\n    public static async Task Main()\n    {\n        var app = WebApplication.CreateBuilder().Build();\n        app.MapPost("/", (Payload p) => new Reply(p.Name));\n        app.MapGet("/", Results<Ok<Reply>, NotFound> () => TypedResults.Ok(new Reply("a")));\n        Console.WriteLine(new Other("a").GetHashCode() + Lib.Calc.One());\n        await app.RunAsync();\n    }\n}\n' >src/App/Program.cs
+  want 1 DeadText . --dead-code
+  ! grep -q "Payload\|Reply\|'Name'\|'Message'" "$out" || fail 'what a handler takes and gives was reported'
+}
+
+# A test that writes a type out says nothing about production.
+used_only_by_a_test() {
+  mkdir src/Tests && project src/Tests/Tests.csproj '<IsTestProject>true</IsTestProject>' '<ProjectReference Include="../Lib/Lib.csproj" />'
+  solution all src/App/App.csproj src/Lib/Lib.csproj src/Tests/Tests.csproj
+  printf 'namespace Lib;\n\npublic record Answer(string Text);\n\npublic static class Calc\n{\n    public static int One() => new Answer("a").GetHashCode();\n}\n' >src/Lib/Calc.cs
+  printf 'namespace Tests;\n\npublic static class T\n{\n    [System.Runtime.CompilerServices.ModuleInitializer]\n    internal static void Run() => Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new Lib.Answer("a")));\n}\n' >src/Tests/T.cs
+  want 1 "\[dead-code/production\] NotAccessedPositionalProperty.Global: Positional property 'Text'" . --dead-code
+  ! grep -q "\[dead-code/all\]" "$out" || fail 'the test does use it'
 }
 
 used_code() {
@@ -433,8 +645,11 @@ all="skipped_folder file_outside_root settings_outside_root solution_elsewhere p
 no_reference_assembly generator_edit generator_gives_nothing no_build_sees_a_moved_file no_build_sees_a_deleted_file
 no_build_sees_an_import two_questions failed_compile_keeps_no_log failed_build_keeps_no_log own_error_log analyzers_off links
 link_cycle under_a_folder_named_obj resharper_restore extension_block glob_without_match environment same_size_same_time
-space_in_path docs_and_plain_build two_frameworks pack_on_build leaves_no_trace warnings_as_errors warnings_as_errors_in_own_obj same_project_name missing_sdk other_sdk bad_doc_comment
-style_rule_as_error one_edit_needs_no_build internals edited_while_running two_at_once used_code"
+space_in_path docs_and_plain_build two_frameworks pack_on_build leaves_no_trace own_build_is_untouched debug_only_code fsharp_project old_json_is_removed
+environment_in_a_response_file no_build_after_a_delete killed_with_a_build_running output_of_another_state warnings_as_errors warnings_as_errors_in_own_obj same_project_name missing_sdk other_sdk bad_doc_comment
+style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
+pattern_that_cannot_be_followed file_added_while_running never_still large_file second_main partial_type_per_framework
+all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler used_only_by_a_test one_edit_needs_no_build internals edited_while_running two_at_once used_code"
 failed=0
 batch=()
 finish() {

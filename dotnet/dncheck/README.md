@@ -1,9 +1,9 @@
 # dncheck
 
-Lint and dead code for .NET, read from one build.
+Lint and dead code for .NET, in one run.
 
 ```sh
-dncheck                      # build the solution here, then check it
+dncheck                      # check the solution here
 dncheck App.slnx --lint      # lint only
 dncheck --no-build           # answer from the last dncheck run; refused when anything changed since
 ```
@@ -12,6 +12,10 @@ Exit code 0: clean. 1: findings. 2: could not check, and the message says why. 3
 
 It checks every C# project the solution names, wherever it lies, and every project those use. A project the
 build leaves out is an error, not a silence. A project on disk that the solution does not name is not checked.
+A solution with an F# or Visual Basic project is refused: dncheck cannot see which C# code such a project uses.
+
+It checks `Release` and `Debug`, so code inside `#if DEBUG` counts and so does code outside it. `-c Release` checks only
+that one. A solution without one of the two needs `-c`.
 
 ## Which SDK
 
@@ -27,48 +31,55 @@ stops with exit code 2 and says so. The last line of every answer names the SDK.
 
 ## How it works
 
-1. It runs `dotnet build` with `build/dncheck.targets` attached. The compiler runs the
-   SDK's style rules anyway; the targets make it write down every result, and the
-   exact arguments each project was compiled with. The repository needs no setup.
-   All output goes to dncheck's own folder in the user cache folder, never to your `bin` and `obj`: a normal build
-   before or after it behaves as if dncheck had not run. A repository that sets its own `obj` path shares that one; there, a
-   normal build after dncheck compiles again.
-2. **Lint** is that log: every `IDE` rule at suggestion level or higher. `build/dncheck.globalconfig`
-   names the rules `dotnet format style --severity info` enforces by default. A
-   repository's `.editorconfig` always wins. A style rule never fails the build by being a warning; one set
-   to `error` does, and is then reported alone.
-3. **Dead code** loads all projects once from those arguments, without MSBuild, and
-   answers twice from the same data: with the tests counted, and without them. Code used in one
-   target framework is used.
+1. It runs MSBuild on the solution, with `build/dncheck.targets` attached, up to where the compiler would start, and
+   writes down the exact arguments each project would be compiled with. The repository needs no setup. When a project needs something
+   that another one builds first, such as a tool of your own, dncheck runs the whole build instead.
+2. It compiles every project itself, in its own process, with the compiler inside your SDK. An error there is a failed build.
+3. **Lint** is the SDK's style rules on that code: every `IDE` rule at suggestion level or higher. The rules that
+   `dotnet format style --severity info` enforces by default are on. A repository's `.editorconfig` always wins. A style rule is a finding, also when it
+   is set to `error`; any other rule set to `error` is a failed build.
+4. **Dead code** joins what each project declares and uses, and answers twice: with the tests counted, and without
+   them. Code used in one target framework or configuration is used.
+
+**Your own `bin` and `obj` are never read or written**, so a build before or after dncheck behaves as if dncheck had not run. That also means
+that dncheck does not build your program: `dotnet run --no-build` and `dotnet test --no-build` run what _you_ built last, not what dncheck checked.
+All that dncheck writes is in the user cache folder: `$XDG_CACHE_HOME`, else `~/.cache` on Linux, `~/Library/Caches` on macOS
+and `%LOCALAPPDATA%` on Windows. Without a memory there it starts from nothing.
+A repository that sets its own `obj` path shares that one, and dncheck then trusts what lies there as `dotnet build` does.
 
 ## Speed
 
 - **Nothing changed since the last run:** the last answer is printed again.
-- **Only C# files were edited:** the touched projects are compiled directly by the SDK's compiler server, and
-  the projects that use them only when their public face changed.
-- **Anything else:** a normal build. So is an edit to a source generator, or to a project without a reference assembly.
+- **C# files or `.editorconfig` files were edited:** only those projects are checked again, and the projects that use them only when their public face changed. No MSBuild.
+- **C# files were added, deleted or moved:** the same, when only the SDK's own `**/*.cs` decides which files belong to the project.
+- **Anything else:** MSBuild first, then only the projects that differ.
+
+`Debug` costs one more MSBuild pass. A project that is the same code in both configurations is checked once.
 
 ## What counts as a change
 
 Contents are compared, not times, and links are followed. The memory lives in the user cache folder.
 
-- Every file the build says it read, inside the folder or not: sources, project files and their imports,
-  analyzers, settings, resources, references. dncheck's own records of each compile count too, so one that failed is never trusted.
+- Every file MSBuild says it read, inside the folder or not: sources, project files and their imports, response files,
+  analyzers, settings, resources, references.
 - Every other file below the root and the project folders, except each project's own `bin` and `obj`, dot folders,
-  `node_modules` outside projects, and `.md`, `.trx` and `.log` files.
+  `node_modules` outside projects, and `.md`, `.trx` and `.log` files. Of these, files over 8 MB are compared by size and time.
 - `Directory.Build.*`, `Directory.Packages.props`, `global.json`, `NuGet.config` and `.editorconfig` in every folder above, also when they appear.
-- The SDK, and every environment variable that some project file names.
+- New files in any folder that a pattern in your project files names, and files they ask for with `Exists(...)`, also outside the root. When dncheck cannot
+  work out where such a pattern looks, it says so and starts MSBuild every time.
+- The SDK, and every environment variable that some project or response file names.
 
 Packages and the SDK's own files are compared by size and time.
+
+**A file that changes while dncheck runs** makes it check again, also when the change was undone or has an old date. After three times it gives up with exit code 2.
 
 **Not seen**, so change a project file after one of these:
 
 - something a build step of your own reads that is none of the above, such as a web address, or an environment variable used only inside a script;
-- a build step of your own that turns C# files into other code: after an edit it runs again only in a normal build;
+- a build step of your own that turns C# files into other code: after an edit it runs again only together with MSBuild;
 - a newer package behind a floating version, until the next restore.
 
-It loads the compiler of the SDK that built the code, so it never lags the language
-version. It is plain .NET: Linux, macOS and Windows.
+It is plain .NET: Linux, macOS and Windows.
 
 ## Dead-code rules
 
@@ -80,16 +91,26 @@ The names are JetBrains' own, so filters and `// ReSharper disable` comments kee
 
 Not covered: `UnusedTupleComponentInReturnValue`.
 
-F# and Visual Basic projects are not read, so C# code that only they use is reported.
-
 `--production 'App*/*.csproj'` (repeatable) names the production projects. Without it,
 every project that is not a test project counts. A pattern that matches nothing is an error.
 
-## Known gap in lint
+### What a library uses
 
-`IDE0038` (use pattern matching, for `x is T && ((T)x).Y`). `dotnet format` brings its own copy of that rule; the SDK's build
-analyzers do not have it, so no setting makes a build report it. The same goes for `IDE0001`, `IDE0002`,
-`IDE0003` and `IDE0049` in a repository that turns them on.
+JetBrains reports code that only a library reaches. dncheck does not, but only where a call in your code provably hands it over:
+
+- a type given to `JsonSerializer.Serialize`, `JsonContent.Create`, `PostAsJsonAsync`, `TypedResults.Ok` and the like: its public properties, and theirs, without those that have `[JsonIgnore]` or a converter;
+- a record that is printed, logged, interpolated or added to a string: its public members, unless it has a `ToString` of its own;
+- the parameters and the result of a handler given to `MapGet`, `MapPost` and so on;
+- `ApplyConfigurationsFromAssembly` and `AddValidatorsFromAssembly`, when the call names the assembly and has no filter;
+- xUnit fixtures, and the member that `[MemberData("Name")]` names.
+
+When the type cannot be told, the finding stays. A use in a test never hides a finding about production.
+
+## Known gaps in lint
+
+`IDE0038` (use pattern matching, for `x is T && ((T)x).Y`). `dotnet format` brings its own copy of that rule; the SDK's
+analyzers do not have it. The same goes for `IDE0001`, `IDE0002`,
+`IDE0003` and `IDE0049` in a repository that turns them on. The order of `using` lines (`IMPORTS` in `dotnet format`) is not checked yet.
 
 ## Tests
 

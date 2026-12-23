@@ -1,11 +1,23 @@
+using System.Collections;
+using System.Text.RegularExpressions;
+using Microsoft.Build.Execution;
 using Microsoft.Build.Framework;
 
 namespace DnCheck;
 
-/// <summary>Loaded by MSBuild during the build: writes down every project file it read, and every error. MSBuild offers a project no list of its own imports.</summary>
+/// <summary>
+/// Loaded by MSBuild during the build: writes down what MSBuild offers no project a list of. Every project file it read,
+/// and where this repository's own project files look for more files.
+/// </summary>
 public sealed class BuildLog : ILogger
 {
+    /// <summary>The environment variable that names a file to hold for as long as the build runs. A build can outlive the dncheck that started it.</summary>
+    public const string Busy = "DNCHECK_BUSY";
+
     private readonly HashSet<string> lines = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, HashSet<string>> imports = [];
+    private readonly Dictionary<string, List<(string Text, bool IsPattern)>> looks = [];
+    private FileStream? busy;
 
     public LoggerVerbosity Verbosity { get; set; } = LoggerVerbosity.Diagnostic;
 
@@ -14,12 +26,73 @@ public sealed class BuildLog : ILogger
 
     public void Initialize(IEventSource eventSource)
     {
+        if (Environment.GetEnvironmentVariable(Busy) is { } file) this.busy = new FileStream(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        (eventSource as IEventSource4)?.IncludeEvaluationPropertiesAndItems();
         eventSource.AnyEventRaised += (_, e) =>
         {
-            if (e is ProjectImportedEventArgs { ImportedProjectFile: { } import }) this.lines.Add($"import\t{import}");
-            else if (e is BuildErrorEventArgs error) this.lines.Add($"error\t{error.Code}\t{error.File}\t{error.LineNumber}\t{error.Message?.ReplaceLineEndings(" ")}");
+            switch (e)
+            {
+                case ProjectImportedEventArgs { ImportedProjectFile: { } import }:
+                    this.lines.Add($"import\t{import}");
+                    if (e.BuildEventContext is { } context) this.ImportsOf(context.EvaluationId).Add(import);
+                    break;
+                case ProjectEvaluationFinishedEventArgs { ProjectFile: { } project, Properties: { } properties } evaluation:
+                    this.Look(project, this.ImportsOf(evaluation.BuildEventContext?.EvaluationId ?? -1), properties);
+                    break;
+                default: break;
+            }
         };
     }
 
-    public void Shutdown() => File.WriteAllLines(this.Parameters!, this.lines);
+    public void Shutdown()
+    {
+        File.WriteAllLines(this.Parameters!, this.lines);
+        this.busy?.Dispose();
+    }
+
+    private HashSet<string> ImportsOf(int evaluation) => this.imports.TryGetValue(evaluation, out var files) ? files : this.imports[evaluation] = [];
+
+    private void Look(string project, HashSet<string> files, IEnumerable properties)
+    {
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var property in properties)
+        {
+            // Which one depends on the process that evaluated the project.
+            if (property is DictionaryEntry { Key: string key } entry) values[key] = entry.Value as string ?? "";
+            else if (property is ProjectPropertyInstance instance) values[instance.Name] = instance.EvaluatedValue;
+        }
+        var folder = Path.GetDirectoryName(project)!;
+        // What a package or the SDK looks for lies in itself or in the project folder.
+        var sdk = Path.GetDirectoryName(typeof(ILogger).Assembly.Location)!;
+        var outside = new[] { values.GetValueOrDefault("NuGetPackageRoot"), Path.GetDirectoryName(Path.GetDirectoryName(sdk)) }
+            .Where(f => !string.IsNullOrEmpty(f)).Select(f => Path.TrimEndingDirectorySeparator(Path.GetFullPath(f!))).ToList();
+        foreach (var file in files.Append(project).Where(f => !outside.Any(o => Paths.IsUnder(f, o)) && !Path.GetFileName(f).Contains(".nuget.g.", StringComparison.Ordinal)))
+        {
+            if (!this.looks.TryGetValue(file, out var found)) this.looks[file] = found = Globs.Looks(file);
+            foreach (var (text, isPattern) in found)
+            {
+                var isUnclear = false;
+                var path = Regex.Replace(text, @"\$\((\w+)\)", m =>
+                {
+                    if (m.Groups[1].Value.Equals("MSBuildThisFileDirectory", StringComparison.OrdinalIgnoreCase)) return Path.GetDirectoryName(file) + "/";
+                    isUnclear |= !values.TryGetValue(m.Groups[1].Value, out var value);
+                    return value ?? "";
+                });
+                foreach (var one in path.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Where(p => !isPattern || Globs.IsPattern(p)))
+                {
+                    if (isUnclear || Regex.IsMatch(one, @"[$@%]\(")) this.lines.Add($"unclear\t{Path.GetFileName(file)}\t{text}");
+                    else if (isPattern) this.Watch(Path.GetFullPath(one.Replace('\\', '/'), folder));
+                    else this.lines.Add($"probe\t{Path.GetFullPath(one.Replace('\\', '/'), folder)}");
+                }
+            }
+        }
+    }
+
+    // The part before the first folder with a wildcard is where new files can appear.
+    private void Watch(string pattern)
+    {
+        var folder = pattern;
+        while (Globs.IsPattern(folder)) folder = Path.GetDirectoryName(folder)!;
+        this.lines.Add($"watch\t{folder}\t{(Path.GetDirectoryName(pattern) == folder ? "flat" : "deep")}");
+    }
 }

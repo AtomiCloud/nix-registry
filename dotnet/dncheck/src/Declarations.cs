@@ -1,0 +1,163 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace DnCheck;
+
+/// <summary>Writes down what a project declares, with all that the rules ask about it.</summary>
+internal sealed class Declarations(Compilation compilation, Names names, Func<string, bool> isGenerated)
+{
+    // Attributes that mean "something outside this code calls it".
+    private static readonly HashSet<string> OutsideUse = new(StringComparer.Ordinal)
+    {
+        "FactAttribute", "TheoryAttribute", "CollectionDefinitionAttribute", "ModuleInitializerAttribute", "UsedImplicitlyAttribute",
+        "PublicAPIAttribute", "MeansImplicitUseAttribute", "JsonConstructorAttribute", "DiagnosticAnalyzerAttribute", "GeneratorAttribute",
+        "ExportCodeFixProviderAttribute", "ApiControllerAttribute", "HttpGetAttribute", "HttpPostAttribute", "HttpPutAttribute",
+        "HttpDeleteAttribute", "HttpPatchAttribute", "UnmanagedCallersOnlyAttribute", "JSInvokableAttribute", "BenchmarkAttribute",
+        "DbContextAttribute", "MigrationAttribute", "CollectionBuilderAttribute", InterpolatedStringHandler,
+        // MSTest and NUnit. Attributes derived from these count as well.
+        "TestMethodAttribute", "TestInitializeAttribute", "TestCleanupAttribute", "ClassInitializeAttribute", "ClassCleanupAttribute",
+        "AssemblyInitializeAttribute", "AssemblyCleanupAttribute", "TestAttribute", "TestCaseAttribute", "TestCaseSourceAttribute",
+        "SetUpAttribute", "TearDownAttribute", "OneTimeSetUpAttribute", "OneTimeTearDownAttribute",
+    };
+
+    private const string InterpolatedStringHandler = "InterpolatedStringHandlerAttribute";
+
+    // A static Main is just a method when the program starts elsewhere.
+    private readonly IMethodSymbol? entry = compilation.GetEntryPoint(CancellationToken.None);
+
+    public List<TypeSheet> Types() => [.. All(compilation.Assembly.GlobalNamespace).AsParallel().AsOrdered()
+        .Where(t => !t.IsImplicitlyDeclared).Select(this.Type)];
+
+    private static IEnumerable<INamedTypeSymbol> All(INamespaceOrTypeSymbol container)
+    {
+        foreach (var member in container.GetMembers())
+        {
+            if (member is INamedTypeSymbol type) yield return type;
+            if (member is not INamespaceOrTypeSymbol inner) continue;
+            foreach (var nested in All(inner)) yield return nested;
+        }
+    }
+
+    private TypeSheet Type(INamedTypeSymbol type)
+    {
+        // An extension block has no name and no use of its own, only its members do.
+        var kind = type.Name.Length == 0 ? Kind.Extension : Kind.Type;
+        var self = new Member(kind, names.Of(type)!, type.Name, this.About(type), this.At(type), null, [], this.Parameters(type.TypeParameters));
+
+        var contracts = new List<(string, string)>();
+        foreach (var contract in type.AllInterfaces.SelectMany(i => i.GetMembers()))
+        {
+            if (type.FindImplementationForInterfaceMember(contract) is { } implementation && names.Of(implementation) is { } body) contracts.Add((names.Of(contract) ?? "", body));
+        }
+
+        var positional = type.IsRecord ? type.InstanceConstructors.SelectMany(c => c.Parameters).Select(p => p.Locations.FirstOrDefault()).ToHashSet() : [];
+        var members = new List<Member>();
+        foreach (var member in type.GetMembers())
+        {
+            if (member is INamedTypeSymbol) continue;
+            var isPositional = member is IPropertySymbol && positional.Contains(member.Locations.FirstOrDefault());
+            if (member.IsImplicitlyDeclared && !isPositional) continue;
+            if (this.Of(member) is { } known) members.Add(isPositional ? known with { Is = known.Is | Is.Positional } : known);
+        }
+        return new TypeSheet(
+            self,
+            type.BaseType is { } parent ? names.Of(parent) : null,
+            [.. type.InstanceConstructors.Select(names.Of).OfType<string>()],
+            contracts,
+            [.. ScannedAs(type)],
+            members);
+    }
+
+    // Under what a library that goes through this assembly would create the class.
+    private static IEnumerable<string> ScannedAs(INamedTypeSymbol type)
+    {
+        if (type is not { TypeKind: TypeKind.Class, IsAbstract: false, IsGenericType: false }) yield break;
+        var isExported = true;
+        for (var t = type; t is not null; t = t.ContainingType) isExported &= t.DeclaredAccessibility == Accessibility.Public;
+        if (type.AllInterfaces.Any(i => i.Name == Frameworks.Configuration) && type.InstanceConstructors.Any(c => c.Parameters.IsEmpty)) yield return Frameworks.Configuration;
+        if (type.AllInterfaces.Any(i => i.Name == Frameworks.Validator)) yield return isExported ? Frameworks.Validator : Frameworks.InternalValidator;
+    }
+
+    public Member? Of(ISymbol symbol)
+    {
+        if (names.Of(symbol) is not { } id) return null;
+        var place = this.At(symbol);
+        var about = this.About(symbol);
+        switch (symbol)
+        {
+            case ILocalSymbol: return new(Kind.Local, id, symbol.Name, about, place, null, [], []);
+            case IParameterSymbol: return new(Kind.LambdaParameter, id, symbol.Name, about, place, null, [], []);
+            case IFieldSymbol field:
+                if (field.IsConst) about |= Is.Const;
+                if (HasInitializer(field)) about |= Is.Initialized;
+                return new(field.ContainingType.TypeKind == TypeKind.Enum ? Kind.EnumMember : Kind.Field, id, field.Name, about, place, null, [], []);
+            case IEventSymbol e: return new(Kind.Event, id, e.Name, about | Overriding(e.OverriddenEvent), place, this.Name(e.OverriddenEvent), [], []);
+            case IPropertySymbol property:
+                if (IsAuto(property)) about |= Is.Auto;
+                if (property.GetMethod is not null) about |= Is.Getter;
+                if (property.SetMethod is not null) about |= Is.Setter;
+                if (HasInitializer(property)) about |= Is.Initialized;
+                return new(Kind.Property, id, property.Name, about | Overriding(property.OverriddenProperty), place, this.Name(property.OverriddenProperty), [], []);
+            case IMethodSymbol method:
+                Kind? kind = method.MethodKind switch
+                {
+                    MethodKind.Ordinary => Kind.Method,
+                    MethodKind.UserDefinedOperator or MethodKind.Conversion => Kind.Operator,
+                    MethodKind.Constructor => Kind.Constructor,
+                    MethodKind.LocalFunction => Kind.LocalFunction,
+                    _ => null,
+                };
+                if (kind is null) return null;
+                if (!method.ReturnsVoid && method.ReturnType is not INamedTypeSymbol { Arity: 0, Name: "Task" or "ValueTask" }) about |= Is.ReturnsValue;
+                if (method.IsAsync) about |= Is.Async;
+                if (method is { IsAbstract: false, IsExtern: false, IsPartialDefinition: false, DeclaringSyntaxReferences.Length: > 0 }) about |= Is.Body;
+                return new(kind.Value, id, method.Name, about | Overriding(method.OverriddenMethod), place, this.Name(method.OverriddenMethod), this.Parameters(method.Parameters), this.Parameters(method.TypeParameters));
+            default: return null;
+        }
+    }
+
+    private string? Name(ISymbol? symbol) => symbol is null ? null : names.Of(symbol);
+
+    private static Is Overriding(ISymbol? basis) => basis is null ? Is.None : Is.Override;
+
+    private List<Parameter> Parameters(IEnumerable<ISymbol> parameters) => [.. parameters.Select(p => new Parameter(names.Of(p)!, p is IParameterSymbol { IsDiscard: true } ? "_" : p.Name, this.At(p)))];
+
+    private Place At(ISymbol symbol) => symbol.Locations.FirstOrDefault(l => l.IsInSource && !isGenerated(l.SourceTree!.FilePath)) is { } place
+        ? new(place.SourceTree!.FilePath, place.GetLineSpan().StartLinePosition.Line + 1, place.SourceSpan.Start)
+        : new(null, 0, 0);
+
+    private Is About(ISymbol symbol)
+    {
+        var about = Is.None;
+        for (var s = symbol; s is not null and not INamespaceSymbol; s = s.ContainingSymbol)
+        {
+            if (s.DeclaredAccessibility == Accessibility.Private) about |= Is.Private;
+        }
+        if (symbol.DeclaredAccessibility == Accessibility.Public) about |= Is.Public;
+        if (symbol.GetAttributes().Any(IsOutsideUse)) about |= Is.Outside;
+        if (SymbolEqualityComparer.Default.Equals(symbol, this.entry)) about |= Is.Entry;
+        if (symbol is not INamedTypeSymbol type) return about;
+        if (type.GetMembers().Any(m => SymbolEqualityComparer.Default.Equals(m, this.entry))) about |= Is.Entry;
+        if (type.GetMembers().Any(m => m.GetAttributes().Any(IsOutsideUse))) about |= Is.Host;
+        if (type.IsRecord) about |= Is.Record;
+        if (type is { TypeKind: TypeKind.Class, IsStatic: false, IsAbstract: false }) about |= Is.Creatable;
+        if (type.GetAttributes().Any(a => a.AttributeClass?.Name == InterpolatedStringHandler)) about |= Is.StringHandler;
+        return about;
+    }
+
+    private static bool IsOutsideUse(AttributeData attribute)
+    {
+        for (var type = attribute.AttributeClass; type is not null; type = type.BaseType)
+        {
+            if (OutsideUse.Contains(type.Name) || type.GetAttributes().Any(m => m.AttributeClass?.Name == "MeansImplicitUseAttribute")) return true;
+        }
+        return false;
+    }
+
+    private static bool IsAuto(IPropertySymbol property) =>
+        property.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<PropertyDeclarationSyntax>()
+            .Any(p => p.ExpressionBody is null && p.AccessorList is { } list && list.Accessors.All(a => a.Body is null && a.ExpressionBody is null));
+
+    private static bool HasInitializer(ISymbol symbol) => symbol.DeclaringSyntaxReferences.Select(r => r.GetSyntax())
+        .Any(s => s is VariableDeclaratorSyntax { Initializer: not null } or PropertyDeclarationSyntax { Initializer: not null });
+}
