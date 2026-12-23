@@ -1,0 +1,60 @@
+name: Cache backfill
+
+# Put every tool of the named registry releases into the public Attic cache, on every system.
+#
+# Why this exists: CI only started pushing in v5.9.1, only from linux, and only a list that was
+# missing six packages. A template still pinned to an older release (several are: v3.3.0,
+# v2.27.0, v2.6.1, v2.3.0, v1.0.4) builds that release's tools from source, and nothing in
+# the normal pipeline will ever revisit it. Run this once for the releases consumers pin, and
+# again whenever a template pins another.
+#
+# Trust: it can only run from `main`, only when someone with write access dispatches it, and
+# cache-heal.sh refuses anything that is not a release tag of this repository, so no branch or
+# pull request code is ever built with the push token in the job.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tags:
+        description: 'Release tags, space separated (e.g. "v3.3.0 v2.27.0"), or "all" for every vX.Y.Z tag'
+        required: true
+        default: 'v3.3.0 v2.27.0 v2.6.1 v2.3.0 v1.0.4'
+
+concurrency:
+  group: cache-backfill
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    name: Backfill (${{ matrix.platform.name }})
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      # An old release that no longer builds on one system must not stop the others.
+      fail-fast: false
+      matrix:
+        platform:
+          - name: Linux x86_64
+            os: ubuntu-24.04
+          - name: Linux aarch64
+            os: ubuntu-24.04-arm
+          - name: MacOS aarch64
+            os: macos-latest
+    runs-on: ${{ matrix.platform.os }}
+    timeout-minutes: 350
+    steps:
+      - uses: AtomiCloud/actions.setup-nix@v3
+        with:
+          namespacelabs: 'false'
+          attic-token: ${{ secrets.ATTIC_TOKEN }}
+
+      - name: Heal the cache
+        env:
+          # Passed through the environment, never interpolated into the script.
+          TAGS: ${{ inputs.tags }}
+        run: |
+          git fetch --tags --force origin
+          if [ "$TAGS" = "all" ]; then
+            TAGS=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | tr '\n' ' ')
+          fi
+          read -r -a refs <<<"$TAGS"
+          ./scripts/ci/cache-heal.sh primordial:primordial "${refs[@]}"
