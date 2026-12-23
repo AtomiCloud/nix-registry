@@ -258,6 +258,12 @@ Two consequences are load-bearing, and each has its own arm:
 
 ### The legacy single-shell form
 
+Outside CI this form does not start a tool again when it ran before **from the Nix store, with the same
+probe, environment and link target**. It keeps that in the git folder (`dlint-toolchain-smoke`). A store
+file never changes. A tool from anywhere else, anything new, and every tool in CI is always started. A
+failure is never kept. Not seen: a settings file of the tool itself, in the home folder or the
+repository, that breaks even its version output.
+
 `shell` + `binaries` keeps working, so a repository configured for it does not break the
 moment this lands. Declaring **both** `shell` and `shells` is a configuration error: it would
 leave ambiguous which shell a green result is about. The legacy form now states what it

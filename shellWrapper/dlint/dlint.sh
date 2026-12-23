@@ -816,23 +816,64 @@ check_toolchain_smoke_ambient() {
   [ "${#binaries[@]}" -gt 0 ] ||
     config_invalid "toolchain-smoke: '.checks[\"toolchain-smoke\"].binaries' must name at least one binary; an empty list would inspect no toolchain"
 
-  local entry="" binary="" resolved="" run_rc=0 count=0
+  # Resolve every binary first: a missing one is refused before anything runs.
+  local entry="" resolved=""
+  local -a paths=() probes=() names=() reals=()
   for entry in "${binaries[@]}"; do
     smoke_parse_entry "${entry}"
-    binary="${SMOKE_BINARY}"
-    resolved="$(command -v -- "${binary}" 2>/dev/null || true)"
+    resolved="$(command -v -- "${SMOKE_BINARY}" 2>/dev/null || true)"
     [ -n "${resolved}" ] ||
-      refuse "the invocation environment is missing binary '${binary}' (declared for shell '${shell}')"
+      refuse "the invocation environment is missing binary '${SMOKE_BINARY}' (declared for shell '${shell}')"
+    names+=("${SMOKE_BINARY}")
+    probes+=("${SMOKE_PROBE}")
+    paths+=("${resolved}")
+  done
+
+  # Starting every tool at every commit is most of what dlint costs. A file in
+  # the Nix store never changes, so outside CI a tool that ran from there is not
+  # started again with the same probe, the same environment and the same link
+  # target. Any other tool is started every time, and a failure is never kept.
+  # A memory that cannot be read or written only means that everything runs.
+  local memory="" lines="" known="" environment=""
+  if [ -z "${CI:-}" ] && memory="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+    memory="${memory}/dlint-toolchain-smoke"
+    # Left out: what differs between two calls from the same shell.
+    environment="$(env | grep -vE '^(PWD|OLDPWD|SHLVL|_|TMPDIR|TMP|TEMP|TEMPDIR|NIX_BUILD_TOP|GIT_(DIR|INDEX_FILE|WORK_TREE|PREFIX|EDITOR|REFLOG_ACTION|(AUTHOR|COMMITTER)_[A-Z]+))=' | LC_ALL=C sort | git hash-object --stdin)" ||
+      tool_failure "toolchain-smoke: could not read the environment"
+    mapfile -t reals < <(readlink -m -- "${paths[@]}")
+    [ "${#reals[@]}" -eq "${#paths[@]}" ] || memory=""
+    # Read as it is, up to a last line without an end: a line cut short must not match.
+    [ ! -f "${memory}" ] || IFS= read -r -d '' lines <"${memory}" 2>/dev/null || true
+    # Old toolchains and environments pile up; start over long before that matters.
+    [ "${#lines}" -lt 500000 ] || rm -f -- "${memory}" 2>/dev/null || true
+  else
+    memory=""
+  fi
+  known=$'\n'"${lines}"
+
+  local i=0 key="" run_rc=0 count=0 remembered=0
+  for i in "${!paths[@]}"; do
+    count=$((count + 1))
+    key=""
+    if [ -n "${memory}" ] && [[ ${paths[i]} == /nix/store/* && ${reals[i]} == /nix/store/* ]]; then
+      key="${environment} ${paths[i]} ${reals[i]} ${probes[i]}"
+    fi
+    if [ -n "${key}" ] && [[ ${known} == *$'\n'"${key}"$'\n'* ]]; then
+      remembered=$((remembered + 1))
+      continue
+    fi
     run_rc=0
     # SMOKE_PROBE is validated flag-shaped tokens; the split is intentional.
     # shellcheck disable=SC2086
-    "${binary}" ${SMOKE_PROBE} </dev/null >/dev/null 2>&1 || run_rc=$?
+    "${names[i]}" ${probes[i]} </dev/null >/dev/null 2>&1 || run_rc=$?
     [ "${run_rc}" -eq 0 ] ||
-      refuse "the invocation environment resolves binary '${binary}' but '${binary} ${SMOKE_PROBE}' exited ${run_rc} — the build does not run"
-    count=$((count + 1))
+      refuse "the invocation environment resolves binary '${names[i]}' but '${names[i]} ${probes[i]}' exited ${run_rc} — the build does not run"
+    [ -z "${key}" ] || { printf '%s\n' "${key}" >>"${memory}"; } 2>/dev/null || true
   done
 
   log_info "toolchain binaries inspected: ${count} in the INVOCATION ENVIRONMENT (declared shell: ${shell}, not entered)"
+  [ "${remembered}" -eq 0 ] ||
+    log_info "${remembered} of them ran before from the Nix store in this environment and were not started again; CI starts every one"
   log_info "to attribute this result to a shell, declare 'shells' with an 'enter' command instead of 'shell'"
   ok "The invocation environment resolves and runs every binary declared for '${shell}'"
 }

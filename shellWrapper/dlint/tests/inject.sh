@@ -36,6 +36,8 @@ set -euo pipefail
 # guarded at each site. (`cd --` does not help: `--` ends option parsing, it does
 # not disable the CDPATH search.)
 unset CDPATH
+# dlint remembers less in CI; the arms that depend on it say so themselves.
+unset CI
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FIXTURE_DIR="${SCRIPT_DIR}/fixtures/conforming"
@@ -225,6 +227,9 @@ arm_run() {
   if [ -n "${ARM_DLINT_CONFIG:-}" ]; then
     (cd "${repo}" && DLINT_CONFIG="${ARM_DLINT_CONFIG}" "${DLINT}" "$@") >"${out}" 2>"${err}" || rc=$?
     ARM_DLINT_CONFIG=""
+  elif [ -n "${ARM_CI:-}" ]; then
+    (cd "${repo}" && CI="${ARM_CI}" "${DLINT}" "$@") >"${out}" 2>"${err}" || rc=$?
+    ARM_CI=""
   else
     (cd "${repo}" && "${DLINT}" "$@") >"${out}" 2>"${err}" || rc=$?
   fi
@@ -426,6 +431,51 @@ m_toolchain_legacy_form() {
 m_toolchain_legacy_binary_missing() {
   m_toolchain_legacy_form
   edit_config '.checks["toolchain-smoke"].binaries = ["definitely-not-a-real-binary"]'
+}
+
+# A first run has already passed, so its Nix store binaries are remembered.
+m_toolchain_legacy_ran_before() {
+  m_toolchain_legacy_form
+  "${DLINT}" toolchain-smoke >/dev/null || die "the first run must pass"
+  grep -q "/nix/store/.*bash.* --version$" .git/dlint-toolchain-smoke || die "the first run remembered nothing"
+}
+
+# It ran before, but not in this environment.
+m_toolchain_legacy_other_environment() {
+  m_toolchain_legacy_form
+  FIXTURE_SETTING=other "${DLINT}" toolchain-smoke >/dev/null || die "the first run must pass"
+}
+
+# A memory whose last line was cut short, so that it names a shorter probe that never ran.
+m_toolchain_legacy_cut_memory() {
+  m_toolchain_legacy_form
+  (edit_config '.checks["toolchain-smoke"].binaries = ["bash --version"]' && "${DLINT}" toolchain-smoke >/dev/null) ||
+    die "the first run must pass"
+  printf '%s' "$(sed "s/ --version$/ --no-such-option/" .git/dlint-toolchain-smoke)" >"${TMPROOT}/cut"
+  cat "${TMPROOT}/cut" >.git/dlint-toolchain-smoke
+  edit_config '.checks["toolchain-smoke"].binaries = ["bash --no-such-option"]'
+}
+
+# Nothing can be kept, which is no reason to fail.
+m_toolchain_legacy_no_memory() {
+  m_toolchain_legacy_form
+  mkdir .git/dlint-toolchain-smoke
+}
+
+# The same binary with another probe has not run before.
+m_toolchain_legacy_other_probe() {
+  m_toolchain_legacy_ran_before
+  edit_config '.checks["toolchain-smoke"].binaries = ["bash --no-such-option"]'
+}
+
+# A binary outside the store can change under the same path, so it is never trusted, not even when
+# the memory names it.
+m_toolchain_legacy_not_from_store() {
+  m_toolchain_legacy_form
+  edit_config '.checks["toolchain-smoke"].binaries = ["fixture-tool"]'
+  printf '#!/usr/bin/env bash\nexit 7\n' >"${TMPROOT}/bin/fixture-tool"
+  chmod +x "${TMPROOT}/bin/fixture-tool"
+  printf '%s --version\n' "${TMPROOT}/bin/fixture-tool" >.git/dlint-toolchain-smoke
 }
 
 m_toolchain_legacy_shell_invalid() {
@@ -1074,6 +1124,24 @@ arm "legacy form says it did NOT enter the shell" m_toolchain_legacy_form 0 \
   "not entered" -- toolchain-smoke
 arm "legacy form refusal blames the environment" m_toolchain_legacy_binary_missing 1 \
   "the invocation environment is missing binary" -- toolchain-smoke
+arm "a store binary that ran before is not started again" m_toolchain_legacy_ran_before 0 \
+  "2 of them ran before from the Nix store" -- toolchain-smoke
+ARM_CI=true
+arm_absent "CI starts every binary again" m_toolchain_legacy_ran_before 0 \
+  "ran before" -- toolchain-smoke
+arm_absent "another environment starts every binary again" m_toolchain_legacy_other_environment 0 \
+  "ran before" -- toolchain-smoke
+arm "a memory cut short does not count" m_toolchain_legacy_cut_memory 1 \
+  "'bash --no-such-option' exited" -- toolchain-smoke
+arm "a memory that cannot be written is no fault" m_toolchain_legacy_no_memory 0 \
+  "✅ The invocation environment resolves and runs" -- toolchain-smoke
+arm "another probe of the same binary is run" m_toolchain_legacy_other_probe 1 \
+  "'bash --no-such-option' exited" -- toolchain-smoke
+mkdir -p "${TMPROOT}/bin"
+PATH="${TMPROOT}/bin:${PATH}"
+arm "a binary outside the store is always run" m_toolchain_legacy_not_from_store 1 \
+  "'fixture-tool --version' exited 7" -- toolchain-smoke
+rm "${TMPROOT}/bin/fixture-tool"
 arm "legacy shell name invalid" m_toolchain_legacy_shell_invalid 4 \
   "must name one shell" -- toolchain-smoke
 
