@@ -2,24 +2,35 @@
 # Runs in a Go module with planted dead code: `go-deadcode -both` against two runs of `deadcode`.
 set -euo pipefail
 
-deadcode -json -test ./... | jq -S '. // []' >"${TMPDIR}/whole.want"
-deadcode -json ./... | jq -S '. // []' >"${TMPDIR}/production.want"
+both="${TMPDIR}/both.json"
+names() { jq -r ".$1[].Funcs[].Name" "${both}" | sort | paste -sd' '; }
 
-code=0
-go-deadcode -both ./... >"${TMPDIR}/both.json" || code=$?
-[[ ${code} -eq 1 ]] || { echo "❌ planted dead code must exit 1, got ${code}" >&2 && exit 1; }
+# $1: what production must report. Whole must always report the same four.
+compare() {
+  deadcode -json -test ./... | jq -S '. // []' >"${TMPDIR}/whole.want"
+  deadcode -json ./... | jq -S '. // []' >"${TMPDIR}/production.want"
 
-for part in whole production; do
-  jq -S ".${part} // []" "${TMPDIR}/both.json" >"${TMPDIR}/${part}.got"
-  diff -u "${TMPDIR}/${part}.want" "${TMPDIR}/${part}.got"
-done
+  code=0
+  go-deadcode -both ./... >"${both}" || code=$?
+  [[ ${code} -eq 1 ]] || { echo "❌ planted dead code must exit 1, got ${code}" >&2 && exit 1; }
 
-names() { jq -r ".$1[].Funcs[].Name" "${TMPDIR}/both.json" | sort | paste -sd' '; }
-[[ "$(names whole)" == "Generic T.Dead dead deadInTest" ]] || { echo "❌ whole: $(names whole)" >&2 && exit 1; }
-[[ "$(names production)" == "Generic T.Dead dead onlyTest" ]] || { echo "❌ production: $(names production)" >&2 && exit 1; }
+  for part in whole production; do
+    jq -S ".${part} // []" "${both}" >"${TMPDIR}/${part}.got"
+    diff -u "${TMPDIR}/${part}.want" "${TMPDIR}/${part}.got"
+  done
+  [[ "$(names whole)" == "Generic T.Dead dead deadInTest" ]] || { echo "❌ whole: $(names whole)" >&2 && exit 1; }
+  [[ "$(names production)" == "$1" ]] || { echo "❌ production: $(names production)" >&2 && exit 1; }
+}
+
+# Only the tests bring the package reflect in, so production gets a program of its own.
+compare "Generic T.Dead dead neverCalled onlyTest"
+
+# Production has reflect too, so both answers come from one program. A stored function then counts as called.
+sed -i 's/^import .*/&\nimport _ "reflect"/' cmd/app/main.go
+compare "Generic T.Dead dead onlyTest"
 
 # Without the planted files nothing is left, and the exit code says so.
-rm lib/dead.go lib/dead_test.go
-go-deadcode -both ./... >"${TMPDIR}/clean.json"
-[[ "$(jq '[(.whole // [])[], (.production // [])[]] | length' "${TMPDIR}/clean.json")" == 0 ]]
+rm -r lib/dead.go lib/dead_test.go cmd/second.test
+go-deadcode -both ./... >"${both}"
+[[ "$(jq '[(.whole // [])[], (.production // [])[]] | length' "${both}")" == 0 ]]
 echo "✅ one load finds what two runs find"

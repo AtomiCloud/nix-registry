@@ -32,7 +32,7 @@
  	prog.Build()
  
 +	// Not indented, to keep the difference with the original small.
-+	analyze := func(initial []*packages.Package, pkgs []*ssa.Package) []any {
++	analyze := func(initial []*packages.Package, prog *ssa.Program, pkgs []*ssa.Package) []any {
  	mains := ssautil.MainPackages(pkgs)
  	if len(mains) == 0 {
  		log.Fatalf("no main packages")
@@ -45,7 +45,7 @@
  	}
  
  	// Group unreachable functions by package path.
-@@ -370,6 +380,36 @@
+@@ -370,6 +380,53 @@
  		}
  	}
  
@@ -53,16 +53,33 @@
 +	}
 +
 +	if *bothFlag {
-+		// What a build without tests sees: the packages themselves, not their test variants.
++		// What a build without tests sees: the packages themselves, not their test variants and
++		// generated test commands.
++		testMains := make(map[string]bool)
++		for _, p := range initial {
++			if p.ForTest != "" {
++				testMains[p.ForTest+".test"] = true
++			}
++		}
 +		var initialProd []*packages.Package
 +		var pkgsProd []*ssa.Package
 +		for i, p := range initial {
-+			if p.ForTest == "" && !strings.HasSuffix(p.ID, ".test") {
++			if p.ForTest == "" && !testMains[p.ID] {
 +				initialProd = append(initialProd, p)
 +				pkgsProd = append(pkgsProd, pkgs[i])
 +			}
 +		}
-+		whole, production := analyze(initial, pkgs), analyze(initialProd, pkgsProd)
++		whole := analyze(initial, prog, pkgs)
++
++		// RTA treats every function whose address is taken as called when the program holds the
++		// package reflect. If only tests bring it in, production needs a program without it.
++		hasReflect := false
++		packages.Visit(initialProd, nil, func(p *packages.Package) { hasReflect = hasReflect || p.PkgPath == "reflect" })
++		if !hasReflect && prog.ImportedPackage("reflect") != nil {
++			prog, pkgsProd = ssautil.AllPackages(initialProd, ssa.InstantiateGenerics)
++			prog.Build()
++		}
++		production := analyze(initialProd, prog, pkgsProd)
 +		out, err := json.MarshalIndent(map[string]any{"whole": whole, "production": production}, "", "  ")
 +		if err != nil {
 +			log.Fatalf("internal error: %v", err)
@@ -74,7 +91,7 @@
 +		return
 +	}
 +
-+	packages := analyze(initial, pkgs)
++	packages := analyze(initial, prog, pkgs)
 +	if *whyLiveFlag != "" {
 +		return
 +	}
