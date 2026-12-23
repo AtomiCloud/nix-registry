@@ -180,6 +180,14 @@ done
 expect_has "says only release tags are built with a token" "only release tags" "$out"
 if [ -e "$tmp/pwned" ]; then bad "a ref reached a shell"; else ok "no ref reached a shell"; fi
 
+echo "count_miss (zero matches must not end a set -e script)"
+out=$(bash -c 'set -e; source scripts/ci/cache-lib.sh; n=$(printf "UNKNOWN\tx\n" | count_miss); echo "after:$n"' 2>&1)
+rc=$?
+expect_rc "zero MISS rows are a count, not a failure" 0 "$rc"
+expect_has "the script goes on and reads 0" "after:0" "$out"
+out=$(bash -c 'source scripts/ci/cache-lib.sh; printf "MISS\ta\nHIT\tb\nMISS\tc\n" | count_miss' 2>&1)
+expect_has "counts the MISS rows" "2" "$out"
+
 echo "packages.sh guard"
 # shellcheck disable=SC1091
 source scripts/ci/packages.sh

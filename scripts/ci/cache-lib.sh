@@ -139,3 +139,9 @@ push_ours() {
   [ "$n_ours" -gt 0 ] || return 0
   printf '%s\n' "$ours" | attic push --stdin --no-closure "$cache"
 }
+
+# How many MISS rows are on stdin. Zero is a normal answer, so this never fails (a bare
+# `grep -c` exits 1 on zero matches, and under `set -e` that ends the whole script).
+count_miss() {
+  awk '/^MISS/ { n++ } END { print n + 0 }'
+}

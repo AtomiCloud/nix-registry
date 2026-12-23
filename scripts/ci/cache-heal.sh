@@ -79,10 +79,10 @@ for ref in "$@"; do
   after=$("$here/cache-audit.sh" --flake "$flake" --system "$system" --base "$CACHE_DIRECT_URL" --quiet) || rc=$?
   printf '%s\n' "$after"
   if [ "$rc" = 0 ]; then
-    summary+="| \`$ref\` | healed | built and pushed $(printf '%s\n' "$report" | grep -c '^MISS') |"$'\n'
+    summary+="| \`$ref\` | healed | built and pushed $(printf '%s\n' "$report" | count_miss) |"$'\n'
   else
     failed=1
-    summary+="| \`$ref\` | **still missing** | $(printf '%s\n' "$after" | grep -c '^MISS') output(s) |"$'\n'
+    summary+="| \`$ref\` | **still missing** | $(printf '%s\n' "$after" | count_miss) output(s) |"$'\n'
   fi
 done
 
