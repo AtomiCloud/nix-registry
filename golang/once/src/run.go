@@ -221,10 +221,17 @@ func runEach(o options) int {
 		m.finish(out, nil)
 		return out.code
 	}
-	// A judged file is its own entry, unless it also decides about others.
+	// A judged file is its own entry, unless it also decides about others: another program read it, or
+	// its name was also looked for in other folders, as tools do to find their config.
+	lookedFor := map[string]bool{}
+	for path := range w.inputs {
+		if !judged[path] {
+			lookedFor[filepath.Base(path)] = true
+		}
+	}
 	var config [][2]string
 	for _, f := range out.facts {
-		if path := m.place.path(f[0]); !judged[path] || w.inputs[path].config {
+		if path := m.place.path(f[0]); !judged[path] || w.inputs[path].config || lookedFor[filepath.Base(path)] {
 			config = append(config, f)
 		}
 	}

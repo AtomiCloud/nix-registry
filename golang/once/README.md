@@ -53,9 +53,11 @@ A pass is forgotten after 14 days.
 
 **`each`** is only for a check that judges every file by itself, such as a formatter. The files after
 `{files}` are remembered one by one; everything else the check reads is config, and a changed config
-checks every file again. A listed file that also decides about others (`package.json` for prettier)
-needs `--path package.json` (a folder works too): when one program reads many files, the trace cannot tell which file it
-read for which.
+checks every file again. A listed file counts as config too when another program reads it, or when its
+name is also looked for in other folders, as tools do to find their config (`package.json` for
+prettier). What is left are files that name each other: a workflow that calls a workflow. Those need
+`--path .github` (a file or a folder), because when one program reads many files, the trace cannot
+tell which file it read for which.
 
 **`commits`** puts the commits that are not covered yet into `{range}`: all branches, tags and
 remotes, so a fetched, amended or rebased commit is new. Another scanner, rule file or listed

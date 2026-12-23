@@ -853,6 +853,25 @@ func TestEachSeesAJudgedFileUsedAsConfig(t *testing.T) {
 	r.expectFiles("the shared one changed", 0, all, args(all...)...)
 }
 
+// One program looks for the same name next to every file and above, as formatters do for their
+// config. When that name is on the list of files itself, it still decides about the others.
+func TestEachSeesAConfigNameAmongTheFiles(t *testing.T) {
+	script := `for f in "$@"; do echo "$f" >>"$LOG"; read -r x <"$f"; d="$f"
+while [ "$d" != . ]; do case "$d" in */*) d="${d%/*}" ;; *) d=. ;; esac; { read -r x <"$d/package.json"; } 2>/dev/null; done; done; true`
+	for _, config := range []string{"package.json", "src/package.json"} {
+		r := newRepo(t)
+		all := []string{"docs/c.txt", config, "src/a.txt", "src/b.txt"}
+		args := append([]string{"each", "--", "bash", "-c", script, "bash", "{files}"}, all...)
+		r.write(config, "{}\n")
+		r.expectFiles("first", 0, all, args...)
+		r.write(config, "{\"strict\": true}\n")
+		r.expectFiles("changed "+config, 0, all, args...)
+		r.write("src/a.txt", "good too\n")
+		r.expectFiles("an ordinary edit", 0, []string{"src/a.txt"}, args...)
+		r.expectFiles("again", 0, nil, args...)
+	}
+}
+
 func TestEachDoesNotRememberAFileItRewrote(t *testing.T) {
 	r := newRepo(t)
 	args := []string{"each", "--", "sh", "-c", `echo run >>"$LOG"; echo x >>src/a.txt`, "sh", "{files}", "src/a.txt"}
