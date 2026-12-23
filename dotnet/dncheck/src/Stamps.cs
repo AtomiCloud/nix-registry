@@ -67,7 +67,7 @@ internal static class Stamps
 
         // Files that would count if they appeared.
         var parents = new HashSet<string>(Paths.Comparer);
-        foreach (var start in scope.Folders.Append(root).Concat(scope.Inputs.Where(i => i.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && !scope.IsImmutable(i)).Select(i => Path.GetDirectoryName(i)!)))
+        foreach (var start in scope.Folders.Append(root).Concat(scope.Inputs.Where(i => i.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && !scope.IsImmutable(i) && !scope.IsOwn(i)).Select(i => Path.GetDirectoryName(i)!)))
         {
             for (var folder = start; folder is not null && parents.Add(folder); folder = Path.GetDirectoryName(folder)) files.UnionWith(Inherited.Select(n => Path.Combine(folder, n)));
         }
