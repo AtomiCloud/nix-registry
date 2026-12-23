@@ -133,8 +133,22 @@ closure_row() {
     fi
     case "$ncode" in
     200 | 307)
-      refs=$(awk '/^References:/ { for (i = 2; i <= NF; i++) printf "/nix/store/%s ", $i }' "$body")
-      row=$(printf 'HIT\t%s\t%s' "$path" "$refs")
+      # Attic leaves the References line out when a path has none of its own (cache.nixos.org then
+      # lists only the self-reference). So a missing line is "none" ONLY in a complete narinfo: one
+      # that also has its NarSize and Sig lines. A body cut short is UNKNOWN. Every token must look
+      # like a store basename. The awk status is checked: a failed awk is UNKNOWN, never "no refs".
+      rc=0
+      refs=$(awk '
+        /^NarSize: / { size = 1 }
+        /^Sig: / { sig = 1 }
+        /^References:/ { for (i = 2; i <= NF; i++) { if ($i !~ /^[0-9a-z]{32}-[^\/ ]+$/) bad = 1; else printf "/nix/store/%s ", $i } }
+        END { if (!size || !sig || bad) exit 3 }
+      ' "$body") || rc=$?
+      if [ "$rc" = 0 ]; then
+        row=$(printf 'HIT\t%s\t%s' "$path" "$refs")
+      else
+        row=$(printf 'UNKNOWN\t%s\t' "$path")
+      fi
       ;;
     404) row=$(printf 'MISS\t%s\t' "$path") ;;
     *) row=$(printf 'UNKNOWN\t%s\t' "$path") ;;

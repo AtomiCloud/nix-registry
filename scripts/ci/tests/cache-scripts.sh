@@ -17,8 +17,8 @@ fix="$tmp/fix"
 stubs="$tmp/bin"
 mkdir -p "$fix" "$stubs" "$tmp/home" "$fix/attic-pkg/bin"
 
-export REAL_COMM REAL_SORT REAL_GREP REAL_XARGS
-REAL_COMM=$(command -v comm) REAL_SORT=$(command -v sort) REAL_GREP=$(command -v grep) REAL_XARGS=$(command -v xargs)
+export REAL_COMM REAL_SORT REAL_GREP REAL_XARGS REAL_AWK
+REAL_AWK=$(command -v awk) REAL_COMM=$(command -v comm) REAL_SORT=$(command -v sort) REAL_GREP=$(command -v grep) REAL_XARGS=$(command -v xargs)
 export PATH="$stubs:$PATH"
 export FIX="$fix"
 export HOME="$tmp/home"
@@ -83,7 +83,12 @@ if [ -n "$out" ]; then
       echo "StorePath: $p"
       echo "URL: nar/$hash.nar"
       echo "NarHash: sha256:stub"
-      echo "References: $(cat "$FIX/refs-$hash" 2>/dev/null)"
+      if [ -f "$FIX/truncated-$hash" ]; then :
+      else
+        echo "NarSize: 1"
+        [ -f "$FIX/noref-$hash" ] || echo "References: $(cat "$FIX/refs-$hash" 2>/dev/null)"
+        echo "Sig: primordial:stub"
+      fi
     } >"$out"
   else : >"$out"; fi
 fi
@@ -101,6 +106,7 @@ fi
 if [ "$1 $2" = "cache info" ]; then exit "${ATTIC_INFO_RC:-0}"; fi
 if [ "$1" = push ]; then
   echo "attic $*" >>"$FIX/attic.log"
+  [ -z "${SHRINK_ROOTS:-}" ] || { head -n 2 "$FIX/roots.tsv" >"$FIX/roots.tmp" && mv "$FIX/roots.tmp" "$FIX/roots.tsv"; }
   case " $* " in *" --stdin "*) sed "s/^/stdin: /" >>"$FIX/attic.log" ;; esac
   exit "${ATTIC_PUSH_RC:-0}"
 fi
@@ -112,6 +118,11 @@ cat >"$stubs/comm" <<'STUB'
 #!/usr/bin/env bash
 [ -z "${BREAK_COMM:-}" ] || exit 2
 exec "$REAL_COMM" "$@"
+STUB
+cat >"$stubs/awk" <<'STUB'
+#!/usr/bin/env bash
+[ -z "${BREAK_AWK:-}" ] || exit 2
+exec "$REAL_AWK" "$@"
 STUB
 cat >"$stubs/sort" <<'STUB'
 #!/usr/bin/env bash
@@ -158,7 +169,7 @@ expect_lacks() {
 }
 
 reset() {
-  rm -f "$fix"/http-* "$fix"/refs-* "$fix"/nar-* "$fix"/wrongpath-* "$fix"/curlrc-* "$fix/problems" "$fix/attic.log" "$fix/nix.log"
+  rm -f "$fix"/http-* "$fix"/truncated-* "$fix"/noref-* "$fix"/refs-* "$fix"/nar-* "$fix"/wrongpath-* "$fix"/curlrc-* "$fix/problems" "$fix/attic.log" "$fix/nix.log"
   rm -rf "$tmp/home/.config" "$tmp/out"
   unset HTTP_ALL ATTIC_INFO_RC ATTIC_PUSH_RC ATTIC_LOGIN_RC ATTIC_TOKEN NIX_BUILD_RC NIX_PATHINFO_RC
   printf 'tool-a\tout\t%s\ntool-b\tout\t%s\ntool-c\tout\t%s' "$P_A" "$P_B" "$P_C" >"$fix/outputs.tsv"
@@ -169,7 +180,7 @@ reset() {
   echo 200 >"$fix/http-up-$H_C" # tool-c is public
   printf 'main\ttool-a\tout\t%s\nmain\ttool-b\tout\t%s\nmain\ttool-c\tout\t%s\n' "$P_A" "$P_B" "$P_C" >"$fix/roots.tsv"
   echo 3 >"$fix/expected-count"
-  unset BREAK_COMM BREAK_SORT BREAK_GREP BREAK_XARGS BREAK_XARGS_SILENT
+  unset BREAK_AWK BREAK_COMM BREAK_SORT BREAK_GREP BREAK_XARGS BREAK_XARGS_SILENT
   echo "$fix/attic-pkg/bin/attic" >"$fix/attic-bin"
 }
 # Both of ours served by the direct endpoint, each pointing at the public glibc.
@@ -419,7 +430,7 @@ reset
 served
 out=$(cc "$P_A" "$P_B")
 expect_has "a confirmed closure is green" "green" "$out"
-for broken in BREAK_COMM BREAK_SORT BREAK_GREP BREAK_XARGS BREAK_XARGS_SILENT; do
+for broken in BREAK_AWK BREAK_COMM BREAK_SORT BREAK_GREP BREAK_XARGS BREAK_XARGS_SILENT; do
   # shellcheck disable=SC2016 # the script is for the child bash
   out=$(env "$broken=1" bash -c 'source scripts/ci/cache-lib.sh; if o=$(closure_check "$@"); then echo "green"; else echo "red:$?"; fi' _ "$P_A" "$P_B" 2>&1)
   expect_has "planted fault: $broken inside the checker is red, not green" "red:2" "$out"
@@ -474,6 +485,31 @@ printf 'main\ttool-a\tout\tnot-a-store-path\nmain\ttool-b\tout\t%s\nmain\ttool-c
 out=$(push)
 rc=$?
 expect_rc "planted fault: a malformed row" 1 "$rc"
+
+echo "closure_check: the References line"
+reset
+served
+touch "$fix/noref-$H_B"
+out=$(cc "$P_B")
+expect_has "a complete narinfo with no References line is a leaf (attic leaves the line out): green" "green" "$out"
+reset
+served
+touch "$fix/truncated-$H_B"
+out=$(cc "$P_B")
+expect_has "planted fault: a narinfo cut short (no References, NarSize or Sig) is not confirmed" "red:2" "$out"
+reset
+served
+echo "not-a-store-basename" >"$fix/refs-$H_B"
+out=$(cc "$P_B")
+expect_has "planted fault: a References token that is not a store path is not confirmed" "red:2" "$out"
+
+echo "cache-push.sh: processed equals expected"
+reset
+served
+out=$(SHRINK_ROOTS=1 push)
+rc=$?
+expect_rc "planted fault: the list shrinks after the count was checked" 1 "$rc"
+expect_has "it says verified 2 of 3" "verified 2 outputs but evaluation expected 3" "$out"
 
 echo "cache-heal.sh (no token)"
 repo2="$tmp/repo2"

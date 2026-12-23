@@ -65,6 +65,10 @@ status (callers run it under `||`, where `set -e` is off):
   narinfo whose NAR file is gone, a build with no outputs;
 - a roots list whose row count is 0 or differs from the number of outputs evaluation expected, or has a
   malformed row. A last line without a newline is read, not dropped.
+- a narinfo cut short: Attic leaves the `References:` line out for a path with none of its own, so a missing
+  line means "no references" only when the narinfo also has its `NarSize` and `Sig` lines (a complete body);
+  otherwise it is UNKNOWN. A failing `awk`, or a reference that is not a store basename, is UNKNOWN too.
+- a verify loop that did not process every row: the number of outputs checked must equal the expected number.
 
 ## A failed push is loud, and does not hold a release
 

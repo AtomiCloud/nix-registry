@@ -115,6 +115,11 @@ while IFS=$'\t' read -r label pkg out path || [ -n "$path" ]; do
 done <"$roots"
 rm -rf "$CLOSURE_MEMO"
 
+# Every row of the list must have been processed: not one fewer, not one more.
+if [ "$total" != "$expected" ]; then
+  fail "verified $total outputs but evaluation expected $expected: the list changed or a row was skipped."
+fi
+
 if [ "$bad" -gt 0 ] || [ "$unknown" -gt 0 ]; then
   {
     echo "### ❌ Registry cache: ${bad} outputs with something missing, ${unknown} unknown (of ${total})"
