@@ -26,6 +26,9 @@ settings() { printf '<Project><PropertyGroup><TargetFramework>net10.0</TargetFra
 project() { printf '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>%s</PropertyGroup><ItemGroup>%s</ItemGroup></Project>\n' "$2" "${3:-}" >"$1"; }
 dead() { printf 'namespace %s;\n\npublic class %s;\n' "$2" "$3" >"$1"; }
 style() { printf 'namespace Lib;\n\npublic static class Calc\n{\n    private static int counter = 1;\n    public static int One() => counter;\n}\n' >src/Lib/Calc.cs; }
+# Git Bash copies instead of linking, unless Windows lets it.
+no_links() { ! ln -s . "$work/link.$1" 2>/dev/null || [ ! -L "$work/link.$1" ]; }
+native() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
 old() { touch -t 202001010000 "$@"; }
 
 skipped_folder() {
@@ -196,8 +199,8 @@ analyzers_off() {
 }
 
 links() {
+  no_links links && return 0
   mkdir "$work/links.out" && ln -s "$work/links.out" src/Lib/linked
-  [ -L src/Lib/linked ] || return 0 # Windows without the right to make links
   dead "$work/links.txt" Lib.linked Dead && cp "$work/links.txt" "$work/one.cs"
   printf 'namespace Lib.linked;\n\npublic static class L\n{\n    public static int X() => 1;\n}\n' >"$work/links.out/L.cs"
   lib 'linked.L.X()'
@@ -212,8 +215,8 @@ links() {
 }
 
 link_cycle() {
+  no_links link_cycle && return 0
   ln -s .. src/Lib/loop && ln -s ../.. src/App/loop
-  [ -L src/Lib/loop ] || return 0
   project src/Lib/Lib.csproj '<EnableDefaultCompileItems>false</EnableDefaultCompileItems>' '<Compile Include="*.cs" />'
   project src/App/App.csproj '<OutputType>Exe</OutputType><EnableDefaultCompileItems>false</EnableDefaultCompileItems>' '<Compile Include="*.cs" /><ProjectReference Include="../Lib/Lib.csproj" />'
   green
@@ -330,7 +333,9 @@ internals() {
 }
 
 edited_while_running() {
-  settings '' '<Target Name="Race" AfterTargets="CoreCompile" Condition="Exists('"'$work/edited_while_running/once'"')"><Delete Files="'"$work/edited_while_running/once"'" /><WriteLinesToFile File="'"$work/edited_while_running/src/Lib/Calc.cs"'" Lines="broken" /></Target>'
+  local here
+  here="$(native "$PWD")"
+  settings '' '<Target Name="Race" AfterTargets="CoreCompile" Condition="Exists('"'$here/once'"')"><Delete Files="'"$here/once"'" /><WriteLinesToFile File="'"$here/src/Lib/Calc.cs"'" Lines="broken" /></Target>'
   green
   touch once && echo '// new' >src/Lib/New.cs
   want 2 'changed while this ran' . --lint
