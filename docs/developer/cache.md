@@ -88,3 +88,13 @@ once for every client with `attic cache configure primordial --upstream-cache-ke
 Substituter order is the consumer's: `AtomiCloud/actions.setup-nix` ranks attic at priority 35, ahead of
 cache.nixos.org (40). Put attic behind it (45): public paths then come from the faster cache and attic
 answers only for what is ours.
+
+## When a cold NAR is slow: three read-only checks on the attic server
+
+Measured from outside on 23 Dec 2026: a NAR that Cloudflare does not have comes from the origin at 0.35 to 0.4 MB/s **per stream** (1 stream 0.39, 4 streams 1.40, 8 streams 2.73 MB/s in total), from a GitHub runner and from elsewhere alike. The origin is Caddy in front of attic, with no `content-length`. That fits attic rebuilding the NAR one chunk at a time from the storage backend, each chunk costing one round trip. It is an inference: these checks confirm or kill it. All are read-only.
+
+Pick a NAR that is big and not in Cloudflare, e.g. `nar/10g6zm8c8miwinzikyid1br7s41x4gh8.nar` (dotnet-sdk, 724 MB unpacked).
+
+1. **Server or the path to it?** On the droplet, fetch from attic itself, bypassing Caddy: `curl -s -o /dev/null -w '%{speed_download} B/s\n' http://127.0.0.1:<attic-port>/primordial/nar/<hash>.nar` (the port is in the attic unit or compose file). Then the same through Caddy on localhost. Slow on the first: attic or its storage. Fast on the first and slow on the second: Caddy (buffering, `flush_interval`, HTTP/2 settings). Fast on both: the network between the droplet and the client.
+2. **What does one chunk cost?** While check 1 runs: `top -H -p <attic-pid>` (one thread at 100 % means CPU-bound; idle threads mean it is waiting), and from the droplet time a single object read from the storage backend: `curl -s -o /dev/null -w '%{time_total}\n' <backend-endpoint>/<one-chunk-key>` (R2 or S3; the endpoint and bucket are in `server.toml` under `[storage]`). A chunk time near 0.1 to 0.2 s with a chunk of about 64 KiB gives 0.3 to 0.6 MB/s, which is what we see.
+3. **How many chunks, how big?** In `server.toml`, read `[chunking]` (`nar-size-threshold`, `min-size`, `avg-size`, `max-size`; attic's defaults give about 64 KiB) and `[compression]`. In the database (read-only, `\dt` first to confirm table names): the number of rows in the chunk-reference table for that NAR and `avg(chunk_size)` over the chunk table. Chunks per NAR times the time from check 2 should equal the download time we measured (about 600 s for dotnet-sdk). If it does, larger chunks, a storage backend next to the droplet, or reading several chunks at once are the levers; if it does not, the cause is elsewhere and checks 1 and 2 say where.
