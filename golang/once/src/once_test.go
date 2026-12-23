@@ -623,11 +623,14 @@ func TestExitCodesAndUsage(t *testing.T) {
 	if got := r.once("files", "--", "sh", "-c", "kill -9 $$"); got != 137 {
 		t.Fatalf("exit %d, want 137", got)
 	}
-	if got := r.once("files", "--", "no-such-program"); got != 127 {
-		t.Fatalf("exit %d, want 127", got)
+	for _, start := range [][]string{{"files"}, {"trace", "--out", filepath.Join(t.TempDir(), "t.json")}} {
+		if got := r.once(append(start, "--", "no-such-program")...); got != 127 {
+			t.Fatalf("%v: exit %d, want 127", start, got)
+		}
 	}
 	for _, bad := range [][]string{{}, {"nope", "--", "true"}, {"files"}, {"files", "--"}, {"files", "--what", "x", "--", "true"},
-		{"files", "--name", "--", "true"}, {"files", "--path", "x", "--", "true"}, {"commits", "--", "true"}, {"each", "--", "true", "x"}, {"each", "--", "{files}", "x"}} {
+		{"files", "--name", "--", "true"}, {"files", "--path", "x", "--", "true"}, {"commits", "--", "true"}, {"each", "--", "true", "x"}, {"each", "--", "{files}", "x"},
+		{"inputs", "--name"}, {"inputs", "sh"}, {"trace", "--", "true"}, {"trace", "--out", "x"}} {
 		if got := r.once(bad...); got != 2 {
 			t.Fatalf("%v: exit %d, want 2", bad, got)
 		}

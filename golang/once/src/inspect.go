@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 )
@@ -33,10 +35,17 @@ func inspect(args []string) error {
 		rest = rest[2:]
 	}
 	if args[0] == "inputs" {
+		if len(rest) > 0 || out != "" {
+			return errors.New("inputs takes only --name <name>")
+		}
 		return printInputs(o.name)
 	}
 	if out == "" || len(rest) < 2 {
 		return errors.New("trace needs --out <file> -- <command>")
+	}
+	if _, err := exec.LookPath(rest[1]); err != nil {
+		fmt.Fprintf(os.Stderr, "❌ once: %v\n", err)
+		os.Exit(127)
 	}
 	code, err := recordTrace(rest[1:], out)
 	if err != nil {
