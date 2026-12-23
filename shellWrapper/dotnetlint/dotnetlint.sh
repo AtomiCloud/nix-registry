@@ -30,7 +30,7 @@ fi
 
 failed=0
 while IFS= read -r project; do
-  lint "$project" </dev/null || failed=1
+  lint "./$project" </dev/null || failed=1
 done <<<"$projects"
 
 exit "$failed"
