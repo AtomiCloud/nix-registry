@@ -888,11 +888,16 @@ switch_of_sdk() {
 
 # What dncheck remembers must never be what stops it.
 unusable_memory() {
+  # With a generator, which Windows does not let go of while it is loaded.
+  generator Two true && lib 'Made.Two()'
+  export XDG_CACHE_HOME="$work/${FUNCNAME[0]}.cache"
   green
   for sheet in "$XDG_CACHE_HOME"/dncheck/*/sheets/*.sheet; do
-    if grep -q "$PWD" "$(dirname "$sheet")/../owner"; then : >"$sheet"; fi
+    if grep -qa 'App\.csproj' "$sheet"; then : >"$sheet" && damaged=1; fi
   done
-  echo '// edited' >>src/App/Program.cs
+  [ -n "${damaged:-}" ] || fail 'found nothing to damage'
+  # The generator runs again for this one, and then the sheet of App is asked for.
+  echo '// edited' >>src/Lib/Calc.cs
   want 0 'starts again' .
   want 0 '!starts again' .
 }

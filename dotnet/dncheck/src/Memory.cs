@@ -71,8 +71,20 @@ internal sealed class Store : IDisposable
     /// <summary>Forgets everything about this solution.</summary>
     public void Clear()
     {
-        Directory.Delete(this.folder, recursive: true);
-        Directory.CreateDirectory(this.Sheets);
+        foreach (var file in Directory.EnumerateFiles(this.folder)) File.Delete(file);
+        foreach (var other in Directory.EnumerateDirectories(this.folder).Where(d => d != this.Sheets)) Directory.Delete(other, recursive: true);
+        foreach (var file in Directory.EnumerateFiles(this.Sheets)) File.Delete(file);
+        foreach (var tool in Directory.EnumerateDirectories(this.Sheets))
+        {
+            try
+            {
+                Directory.Delete(tool, recursive: true);
+            }
+            catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows())
+            {
+                // The process that asked for this still has the generator loaded, so it is not what was wrong.
+            }
+        }
     }
 
     private string Sheets => Path.Combine(this.folder, "sheets");
