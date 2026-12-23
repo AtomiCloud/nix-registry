@@ -86,3 +86,66 @@ REGISTRY_PACKAGES=(
   resolver-smoke
   bun-cli-fixture
 )
+
+# Packages the registry exports that nix-build.sh does NOT put on the smoke-test
+# PATH, but that are built and pushed all the same.
+#
+# These six were never listed anywhere, so no push ever uploaded them and every
+# consumer built them cold. `go` is the costly one: it is the registry's own Go
+# toolchain built from source, a plain dev-shell entry in every Go template (R14),
+# and a BUILD-time input of gorelease, kubectl-validate, problemgen, ul and obs, so
+# it never appears in a runtime closure and no other entry pushed it for us.
+#
+# They stay off the smoke PATH on purpose: putting `go` on the PATH the smoke
+# commands run under would change what those commands resolve. nix-build.sh builds
+# them, so a package that stops building is still a red PR; cache-build.sh pushes
+# them.
+REGISTRY_UNSMOKED_PACKAGES=(
+  go
+  go-validator
+  gorelease
+  openapi_to_postmanv2
+  please
+  skills-sync
+)
+
+# Everything the cache job builds and pushes: the smoke list plus the unsmoked one.
+REGISTRY_CACHE_PACKAGES=("${REGISTRY_PACKAGES[@]}" "${REGISTRY_UNSMOKED_PACKAGES[@]}")
+
+# Fail when the flake exports a package that neither list names.
+#
+# This is the guard that stops "outputs never listed" from coming back: before it,
+# a package added to default.nix but not to the list above was built by nobody's CI
+# and pushed by nobody's job, and the first sign was a consumer building it cold.
+# `nix flake check` and the build list both stay as they were; this only adds the
+# comparison between the flake's own attribute names and the two lists.
+#
+#   assert_package_lists_complete [system]    (default: the current system)
+assert_package_lists_complete() {
+  local system="${1:-}"
+  if [ -z "$system" ]; then
+    system=$(nix eval --raw --impure --expr 'builtins.currentSystem')
+  fi
+  local exported listed missing
+  exported=$(nix eval --raw ".#packages.${system}" --apply 'ps: builtins.concatStringsSep "\n" (builtins.attrNames ps)' | sort -u)
+  listed=$(printf '%s\n' "${REGISTRY_CACHE_PACKAGES[@]}" | sort -u)
+  missing=$(comm -23 <(printf '%s\n' "$exported") <(printf '%s\n' "$listed"))
+  if [ -n "$missing" ]; then
+    echo "::error title=Package not listed::packages.${system} exports packages that scripts/ci/packages.sh does not list, so CI would neither build nor push them:"
+    # shellcheck disable=SC2086 # one name per word on purpose
+    printf '  %s\n' $missing
+    echo "Add each to REGISTRY_PACKAGES (smoke-tested in nix-build.sh) or REGISTRY_UNSMOKED_PACKAGES (built and pushed only)."
+    return 1
+  fi
+  # The reverse: a listed name the flake no longer exports would fail the build with a
+  # confusing "does not provide attribute"; say what it is instead.
+  local stale
+  stale=$(comm -13 <(printf '%s\n' "$exported") <(printf '%s\n' "$listed"))
+  if [ -n "$stale" ]; then
+    echo "::error title=Stale package entry::scripts/ci/packages.sh lists packages that packages.${system} no longer exports:"
+    # shellcheck disable=SC2086 # one name per word on purpose
+    printf '  %s\n' $stale
+    return 1
+  fi
+  echo "✅ packages.sh lists all $(printf '%s\n' "$exported" | wc -l | tr -d ' ') packages of ${system}"
+}
