@@ -2,7 +2,10 @@
 # run.sh <command that starts dncheck>: compare its answer on the planted fixture with expected.txt
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-work="$(mktemp -d)"
+# Through a link, as on macOS, where the temporary folder itself is one: paths must still match.
+real="$(mktemp -d)"
+work="$real.link"
+ln -s "$real" "$work"
 XDG_CACHE_HOME="$(mktemp -d)"
 export XDG_CACHE_HOME
 cp -R "$here/fixture/." "$work"

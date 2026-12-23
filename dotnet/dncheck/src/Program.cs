@@ -110,7 +110,17 @@ public sealed record Options(string Root, string? Solution, string Configuration
             }
         }
         if (!lint && !dead) lint = dead = true;
+        // The compiler reports real paths, so a root behind a link (macOS's /tmp and /var) must be one too.
+        root = RealPath(root);
+        if (solution is not null) solution = Path.Combine(root, Path.GetFileName(solution));
         return new Options(root, solution, configuration, build, lint, dead, timing, json, production);
+    }
+
+    private static string RealPath(string path)
+    {
+        if (Path.GetDirectoryName(path) is not { } parent) return path;
+        var here = Path.Combine(RealPath(parent), Path.GetFileName(path));
+        return new DirectoryInfo(here).ResolveLinkTarget(returnFinalTarget: true) is { } target ? RealPath(target.FullName) : here;
     }
 }
 
