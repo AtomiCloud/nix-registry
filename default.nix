@@ -44,6 +44,8 @@ let
     ul = import ./golang/ul/default.nix { inherit nixpkgs go; };
     # Offline end-to-end test of ul: a build, so no network by construction.
     ul-tests = ul.passthru.tests;
+    # once: skips a check whose inputs have not changed since it last passed. See golang/once/README.md.
+    once = import ./golang/once/default.nix { inherit nixpkgs go; };
     # obs: observability query checks (MetricsQL + LogsQL, embedded VictoriaMetrics + VictoriaLogs).
     # Built with its own Go 1.27.4 (golang/obs/go.nix); the exported `go` above stays 1.26.10.
     obs = import ./golang/obs/default.nix { inherit nixpkgs; go = obsGo; };

@@ -47,6 +47,7 @@ nix shell --max-jobs 1 --cores 2 nixpkgs#bash \
   chart-checks --version &&
   problemgen --version &&
   ul --version | grep -q "^ul [0-9]" &&
+  once --version &&
   obs version &&
   coderabbit --version &&
   ccc --version &&

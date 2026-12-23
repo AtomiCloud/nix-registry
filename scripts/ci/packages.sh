@@ -69,6 +69,7 @@ REGISTRY_PACKAGES=(
   problemgen-tests
   ul
   ul-tests
+  once
   obs
   obs-tests
   obs-source
