@@ -1,53 +1,54 @@
 // once remembers that a check passed and does not run it again until something it reads changes.
 //
-// It never changes a verdict: only a pass (exit 0) is remembered, a run that changed the files it
-// reads is not, and everything that could change the verdict is part of the key.
+// It never changes a verdict. The first run is traced, so what the check reads is known, not
+// declared. Only a pass is remembered, and any doubt means the check runs.
 package main
 
 import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
-	"os/signal"
 	"slices"
 	"strings"
-	"syscall"
 )
 
 var version = "dev"
 
-const usage = `once: skip a check whose inputs have not changed since it last passed
+const usage = `once: skip a check when nothing it reads has changed since it last passed
 
 usage:
-  once files   [options] -- <command> [args]    remember by file content
-  once commits [options] -- <command> [args]    remember by git commit; {range} in the command
-                                                becomes the git-log range still to check
+  once files   [options] -- <command> [args]    the check as a whole
   once each    [options] -- <command> [args] {files} <file>...
-                                                remember per file, for a check that judges every
-                                                file by itself; --path names its config files
-  once clear                                    forget every remembered pass of this repository
+                                                a check that judges every file by itself:
+                                                only files that have not passed yet
+  once commits [options] -- <command> [args]    a check of git history: {range} in the command
+                                                becomes the git-log range not checked yet
+  once inputs  [--name <name>]                  what the remembered passes stand on, as JSON
+  once trace   --out <file> -- <command> [args] what a command looks at, as JSON; remembers nothing
+  once clear                                    forget every pass of this repository
 
 options:
   --name <name>    label in the output (default: the command's base name)
-  --path <glob>    git pathspec of files the command reads, repeatable
-                   (files: default is every file of the repository;
-                   each and commits: the config files)
-  --read <file>    also key on this file even when git ignores it, repeatable
-  --stat <path>    also key on the identity and mtime of this path (e.g. node_modules), repeatable
-  --env <NAME>     also key on this environment variable, repeatable
+  --env <NAME>     also hand this environment variable to the command; repeatable
+  --own <dir>      a folder that belongs to the check, its cache or its output: not an input;
+                   repeatable
+  --offline        run it without a network, so that the network cannot matter
+  --path <path>    each: a judged file, or folder of files, that also decides about other files;
+                   repeatable
 
-ONCE=off, or CI set to anything but "" / "false", always runs the command in full.
+What a check reads is traced, not declared (Linux). When that is not possible, or anything is in
+doubt, the check runs in full and is not remembered. ONCE=off, or CI set to anything but "" or
+"false", runs the command as if once were not there.
 `
 
 type options struct {
-	mode  string
-	name  string
-	paths []string
-	reads []string
-	stats []string
-	envs  []string
-	argv  []string
+	mode    string
+	name    string
+	paths   []string
+	owns    []string
+	offline bool
+	envs    []string
+	argv    []string
 }
 
 func parse(args []string) (options, error) {
@@ -66,6 +67,10 @@ func parse(args []string) (options, error) {
 			o.argv = rest[1:]
 			break
 		}
+		if flag == "--offline" {
+			o.offline, rest = true, rest[1:]
+			continue
+		}
 		if len(rest) < 2 {
 			return o, fmt.Errorf("%s needs a value", flag)
 		}
@@ -78,10 +83,8 @@ func parse(args []string) (options, error) {
 			o.name = value
 		case "--path":
 			o.paths = append(o.paths, value)
-		case "--read":
-			o.reads = append(o.reads, value)
-		case "--stat":
-			o.stats = append(o.stats, value)
+		case "--own":
+			o.owns = append(o.owns, value)
 		case "--env":
 			o.envs = append(o.envs, value)
 		default:
@@ -94,6 +97,9 @@ func parse(args []string) (options, error) {
 	}
 	if o.mode == "commits" && !strings.Contains(strings.Join(o.argv, "\x00"), "{range}") {
 		return o, errors.New("commits: the command must contain {range}")
+	}
+	if o.mode != "each" && len(o.paths) > 0 {
+		return o, errors.New("--path is only for each: what a check reads is traced")
 	}
 	if o.mode == "each" {
 		if at := slices.Index(o.argv, filesMark); at < 1 {
@@ -118,6 +124,11 @@ func disabled() bool {
 
 func main() {
 	args := os.Args[1:]
+	if len(args) > 0 && args[0] == handoverArg {
+		if err := startCommand(args[1:]); err != nil {
+			fail(err)
+		}
+	}
 	if len(args) == 1 {
 		switch args[0] {
 		case "--version":
@@ -127,21 +138,30 @@ func main() {
 			fmt.Print(usage)
 			return
 		case "clear":
-			if err := clearStore(); err != nil {
+			if err := clearMemory(); err != nil {
 				fail(err)
 			}
 			return
 		}
+	}
+	if len(args) > 0 && (args[0] == "inputs" || args[0] == "trace") {
+		if err := inspect(args); err != nil {
+			fail(err)
+		}
+		return
 	}
 	o, err := parse(args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ once: %v\n\n%s", err, usage)
 		os.Exit(2)
 	}
-	if o.mode == "each" {
-		os.Exit(runEach(o))
+	if disabled() {
+		os.Exit(plain(withRange(withoutMark(o), everything)))
 	}
-	if o.mode == "commits" {
+	switch o.mode {
+	case "each":
+		os.Exit(runEach(o))
+	case "commits":
 		os.Exit(runCommits(o))
 	}
 	os.Exit(runFiles(o))
@@ -150,70 +170,4 @@ func main() {
 func fail(err error) {
 	fmt.Fprintf(os.Stderr, "❌ once: %v\n", err)
 	os.Exit(2)
-}
-
-// uncached explains why a pass will not be remembered. The command still runs.
-func uncached(o options, why error) {
-	fmt.Fprintf(os.Stderr, "⚠️ once: %s runs in full: %v\n", o.name, why)
-}
-
-func runFiles(o options) int {
-	if disabled() {
-		return run(o.argv)
-	}
-	s, err := openStore()
-	if err != nil {
-		uncached(o, err)
-		return run(o.argv)
-	}
-	before, err := filesKey(s.root, o)
-	if err != nil {
-		uncached(o, err)
-		return run(o.argv)
-	}
-	if s.has(before) {
-		fmt.Printf("✅ %s: nothing it reads changed since it last passed\n", o.name)
-		return 0
-	}
-	code := run(o.argv)
-	if code != 0 {
-		return code
-	}
-	// A command that changed its own inputs passed on files that are gone; so did one during which
-	// somebody else edited them.
-	if after, err := filesKey(s.root, o); err == nil && after == before {
-		s.put(before)
-	}
-	return 0
-}
-
-// run executes the command with this process's own streams and returns its exit code.
-func run(argv []string) int {
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	signals := make(chan os.Signal, 4)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(signals)
-	if err := cmd.Start(); err != nil {
-		fmt.Fprintf(os.Stderr, "❌ once: could not start %s: %v\n", argv[0], err)
-		return 127
-	}
-	go func() {
-		for s := range signals {
-			_ = cmd.Process.Signal(s)
-		}
-	}()
-	err := cmd.Wait()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			return 128 + int(status.Signal())
-		}
-		return exit.ExitCode()
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "❌ once: %s: %v\n", argv[0], err)
-		return 1
-	}
-	return 0
 }

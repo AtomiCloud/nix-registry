@@ -1,48 +1,85 @@
 # once
 
-Runs a check, and remembers when it passed. The next time, if nothing the check reads has changed,
-it answers from memory in a few hundredths of a second instead of running the check again.
+Skips a check when nothing it reads has changed since it last passed.
 
 ```bash
-once files --name golangci-lint --path '*.go' --path go.mod --path go.sum -- golangci-lint run ./...
-once each --name treefmt --path .prettierrc.yaml -- treefmt --fail-on-change --no-cache {files} a.md b.md
-once commits --name secrets --path .infisicalignore -- infisical scan . '--log-opts={range}'
+once files -- knip                                       # the check as a whole
+once each -- prettier --check {files} a.md b.md          # only the files that have not passed yet
+once commits -- infisical scan . '--log-opts={range}'    # only the commits not scanned yet
 ```
 
-## What it keeps true
+- **No list to keep.** The first run is traced with `strace`: every file the check and its child
+  programs open, look for in vain, or list is written down with its content id. The check is skipped
+  only when all of that is still the same. Nobody declares inputs, so nobody can forget one.
+- **Any doubt means the check runs.** Only a pass is remembered, never a failure.
+- **CI always runs everything.** `CI` set to anything but `""` or `false`, or `ONCE=off`, runs the
+  command as if `once` were not there.
+- **Nothing keeps running.** The passes are small files in `<git common dir>/once/`, shared by all
+  worktrees of the clone. No daemon, nothing committed, nothing to clean up.
 
-- **Only a pass is remembered.** A failing check runs, and fails, every time.
-- **Everything that can change the verdict is in the key:** the exact command, the program behind it
-  (its Nix store path, or its content), the working folder, and the content and executable bit of
-  every file under `--path`, tracked or not yet tracked. With no `--path` that is the whole repository.
-- **A check that changes its own files is not remembered.**
-- **CI always runs in full.** `CI=true` or `ONCE=off` never reads or writes a remembered pass.
-- **No background process.** The passes are small files in the `once` folder of the git directory,
-  shared by all worktrees of a clone and removed with it. `once clear` forgets them.
+## What counts as an input
 
-## What you must declare
+| Input                    | How                                                                                        |
+| ------------------------ | ------------------------------------------------------------------------------------------ |
+| Files                    | git content id and the executable bit; a new date alone changes nothing                    |
+| Files that were missing  | creating one later is a change (a config that is looked up in every parent folder)         |
+| Folders that were listed | an added, removed or renamed entry is a change, so new files a glob would match count      |
+| Links                    | the link text and what it leads to                                                         |
+| Outside the repository   | the same: home folder config, `../shared`, `/etc`                                          |
+| Programs                 | every program started; `/nix/store` paths name their content                               |
+| Command and environment  | arguments, folder, and the variables handed over (below)                                   |
+| git                      | the index by what it tracks; refs and `HEAD` by content                                    |
 
-`once` cannot see what a command reads. Name it:
+The check gets a **clean environment**: `PATH`, `HOME`, locale, terminal, and the variables of the
+languages in use (`GO*`, `NODE_*`, `GIT_*`, ... see `passedOn` in `memory.go`), all part of the key.
+Any other variable is left out; hand it over with `--env NAME`, which puts it in the key too.
+Standard input is empty and `TMPDIR` is a fresh folder.
 
-| The check reads | Option |
-| --- | --- |
-| files of the repository | `--path <git pathspec>` |
-| one file that git ignores | `--read <file>` |
-| an installed folder such as `node_modules` | `--stat <folder>`, plus the lock file as `--path` |
-| an environment variable | `--env <NAME>` |
+## When a pass is not remembered
 
-When unsure, leave out `--path`: any edit then runs the check again.
+`once` says why on standard error. The check itself has run in full.
 
-## `each`
+- An input changed while the check ran, also when it was put back or carries an old date.
+- The check changed its own inputs, or made a file it had first looked for.
+- It used the network or a service, left a process running, or did something the trace cannot follow.
+- Tracing is not possible: macOS, a container without `ptrace`, or inside another `strace`.
 
-For a check that judges every file by itself, such as a formatter. The hook runner appends the file
-names after `{files}`, and the command gets only the ones that have not passed yet with this content.
-`--path` names the config files: when one changes, every file is checked again. Do not use it for a
-check where one file can break another, such as a type check; that is `files`.
+A pass is forgotten after 14 days.
 
-## `commits`
+## Modes
 
-For a check that reads history, such as a secret scan. A commit never changes, so one that was clean
-under the same tool and config stays clean. `{range}` in the command becomes git-log arguments that
-select every commit on every branch except those already checked. The first run covers everything. So
-does a run after a change to the tool, to a `--path` config file, or to the depth of a shallow clone.
+**`files`** is right for checks that read files together: types, dead code, linters.
+
+**`each`** is only for a check that judges every file by itself, such as a formatter. The files after
+`{files}` are remembered one by one; everything else the check reads is config, and a changed config
+checks every file again. A listed file that also decides about others (`package.json` for prettier)
+needs `--path package.json` (a folder works too): when one program reads many files, the trace cannot tell which file it
+read for which.
+
+**`commits`** puts the commits that are not covered yet into `{range}`: all branches, tags and
+remotes, so a fetched, amended or rebased commit is new. Another scanner, rule file or listed
+variable scans all history again. The scanner must read history with `git log <range>`.
+
+## Options
+
+| Option           | Meaning                                                                                       |
+| ---------------- | --------------------------------------------------------------------------------------------- |
+| `--name <name>`  | Label in the output                                                                           |
+| `--env <NAME>`   | Hand this variable to the command                                                             |
+| `--own <dir>` | A folder that belongs to the check: its cache (the tool decides whether that is valid) or its output |
+| `--offline` | Run without a network. Then a tool that phones home can be remembered, because the network cannot matter |
+| `--path <path>`  | `each` only, see above                                                                        |
+
+`once inputs [--name <name>]` prints what the passes stand on, as JSON.
+`once trace --out <file> -- <command>` writes what a command looks at, per process and in order.
+`once clear` forgets every pass of the clone.
+
+## Not seen
+
+- The date, the time zone data, random numbers, the kernel and `/proc`.
+- File dates. A check that compares dates (`make`) is not a check for `once`.
+- A folder named with `--own` that is itself wrong.
+
+## Exit codes
+
+The command's own. `2` for a usage error, `127` when the command cannot be started.
