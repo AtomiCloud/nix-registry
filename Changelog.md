@@ -1,3 +1,15 @@
+## [6.9.0](https://github.com/AtomiCloud/nix-registry/compare/v6.8.0...v6.9.0) (2026-12-23)
+
+
+### ⬆️ Packages Updated ⬆️
+
+* **patch:** bump go to 1.26.12 ([263c0be](https://github.com/AtomiCloud/nix-registry/commit/263c0be54f6711550778b6ae09b0dbcac84e3c6f))
+
+
+### Documentation Updates
+
+* three read-only checks for a slow attic origin ([b365f0d](https://github.com/AtomiCloud/nix-registry/commit/b365f0de4d619508826d19cf1b85e646cb2fbd47))
+
 ## [6.8.0](https://github.com/AtomiCloud/nix-registry/compare/v6.7.0...v6.8.0) (2026-12-23)
 
 
