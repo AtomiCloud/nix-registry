@@ -22,6 +22,8 @@ REAL_AWK=$(command -v awk) REAL_COMM=$(command -v comm) REAL_SORT=$(command -v s
 export PATH="$stubs:$PATH"
 export FIX="$fix"
 export HOME="$tmp/home"
+# CI sets XDG_CONFIG_HOME; the stub attic and attic_logout must agree on one config dir
+export XDG_CONFIG_HOME="$HOME/.config"
 export CACHE_RETRY_SLEEP=0 CACHE_PUSH_BACKOFF=0
 CACHE_DIRECT_URL=https://attic-direct.primordial.atomi.cloud/primordial
 
