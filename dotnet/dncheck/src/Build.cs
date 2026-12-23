@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 
 namespace DnCheck;
 
@@ -6,39 +7,70 @@ namespace DnCheck;
 internal static class Build
 {
     /// <param name="isFull">Runs every step and the compiler, for a repository whose build needs what it has built so far. Otherwise it stops where the compiler would start.</param>
-    public static bool Run(Options options, Store store, string run, bool isFull)
+    public static bool Run(Options options, string configuration, Store store, string run, bool isFull)
     {
         // Until the answer is saved nobody can say what these files were made from.
         File.WriteAllText(store.Unfinished, "");
-        foreach (var configuration in options.Configurations)
-        {
-            var start = Sdk.Start(options.Root, "build");
-            start.Environment["MSBUILDLOGIMPORTS"] = "1";
-            start.Environment[BuildLog.Busy] = store.Busy;
-            if (options.Solution is { } solution) start.ArgumentList.Add(solution);
-            string[] arguments =
-            [
-                "-c", configuration, "-v", "quiet", "-nologo", "-clp:ErrorsOnly;NoSummary",
-                // Everything goes to a folder of dncheck's own: a build before or after this one behaves as if this one had not run.
-                $"-p:ArtifactsPath={store.Output}", "-p:UseArtifactsOutput=true", "-p:IncludeProjectNameInArtifactsPaths=true",
-                $"-p:CustomBeforeDirectoryBuildProps={Attached("dncheck.props")}",
-                $"-p:CustomAfterMicrosoftCommonTargets={Attached("dncheck.targets")}",
-                $"-p:CustomAfterMicrosoftCommonCrossTargetingTargets={Attached("dncheck.outer.targets")}",
-                $"-p:DnCheckRun={run}",
-                $"-logger:{typeof(Build).Namespace}.BuildLog,{typeof(Build).Assembly.Location};{Path.Combine(run, configuration + ".log")}",
-                // The analyzers run in dncheck.
-                .. isFull ? new[] { "-p:RunAnalyzers=false", "-p:DnCheckFull=true" } : ["-t:DnCheck", "-p:ProjectReferenceBuildTargets=DnCheck", "-p:SkipCompilerExecution=true"],
-            ];
-            foreach (var argument in arguments) start.ArgumentList.Add(argument);
-            // A build that fails is done again in full, and that one says why.
-            start.RedirectStandardOutput = !isFull;
-            using var process = Process.Start(start) ?? throw new InvalidOperationException("dotnet did not start");
-            if (!isFull) process.StandardOutput.ReadToEnd();
-            process.WaitForExit();
-            if (process.ExitCode != 0) return false;
-        }
-        return true;
+        var start = Sdk.Start(options.Root, "build");
+        start.Environment["MSBUILDLOGIMPORTS"] = "1";
+        // A process this short never earns back what the runtime learns about it.
+        start.Environment["DOTNET_TieredPGO"] = "0";
+        start.Environment[BuildLog.Busy] = store.Busy;
+        if (options.Solution is { } solution) start.ArgumentList.Add(solution);
+        string[] arguments =
+        [
+            "-c", configuration, "-v", "quiet", "-nologo", "-clp:ErrorsOnly;NoSummary",
+            // Each of MSBuild's processes starts cold, so one per core is slower.
+            $"-m:{Math.Clamp(Environment.ProcessorCount, 1, 8)}",
+            // Everything goes to a folder of dncheck's own: a build before or after this one behaves as if this one had not run.
+            $"-p:ArtifactsPath={store.Output}", "-p:UseArtifactsOutput=true", "-p:IncludeProjectNameInArtifactsPaths=true",
+            $"-p:CustomBeforeDirectoryBuildProps={Attached("dncheck.props")}",
+            $"-p:CustomAfterMicrosoftCommonTargets={Attached("dncheck.targets")}",
+            $"-p:CustomAfterMicrosoftCommonCrossTargetingTargets={Attached("dncheck.outer.targets")}",
+            $"-p:DnCheckRun={run}",
+            $"-logger:{typeof(Build).Namespace}.BuildLog,{typeof(Build).Assembly.Location};{Path.Combine(run, configuration + ".log")}",
+            // The analyzers run in dncheck.
+            .. isFull ? new[] { "-p:RunAnalyzers=false", "-p:DnCheckFull=true" } : ["-t:DnCheck", "-p:ProjectReferenceBuildTargets=DnCheck", "-p:SkipCompilerExecution=true"],
+        ];
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        // A build that fails is done again in full, and that one says why.
+        start.RedirectStandardOutput = !isFull;
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("dotnet did not start");
+        if (!isFull) process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        return process.ExitCode == 0;
     }
+
+    /// <summary>
+    /// Whether the Debug build follows from the Release build: nothing outside the SDK asks which one it is. Then the SDK's own differences are all there is,
+    /// and to the code that is only which of the symbols DEBUG and RELEASE is defined.
+    /// </summary>
+    public static bool IsDebugKnown(string run, string root, string? solution, string sdk)
+    {
+        if (solution is not null)
+        {
+            var text = File.ReadAllText(solution);
+            // An old solution file lists every project for each. A new one only names what is special.
+            if (Path.GetExtension(solution).Equals(".sln", StringComparison.OrdinalIgnoreCase)
+                ? !Lines(text, "Debug").SetEquals(Lines(text, "Release").Select(l => l.Replace("Release", "Debug", StringComparison.OrdinalIgnoreCase)))
+                : text.Contains("Debug", StringComparison.OrdinalIgnoreCase) || text.Contains("Release", StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        var installed = Path.GetDirectoryName(Path.GetDirectoryName(sdk))!;
+        return Files(run, "import").Concat(Directory.EnumerateFiles(run, "*.project").Select(p => File.ReadLines(p).First(l => l.StartsWith("project=", StringComparison.Ordinal))["project=".Length..]))
+            .Concat(Scope.Responses(root)).Distinct(Paths.Comparer).Where(f => !Paths.IsUnder(f, installed) && !Paths.IsUnder(f, Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)))
+            .AsParallel().All(f => !Regex.IsMatch(Regex.Replace(File.ReadAllText(f), ForDebuggers, "", RegexOptions.IgnoreCase), Asks, RegexOptions.IgnoreCase));
+
+        static HashSet<string> Lines(string text, string configuration) => [.. text.Split('\n').Select(l => l.Trim()).Where(l => l.Contains(configuration, StringComparison.OrdinalIgnoreCase))];
+    }
+
+    // These reach nothing but the .pdb and the machine code. And comments.
+    private const string ForDebuggers = @"(?s)<!--.*?-->|<(DebugSymbols|DebugType|Optimize)\b[^>]*>[^<]*</\1>";
+
+    // The configuration, what the SDK derives from it, or the symbols for more than adding to them.
+    private const string Asks = $@"Condition\s*=\s*(?:""[^""]*{Either}|'[^']*{Either})|[`'][^`'<>]*{Either}[^`'<>]*[`']|[(,]\s*{Either}\s*[,)]|\$\(\s*(?:Configuration|ConfigurationName|Optimize|DebugSymbols|DebugType|DefineConstants(?!\)\s*[;<]))\b|""Configuration""|<Configuration>|\bConfiguration\s*=";
+
+    // As a word that MSBuild compares with something. A file may well be named release.sh.
+    private const string Either = @"\b(?:Debug|Release)\b";
 
     private static string Attached(string file) => Path.Combine(AppContext.BaseDirectory, "build", file);
 

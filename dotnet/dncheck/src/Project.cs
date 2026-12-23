@@ -77,7 +77,28 @@ internal sealed class Project
 
     public string Language => this.One("language");
 
-    public string Objects => this.One("obj");
+    /// <summary>Not built, but known from the Release build.</summary>
+    public bool IsDerived => this.Id.EndsWith(Derived, StringComparison.Ordinal);
+
+    private const string Derived = ".debug";
+
+    /// <summary>Writes down what a Debug build would, if nothing but the SDK makes a difference.</summary>
+    public static bool AddDebug(List<Project> release)
+    {
+        const string symbols = "/define:";
+        foreach (var project in release)
+        {
+            if (!project.HasRecord) return false;
+            var arguments = System.IO.File.ReadAllLines(project.ArgumentsFile);
+            var place = Array.FindLastIndex(arguments, a => a.StartsWith(symbols, StringComparison.Ordinal));
+            if (place < 0 || arguments[place][symbols.Length..].Trim('"').Split(';') is var defined && !defined.Contains("RELEASE")) return false;
+            arguments[place] = symbols + string.Join(';', defined.Select(d => d == "RELEASE" ? "DEBUG" : d));
+            var id = Path.Combine(project.run, project.Id + Derived);
+            System.IO.File.WriteAllLines(id + ".args", arguments.Select(a => a == "/optimize+" ? "/optimize-" : a));
+            System.IO.File.WriteAllLines(id + ".project", System.IO.File.ReadLines(Path.Combine(project.run, project.Id + ".project")).Select(l => l == "configuration=Release" ? "configuration=Debug" : l));
+        }
+        return true;
+    }
 
     /// <summary>The folders this project's builds write to.</summary>
     public List<string> Own { get; }

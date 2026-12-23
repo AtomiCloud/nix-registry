@@ -8,19 +8,25 @@ namespace DnCheck;
 /// <summary>Runs the SDK's style rules, down to suggestion level.</summary>
 internal static class Lint
 {
-    public static async Task<List<Finding>> Run(Project project, CSharpCompilation compilation, Severities severities, List<AdditionalText> texts, List<AnalyzerFileReference> references, Func<string, bool> isGenerated)
+    /// <summary>The rules that can have a say. The others only matter when they can stop a build, or silence one of these.</summary>
+    public static ImmutableArray<DiagnosticAnalyzer> Rules(Project project, Severities severities, List<AnalyzerFileReference> references)
     {
+        var options = project.Parsed.CompilationOptions;
         var style = Path.Combine(project.Sdk, "Sdks", "Microsoft.NET.Sdk", "codestyle", "cs");
         var rules = new[] { "Microsoft.CodeAnalysis.CodeStyle.dll", "Microsoft.CodeAnalysis.CSharp.CodeStyle.dll" }
-            .SelectMany(f => Load(new AnalyzerFileReference(Path.Combine(style, f), Loader.Instance))).ToList();
+            .SelectMany(f => Load(new AnalyzerFileReference(Path.Combine(style, f), Loader.Instance))).Where(a => !severities.IsSilent(a, options)).ToList();
         if (rules.Count == 0) throw new InvalidOperationException($"there are no style rules in {style}");
 
-        // The other rules only matter when they can stop a build, or silence one of these. The SDK's own silence nothing.
-        var options = compilation.Options;
-        var canStop = severities.HasErrors || options.GeneralDiagnosticOption == ReportDiagnostic.Error || options.SpecificDiagnosticOptions.ContainsValue(ReportDiagnostic.Error);
-        var others = references.Where(r => !Paths.IsUnder(r.FullPath, style) && (canStop || !Paths.IsUnder(r.FullPath, project.Sdk))).SelectMany(r => Load(r)).Where(a => canStop || a is DiagnosticSuppressor);
+        bool CanStop(DiagnosticDescriptor rule) => rule.DefaultSeverity == DiagnosticSeverity.Error
+            || (options.GeneralDiagnosticOption == ReportDiagnostic.Error && (rule.DefaultSeverity == DiagnosticSeverity.Warning || severities.MayBe(rule.Id, "warning") || options.SpecificDiagnosticOptions.GetValueOrDefault(rule.Id) == ReportDiagnostic.Warn))
+            || options.SpecificDiagnosticOptions.GetValueOrDefault(rule.Id) == ReportDiagnostic.Error || severities.MayBe(rule.Id, "error");
+        // What the SDK brings to silence rules silences none of these.
+        return [.. rules, .. references.Where(r => !Paths.IsUnder(r.FullPath, style)).SelectMany(r => Load(r).Where(a => a is DiagnosticSuppressor ? !Paths.IsUnder(r.FullPath, project.Sdk) : a.SupportedDiagnostics.Any(CanStop)))];
+    }
 
-        var found = await compilation.WithAnalyzers([.. rules, .. others], new CompilationWithAnalyzersOptions(
+    public static async Task<List<Finding>> Run(Project project, CSharpCompilation compilation, ImmutableArray<DiagnosticAnalyzer> rules, Severities severities, List<AdditionalText> texts, Func<string, bool> isGenerated)
+    {
+        var found = await compilation.WithAnalyzers(rules, new CompilationWithAnalyzersOptions(
             new AnalyzerOptions([.. texts], severities.Options), onAnalyzerException: null, concurrentAnalysis: true, logAnalyzerExecutionTime: false, reportSuppressedDiagnostics: false)).GetAnalyzerDiagnosticsAsync();
         if (found.Any(d => IsError(d) && !IsStyle(d))) throw new BrokenCode(found.Where(d => !IsStyle(d)), isSure: true);
         return [.. found.Where(d => d.Severity != DiagnosticSeverity.Hidden && !d.IsSuppressed && (IsStyle(d) ? d.Location.IsInSource && !isGenerated(d.Location.SourceTree!.FilePath) : d.Id == "AD0001"))

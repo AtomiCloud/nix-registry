@@ -25,14 +25,23 @@ internal static class Globs
     }
 
     /// <summary>Whether a C# file that appears or goes can matter to this project file, beyond the SDK's own pattern.</summary>
-    public static bool CanTake(string file, string path, bool isPackage)
+    /// <param name="folders">The projects that have the file below them.</param>
+    public static bool CanTake(string file, string path, bool isPackage, List<string> folders)
     {
         if (!File.Exists(file)) return false;
         if (!isPackage && File.ReadAllText(file).Contains(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase)) return true;
         return Read(file).Where(e => isPackage ? e.Name.LocalName == "Compile" : !Harmless.Contains(e.Name.LocalName))
-            .SelectMany(e => e.Attributes().Where(a => a.Name.LocalName != "Condition").Select(a => a.Value).Concat(e.HasElements ? [] : [e.Value])).SelectMany(Parts)
-            .Any(p => IsPattern(p) && Path.GetExtension(p) is var end && (end.Length == 0 || IsPattern(end) || end.Contains('$') || end.Equals(".cs", StringComparison.OrdinalIgnoreCase)));
+            .SelectMany(e => e.Attributes().Where(a => a.Name.LocalName != "Condition").SelectMany(a => Parts(a.Value).Select(p => (Text: p, Where: a.Name.LocalName)))
+                .Concat(e.HasElements ? [] : Parts(Expressions.Replace(e.Value, m => m.Value.Contains(".cs", StringComparison.OrdinalIgnoreCase) ? m.Value : "")).Select(p => (Text: p, Where: ""))))
+            .Any(p => IsPattern(p.Text) && CanBeCode(p.Text, p.Where) && !(p.Where == "Remove" && !p.Text.AsSpan().ContainsAny("$@%") && !folders.Exists(f => Matches(p.Text, f, path))));
+
+        // MSBuild itself only searches for what an item names. Anything else must at least look like C# files.
+        static bool CanBeCode(string text, string where) => Path.GetExtension(text) is var end
+            && (end.Equals(".cs", StringComparison.OrdinalIgnoreCase) || (where is "" or "Include" or "Exclude" or "Remove" or "Update" && (end.Length == 0 || IsPattern(end) || end.Contains('$'))));
     }
+
+    // A regular expression has stars of its own.
+    private static readonly Regex Expressions = new(@"\$\(\[System\.Text\.RegularExpressions\.Regex\]::(?>[^()]+|\((?<open>)|\)(?<-open>))*(?(open)(?!))\)", RegexOptions.IgnoreCase);
 
     public static bool IsPattern(string text) => text.Contains('*') || text.Contains('?');
 

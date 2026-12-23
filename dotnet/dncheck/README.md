@@ -55,7 +55,8 @@ A repository that sets its own `obj` path shares that one, and dncheck then trus
 - **C# files were added, deleted or moved:** the same, when only the SDK's own `**/*.cs` decides which files belong to the project.
 - **Anything else:** MSBuild first, then only the projects that differ.
 
-`Debug` costs one more MSBuild pass. A project that is the same code in both configurations is checked once.
+`Debug` costs one more MSBuild pass only when something outside the SDK asks which configuration it is: a project file, a file it imports, a package or the solution.
+Otherwise dncheck knows the `Debug` build from the `Release` one. A project that is the same code in both is checked once.
 
 ## What counts as a change
 
@@ -78,6 +79,7 @@ Packages and the SDK's own files are compared by size and time.
 
 - something a build step of your own reads that is none of the above, such as a web address, or an environment variable used only inside a script;
 - a build step of your own that turns C# files into other code: after an edit it runs again only together with MSBuild;
+- a file outside the solution that a project file reaches through an item's own text, as in `lib/%(Tool.Path)` where the path climbs out with `..`;
 - a newer package behind a floating version, until the next restore.
 
 It is plain .NET: Linux, macOS and Windows.

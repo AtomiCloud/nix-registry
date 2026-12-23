@@ -153,7 +153,13 @@ public static class Program
         // A second round only when MSBuild skipped a project that it should compile with other files than last time.
         for (var round = 0; ; round++)
         {
-            if (!Build.Run(options, store, run, isFull)) return false;
+            foreach (var configuration in options.Configurations)
+            {
+                // Only a second build can tell what it would build differently.
+                if (!isFull && configuration == "Debug" && Project.Load(run) is [{ Configuration: "Release" } first, ..] release
+                    && Build.IsDebugKnown(run, options.Root, options.Solution ?? OnlySolution(options.Root), first.Sdk) && Project.AddDebug(release)) continue;
+                if (!Build.Run(options, configuration, store, run, isFull)) return false;
+            }
             projects = Project.Load(run);
             if (projects.FirstOrDefault(p => p.Language != "C#") is { } other)
                 throw new InvalidOperationException($"{Named(options, other.File)} is not C#. dncheck cannot see what it uses, so it does not check a solution that has one.");
@@ -229,7 +235,7 @@ public static class Program
 
         bool IsOnlySource(string file) => Path.GetExtension(file) == ".cs" && !projects.Any(p => p.Settings.Contains(file, Paths.Comparer))
             && projects.TrueForAll(p => p.IsPlain(file, scope) || !(Paths.IsUnder(file, p.Folder) || p.Compiled.Contains(file)))
-            && !scope.Imports.Concat(projects.Select(p => p.File)).Distinct(Paths.Comparer).Where(i => !Paths.IsUnder(i, Path.GetDirectoryName(Path.GetDirectoryName(scope.Sdk))!)).AsParallel().Any(i => Globs.CanTake(i, file, scope.IsImmutable(i)));
+            && !scope.Imports.Concat(projects.Select(p => p.File)).Distinct(Paths.Comparer).Where(i => !Paths.IsUnder(i, Path.GetDirectoryName(Path.GetDirectoryName(scope.Sdk))!)).AsParallel().Any(i => Globs.CanTake(i, file, scope.IsImmutable(i), [.. scope.Folders.Where(f => Paths.IsUnder(file, f))]));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -245,7 +251,7 @@ public static class Program
     {
         if (changes.Any(scope.IsShared)) return;
         var changed = changes.ToHashSet(Paths.Comparer);
-        foreach (var project in projects.Where(p => p.HasRecord && !p.Inputs.Any(changed.Contains))) File.Copy(project.ArgumentsFile, Path.Combine(run, Path.GetFileName(project.ArgumentsFile)));
+        foreach (var project in projects.Where(p => p.HasRecord && !p.IsDerived && !p.Inputs.Any(changed.Contains))) File.Copy(project.ArgumentsFile, Path.Combine(run, Path.GetFileName(project.ArgumentsFile)));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

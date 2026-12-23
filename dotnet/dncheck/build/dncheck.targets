@@ -29,7 +29,6 @@
       <DnCheckLine Include="project=$([MSBuild]::Escape('$(MSBuildProjectFullPath)'))" />
       <DnCheckLine Include="language=$([MSBuild]::Escape('$(Language)'))" />
       <DnCheckLine Include="framework=$(TargetFramework)" />
-      <DnCheckLine Include="obj=$([MSBuild]::Escape('$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))'))" />
       <DnCheckLine Include="configuration=$([MSBuild]::Escape('$(Configuration)'))" />
       <DnCheckLine Include="roslyn=$([MSBuild]::Escape('$(RoslynTargetsPath)'))" />
       <DnCheckLine Include="sdk=$([MSBuild]::Escape('$(MSBuildToolsPath)'))" />

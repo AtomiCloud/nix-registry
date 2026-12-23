@@ -39,7 +39,7 @@ internal sealed record Scope(
     }
 
     // MSBuild reads these before any project, and they can name others.
-    private static IEnumerable<string> Responses(string root)
+    public static IEnumerable<string> Responses(string root)
     {
         for (var folder = root; folder is not null; folder = Path.GetDirectoryName(folder))
         {

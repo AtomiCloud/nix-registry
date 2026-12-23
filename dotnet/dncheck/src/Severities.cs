@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
@@ -21,12 +22,17 @@ internal sealed class Severities : SyntaxTreeOptionsProvider
     private static readonly HashSet<string> ByDefault = [.. Defaults.Split(' ')];
 
     private readonly AnalyzerConfigSet configs;
+
+    // Every rule, option and "all rules" that some file gives a visible severity.
+    private readonly ILookup<string, string> set;
     private readonly ConcurrentDictionary<string, AnalyzerConfigOptionsResult> files = new(StringComparer.Ordinal);
 
     public Severities(List<(string Path, SourceText Text)> configs)
     {
         this.configs = AnalyzerConfigSet.Create(configs.Select(c => AnalyzerConfig.Parse(c.Text, c.Path)).ToList());
-        this.HasErrors = configs.Any(c => c.Text.ToString().Contains("error", StringComparison.OrdinalIgnoreCase));
+        this.set = configs.SelectMany(c => Regex.Matches(c.Text.ToString(), @"^\s*(?:dotnet_diagnostic\.(\S+)\.severity|(dotnet_analyzer_diagnostic)\S*)\s*[=:]\s*(\w+)|^\s*(\w+)\s*[=:][^#;\r\n]*:\s*(\w+)", RegexOptions.IgnoreCase | RegexOptions.Multiline))
+            .Select(m => (Name: m.Groups[1].Value + m.Groups[2].Value + m.Groups[4].Value, Severity: (m.Groups[3].Value + m.Groups[5].Value).ToLowerInvariant()))
+            .Where(s => s.Severity is not ("none" or "silent" or "hidden")).ToLookup(s => s.Name, s => s.Severity, StringComparer.OrdinalIgnoreCase);
         this.Options = new Provider(this);
     }
 
@@ -52,8 +58,38 @@ internal sealed class Severities : SyntaxTreeOptionsProvider
     public override bool TryGetGlobalDiagnosticValue(string diagnosticId, CancellationToken cancellationToken, out ReportDiagnostic severity) =>
         this.configs.GlobalConfigOptions.TreeOptions.TryGetValue(diagnosticId, out severity);
 
-    /// <summary>Whether some rule may be set to stop the build.</summary>
-    public bool HasErrors { get; }
+    private const string All = "dotnet_analyzer_diagnostic";
+
+    /// <summary>Whether some file may give this rule this severity.</summary>
+    public bool MayBe(string rule, string severity) => this.set[rule].Concat(this.set[All]).Contains(severity);
+
+    // An option can give its rule a severity too, as in `option = true:warning`. These belong to rules that are on anyway.
+    private static readonly HashSet<string> Known = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "dotnet_style_object_initializer", "dotnet_style_collection_initializer", "dotnet_style_explicit_tuple_names", "dotnet_style_null_propagation", "dotnet_style_coalesce_expression",
+        "dotnet_style_prefer_inferred_tuple_names", "dotnet_style_prefer_inferred_anonymous_type_member_names", "csharp_style_pattern_matching_over_is_with_cast_check",
+        "csharp_style_pattern_matching_over_as_with_null_check", "csharp_style_throw_expression", "csharp_style_conditional_delegate_call", "csharp_preferred_modifier_order",
+        "csharp_style_deconstructed_variable_declaration", "csharp_prefer_simple_default_expression", "csharp_style_prefer_local_over_anonymous_function", "csharp_style_inlined_variable_declaration",
+    };
+
+    // The slowest rules that are off by default, and the options that can turn them on.
+    private static readonly Dictionary<string, string[]> Slow = new(StringComparer.Ordinal)
+    {
+        ["IDE0004"] = [],
+        ["IDE0005"] = [],
+        ["IDE0007"] = ["csharp_style_var_for_built_in_types", "csharp_style_var_when_type_is_apparent", "csharp_style_var_elsewhere"],
+        ["IDE0008"] = ["csharp_style_var_for_built_in_types", "csharp_style_var_when_type_is_apparent", "csharp_style_var_elsewhere"],
+        ["IDE0032"] = ["dotnet_style_prefer_auto_properties"],
+        ["IDE0055"] = [],
+        ["IDE0370"] = [],
+    };
+
+    /// <summary>Whether everything this style analyzer could say would be hidden.</summary>
+    public bool IsSilent(DiagnosticAnalyzer analyzer, CompilationOptions options) =>
+        analyzer.SupportedDiagnostics.Select(d => d.Id.Split('_')[0]).Where(id => id.StartsWith("IDE", StringComparison.Ordinal)).Distinct().ToList() is { Count: > 0 } rules
+        && rules.TrueForAll(id => !ByDefault.Contains(id) && !options.SpecificDiagnosticOptions.ContainsKey(id) && !this.set.Contains(id) && !this.set.Contains(All)
+            && (Slow.TryGetValue(id, out var others) ? !others.Any(this.set.Contains) : this.set.All(s => !s.Key.Contains('_') || Known.Contains(s.Key))))
+        && analyzer.SupportedDiagnostics.All(d => d.DefaultSeverity == DiagnosticSeverity.Hidden || d.Id == "EnableGenerateDocumentationFile");
 
     private sealed class Provider(Severities owner) : AnalyzerConfigOptionsProvider
     {

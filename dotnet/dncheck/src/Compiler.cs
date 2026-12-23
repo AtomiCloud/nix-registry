@@ -40,8 +40,7 @@ internal sealed class Compiler(List<Project> projects, Scope scope, Dictionary<s
     private readonly ConcurrentDictionary<Project, Lazy<Task<Made>>> made = new();
     private readonly ConcurrentDictionary<Project, Lazy<Task<string>>> tools = new();
     private readonly ConcurrentDictionary<string, PortableExecutableReference> metadata = new(Paths.Comparer);
-    private readonly Dictionary<string, Project> byPath = projects.SelectMany(p => new[] { p.Reference, p.Output, p.Built }.OfType<string>().Select(path => (path, p)))
-        .GroupBy(p => p.path, Paths.Comparer).ToDictionary(g => g.Key, g => g.First().p, Paths.Comparer);
+    private readonly ILookup<string, Project> byPath = projects.SelectMany(p => new[] { p.Reference, p.Output, p.Built }.OfType<string>().Distinct(Paths.Comparer).Select(path => (path, p))).ToLookup(p => p.path, p => p.p, Paths.Comparer);
 
     // A copy of one of our assemblies, wherever it was put, is still that project.
     private readonly ILookup<string, Project> byName = projects.ToLookup(p => p.Assembly, Paths.Comparer);
@@ -67,8 +66,10 @@ internal sealed class Compiler(List<Project> projects, Scope scope, Dictionary<s
 
     private Project? Ours(string path, Project user)
     {
-        var project = this.byPath.GetValueOrDefault(path) ?? (scope.IsImmutable(path) ? null : this.byName[Path.GetFileName(path)].OrderBy(p => p.Configuration != user.Configuration).FirstOrDefault());
+        var project = Best(this.byPath[path]) ?? (scope.IsImmutable(path) ? null : Best(this.byName[Path.GetFileName(path)]));
         return project != user ? project : null;
+
+        Project? Best(IEnumerable<Project> projects) => projects.OrderBy(p => p.Configuration != user.Configuration).FirstOrDefault();
     }
 
     // Most projects are the same code in Debug as in Release: then one look at it does for both.
@@ -131,6 +132,7 @@ internal sealed class Compiler(List<Project> projects, Scope scope, Dictionary<s
         try
         {
             var inputs = this.Read(project, analyzers);
+            var rules = Task.Run(() => Lint.Rules(project, inputs.Severities, inputs.Analyzers));
             var links = references.Select(r => (r.Owner, Reference: this.metadata.GetOrAdd(r.Path, p => MetadataReference.CreateFromFile(p)).WithProperties(r.Properties))).ToList();
             var compilation = this.Compile(project, inputs, links.Select(l => l.Reference));
 
@@ -139,14 +141,19 @@ internal sealed class Compiler(List<Project> projects, Scope scope, Dictionary<s
             if (!emitted.Success) throw new BrokenCode(compilation.GetDiagnostics(), isSure: false);
             var reference = store.Keep(face, project.Assembly);
 
-            var owners = new Dictionary<IAssemblySymbol, string>(SymbolEqualityComparer.Default) { [compilation.Assembly] = Shown(project) };
-            foreach (var (owner, link) in links)
+            // Symbols belong to one compilation, and the rules work on a copy of it.
+            Names NamesIn(Compilation from)
             {
-                if (owner is not null && compilation.GetAssemblyOrModuleSymbol(link) is IAssemblySymbol assembly) owners[assembly] = Shown(owner);
+                var owners = new Dictionary<IAssemblySymbol, string>(SymbolEqualityComparer.Default) { [from.Assembly] = Shown(project) };
+                foreach (var (owner, link) in links)
+                {
+                    if (owner is not null && from.GetAssemblyOrModuleSymbol(link) is IAssemblySymbol assembly) owners[assembly] = Shown(owner);
+                }
+                return new Names(Shown(project), owners);
             }
             var rest = Task.Run(async () =>
             {
-                var sheet = await this.Analyze(project, inputs, compilation, new Names(Shown(project), owners), reference);
+                var sheet = await this.Analyze(project, inputs, await rules, compilation, NamesIn, reference);
                 sheet.Save(place);
                 return sheet;
             });
@@ -245,21 +252,27 @@ internal sealed class Compiler(List<Project> projects, Scope scope, Dictionary<s
         .SelectMany(t => t.GetRoot().DescendantTrivia(descendIntoTrivia: false).Select(r => r.GetStructure()).OfType<ConditionalDirectiveTriviaSyntax>())
         .SelectMany(d => d.DescendantTokens()).Where(t => t.IsKind(SyntaxKind.IdentifierToken)).Select(t => t.ValueText).ToHashSet(StringComparer.Ordinal);
 
-    private async Task<Sheet> Analyze(Project project, Inputs inputs, CSharpCompilation compilation, Names names, string reference)
+    private async Task<Sheet> Analyze(Project project, Inputs inputs, ImmutableArray<DiagnosticAnalyzer> rules, CSharpCompilation compilation, Func<Compilation, Names> namesIn, string reference)
     {
         await this.turns.WaitAsync();
         try
         {
             bool IsGenerated(string path) => scope.IsGenerated(path) || project.CopyOf(path) is not null;
-            var lint = Task.Run(() => Lint.Run(project, compilation, inputs.Severities, inputs.Texts, inputs.Analyzers, IsGenerated));
+            Declarations DeclarationsIn(Compilation from, Names names) => new(from, names, IsGenerated);
+            var usage = new Usage.Rule(from =>
+            {
+                var names = namesIn(from);
+                return new Usage(from, names, DeclarationsIn(from, names));
+            });
+            var lint = Task.Run(() => Lint.Run(project, compilation, rules.Add(usage), inputs.Severities, inputs.Texts, IsGenerated));
             var imports = Imports.Run(compilation, inputs.Severities.Options, IsGenerated);
             var emitted = Task.Run(() => compilation.Emit(Stream.Null, xmlDocumentationStream: project.Parsed.DocumentationPath is null ? null : Stream.Null, manifestResources: project.Parsed.ManifestResources, options: project.Parsed.EmitOptions));
-            var declarations = new Declarations(compilation, names, IsGenerated);
-            var types = Task.Run(declarations.Types);
-            var (uses, inner) = new Usage(compilation, names, declarations).Collect();
+            var types = Task.Run(DeclarationsIn(compilation, namesIn(compilation)).Types);
             if (!(await emitted).Success) throw new BrokenCode((await emitted).Diagnostics, isSure: false);
+            var findings = await lint;
+            var (uses, inner) = usage.Collect(compilation);
             var comments = inputs.Trees.Where(t => !IsGenerated(t.FilePath)).Select(t => (t.FilePath, DeadCode.Comments(t.GetText().Lines.Select(l => l.ToString())))).Where(c => c.Item2.Count > 0);
-            return new Sheet(reference, Asked(inputs.Trees), [.. await lint, .. await imports], await types, inner, uses, comments.ToDictionary(c => c.FilePath, c => c.Item2, StringComparer.Ordinal));
+            return new Sheet(reference, Asked(inputs.Trees), [.. findings, .. await imports], await types, inner, uses, comments.ToDictionary(c => c.FilePath, c => c.Item2, StringComparer.Ordinal));
         }
         finally
         {

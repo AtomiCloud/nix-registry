@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # cases.sh <command that starts dncheck>: ways an old answer could be repeated, a problem lost, or used code reported.
 # Each case is a function on its own two-project solution: App calls Lib. ONLY='name name' runs some of them.
+# shellcheck disable=SC2154 # setup.sh sets sdk, net and sln
 set -euo pipefail
 work="$(cd "$(mktemp -d)" && pwd -P)"
 export XDG_CACHE_HOME="$work/cache" MSBUILDDISABLENODEREUSE=1
 dncheck=("$@")
-sdk="$(dotnet --version)"
-net="net$(cut -d. -f1-2 <<<"$sdk")"
-# SDK 8 knows only the old format.
-case "$sdk" in 8.*) sln=sln ;; *) sln=slnx ;; esac
+here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=/dev/null
+source "$here/setup.sh"
 
 # want <exit code> <text the output must have, or !text it must not have> <arguments>
 want() {
@@ -28,38 +28,10 @@ no_msbuild() { want 0 '!msbuild:' "$@" --timing; }
 green() { want 0 "no issues found" "${@:-.}"; }
 
 lib() { printf 'namespace Lib;\n\npublic static class Calc\n{\n    public static int One() => %s;\n}\n' "$1" >src/Lib/Calc.cs; }
-settings() { printf '<Project><PropertyGroup><TargetFramework>%s</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><UseAppHost>false</UseAppHost>%s</PropertyGroup>%s</Project>\n' "$net" "${1:-}" "${2:-}" >Directory.Build.props; }
-project() { printf '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>%s</PropertyGroup><ItemGroup>%s</ItemGroup></Project>\n' "$2" "${3:-}" >"$1"; }
-# solution <file without extension> <project>... A leading ! leaves that project out of the build.
-solution() {
-  local file="$1.$sln" project id left_out configuration projects="" builds="" number=0
-  shift
-  for project in "$@"; do
-    left_out=""
-    [ "${project#!}" = "$project" ] || left_out='<Build Project="false" />'
-    project="${project#!}" number=$((number + 1))
-    if [ "$sln" = slnx ]; then
-      projects="$projects<Project Path=\"$project\">$left_out</Project>"
-    else
-      id="{00000000-0000-0000-0000-00000000000$number}"
-      projects="$projects"$'\n'"Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"P$number\", \"$project\", \"$id\""$'\n'EndProject
-      for configuration in Release Debug; do
-        builds="$builds"$'\n'"$id.$configuration|Any CPU.ActiveCfg = $configuration|Any CPU"
-        [ -n "$left_out" ] || builds="$builds"$'\n'"$id.$configuration|Any CPU.Build.0 = $configuration|Any CPU"
-      done
-    fi
-  done
-  if [ "$sln" = slnx ]; then
-    echo "<Solution>$projects</Solution>" >"$file"
-  else
-    printf 'Microsoft Visual Studio Solution File, Format Version 12.00%s\nGlobal\nGlobalSection(SolutionConfigurationPlatforms) = preSolution\nRelease|Any CPU = Release|Any CPU\nDebug|Any CPU = Debug|Any CPU\nEndGlobalSection\nGlobalSection(ProjectConfigurationPlatforms) = postSolution%s\nEndGlobalSection\nEndGlobal\n' "$projects" "$builds" >"$file"
-  fi
-}
 dead() { printf 'namespace %s;\n\npublic class %s;\n' "$2" "$3" >"$1"; }
 style() { printf 'namespace Lib;\n\npublic static class Calc\n{\n    private static int counter = 1;\n    public static int One() => counter;\n}\n' >src/Lib/Calc.cs; }
 # Git Bash copies instead of linking, unless Windows lets it.
 no_links() { ! ln -s . "$work/link.$1" 2>/dev/null || [ ! -L "$work/link.$1" ]; }
-native() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
 old() { touch -t 202001010000 "$@"; }
 
 skipped_folder() {
@@ -120,28 +92,6 @@ no_reference_assembly() {
   green
   printf 'namespace Lib;\n\npublic static class Calc\n{\n    public static int Uno() => 1;\n}\n' >src/Lib/Calc.cs
   want 3 "definition for 'One'" .
-}
-
-generator() { # what it writes, and when
-  mkdir -p src/Gen
-  # shellcheck disable=SC2016 # MSBuild reads the variable
-  project src/Gen/Gen.csproj '' '<Reference Include="Microsoft.CodeAnalysis" HintPath="$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.dll" Private="false" />'
-  cat >src/Gen/G.cs <<EOF
-using Microsoft.CodeAnalysis;
-
-namespace Gen;
-
-[Generator]
-public class G : IIncrementalGenerator
-{
-    public void Initialize(IncrementalGeneratorInitializationContext context)
-    {
-        if ($2) context.RegisterPostInitializationOutput(c => c.AddSource("X.cs", "namespace Lib; public static class Made { public static int $1() => 2; }"));
-    }
-}
-EOF
-  solution all src/App/App.csproj src/Lib/Lib.csproj src/Gen/Gen.csproj
-  project src/Lib/Lib.csproj '' '<ProjectReference Include="../Gen/Gen.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />'
 }
 
 generator_edit() {
@@ -352,6 +302,34 @@ warnings_as_errors() {
   ! dotnet build -c Release -v quiet || fail 'a normal build passed because dncheck ran before it'
 }
 
+# CA2211 is a hint by itself, and CA2200 a warning.
+other_rules_that_stop_a_build() {
+  settings '<TreatWarningsAsErrors>true</TreatWarningsAsErrors><AnalysisLevel>latest</AnalysisLevel>'
+  printf 'namespace Lib;\n\npublic static class Calc\n{\n    public static int Zero = 1;\n    public static int One() => Zero;\n}\n' >src/Lib/Calc.cs
+  want 0 'no issues' . --lint
+  printf 'root = true\n[*.cs]\ndotnet_diagnostic.CA2211.severity = warning\n' >.editorconfig
+  want 3 CA2211 . --lint
+  settings ''
+  want 0 'no issues' . --lint
+  printf 'root = true\n[*.cs]\ndotnet_diagnostic.CA2211.severity = error\n' >.editorconfig
+  want 3 CA2211 . --lint
+  rm .editorconfig
+  settings '<TreatWarningsAsErrors>true</TreatWarningsAsErrors>'
+  printf 'namespace Lib;\n\npublic static class Calc\n{\n    public static int One()\n    {\n        try\n        {\n            return Math.Abs(1);\n        }\n        catch (OverflowException e)\n        {\n            throw e;\n        }\n    }\n}\n' >src/Lib/Calc.cs
+  want 3 CA2200 . --lint
+}
+
+# An item names the folder, so only MSBuild knows which ones it looks in.
+file_asked_for_by_an_item() {
+  mkdir -p parts/a parts/b
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  project src/Lib/Lib.csproj '' '<Part Include="a;b" /></ItemGroup><Target Name="Parts" BeforeTargets="CoreCompile"><ItemGroup><Compile Include="$(MSBuildProjectDirectory)/../../parts/%(Part.Identity)/Part.cs" Condition="Exists('"'"'$(MSBuildProjectDirectory)/../../parts/%(Part.Identity)/Part.cs'"'"')" /></ItemGroup></Target><ItemGroup>'
+  want 0 '!cannot tell' .
+  no_msbuild .
+  dead parts/b/Part.cs Lib Dead
+  want 1 "'Dead' is never used" .
+}
+
 # shellcheck disable=SC2016 # MSBuild reads the variable
 warnings_as_errors_in_own_obj() { warnings_as_errors '<BaseIntermediateOutputPath>$(MSBuildProjectDirectory)/made/</BaseIntermediateOutputPath>'; }
 
@@ -374,10 +352,41 @@ using_order() {
   want 0 '!IMPORTS' . --lint
 }
 
+debug_asked_for_by_another_name() {
+  printf 'namespace Lib;\n\npublic static class Calc\n{\n#if EXTRA\n    private static int counter = 1;\n    public static int One() => counter;\n#else\n    public static int One() => 1;\n#endif\n}\n' >src/Lib/Calc.cs
+  green
+  local condition
+  # shellcheck disable=SC2016 # MSBuild reads the variables
+  for condition in '$(ConfigurationName.StartsWith(`Deb`))' '$(OutputPath.Contains(`debug`))' '$(OutputPath.Contains(debug))' '!$(OutputPath.EndsWith(&quot;release/&quot;))'; do
+    printf '<Project><PropertyGroup><DefineConstants Condition="%s">$(DefineConstants);EXTRA</DefineConstants></PropertyGroup></Project>\n' "$condition" >Directory.Build.targets
+    want 1 'Calc.cs:6: \[lint\] IDE0044' .
+    rm Directory.Build.targets
+    green
+  done
+}
+
 debug_only_code() {
   printf 'namespace Lib;\n\npublic static class Calc\n{\n#if DEBUG\n    private static int counter = 1;\n    public static int One() => counter;\n#else\n    public static int One() => 1;\n#endif\n}\n' >src/Lib/Calc.cs
   want 1 'Calc.cs:6: \[lint\] IDE0044' .
   green . -c Release
+}
+
+# What Debug builds differently without any `#if`.
+debug_only_in_a_project_file() {
+  printf 'namespace Lib;\n\npublic static class Calc\n{\n#if EXTRA\n    private static int counter = 1;\n    public static int One() => counter;\n#else\n    public static int One() => 1;\n#endif\n}\n' >src/Lib/Calc.cs
+  green
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  settings '<DefineConstants Condition="'"'"'$(Configuration)'"'"' == '"'"'Debug'"'"'">$(DefineConstants);EXTRA</DefineConstants>'
+  want 1 'Calc.cs:6: \[lint\] IDE0044' .
+}
+
+# Two projects that agree in Debug and in Release, each time on something else.
+debug_only_member() {
+  printf 'namespace Lib;\n\npublic static class Calc\n{\n#if DEBUG\n    public static int One() => 1;\n#else\n    public static int Two() => 2;\n#endif\n}\n' >src/Lib/Calc.cs
+  printf '#if DEBUG\nSystem.Console.WriteLine(Lib.Calc.One());\n#else\nSystem.Console.WriteLine(Lib.Calc.Two());\n#endif\n' >src/App/Program.cs
+  green
+  printf 'System.Console.WriteLine(Lib.Calc.Two());\n' >src/App/Program.cs
+  want 3 'CS0117' .
 }
 
 fsharp_project() {
@@ -536,6 +545,21 @@ pattern_that_cannot_be_followed() {
   want 1 "'Dead' is never used" .
 }
 
+# Stars that name no C# file, so a new one needs no build; and a folder that is taken out, so it does.
+file_added_beside_other_patterns() {
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  settings '<Words>$([System.Text.RegularExpressions.Regex]::Replace('"'a (b)'"', '"'^.*\\s'"', '"''"').Trim())</Words>' '<ItemGroup><Data Include="data/*.json" /></ItemGroup><Target Name="Note"><Message Text="is it new?" /></Target>'
+  project src/Lib/Lib.csproj '' '<Compile Remove="skipped/**" />'
+  green
+  dead src/Lib/Dead.cs Lib Dead
+  want 1 '!msbuild:' . --timing
+  want 1 "'Dead' is never used" .
+  mkdir src/Lib/skipped && dead src/Lib/skipped/Skip.cs Lib Skip
+  want 1 '!Skip' .
+  rm src/Lib/Dead.cs
+  green
+}
+
 file_added_while_running() {
   local here
   here="$(native "$PWD")"
@@ -576,6 +600,17 @@ partial_type_per_framework() {
   printf 'namespace Lib;\n\npublic partial class Widget\n{\n    public int Value() => 42;\n}\n' >src/Lib/B.cs
   printf 'namespace Lib;\n\npublic static class Calc\n{\n#if WINDOWS\n    public static int One() => new Widget().Value();\n#else\n    public static int One() => 1;\n#endif\n}\n' >src/Lib/Calc.cs
   green . --dead-code
+}
+
+# Rules that dncheck skips as long as nothing asks for them.
+slow_rules() {
+  printf 'using System.Text;\n\nnamespace Lib;\n\npublic static class Calc\n{\n    private static readonly string name = "a";\n    public static string Name => name;\n    public static int One()\n    {\n        var  one = (int)1;\n        return one + Name!.Length;\n    }\n}\n' >src/Lib/Calc.cs
+  want 0 'no issues' . --lint
+  printf 'root = true\n[*.cs]\ncsharp_style_var_for_built_in_types = false:suggestion\ndotnet_style_prefer_auto_properties = true:suggestion\ndotnet_diagnostic.IDE0004.severity = warning\ndotnet_diagnostic.IDE0055.severity = suggestion\n' >.editorconfig
+  want 1 'Calc.cs:11: \[lint\] IDE0004' . --lint
+  want 1 'Calc.cs:11: \[lint\] IDE0055' . --lint
+  want 1 'Calc.cs:11: \[lint\] IDE0008' . --lint
+  want 1 'Calc.cs:7: \[lint\] IDE0032' . --lint
 }
 
 all_style_rules_off() {
@@ -641,7 +676,6 @@ used_code() {
   green . --dead-code
 }
 
-here="$(cd "$(dirname "$0")" && pwd)"
 run() {
   out="$work/$1.answer"
   mkdir -p "$work/$1/src/App" "$work/$1/src/Lib" && cd "$work/$1"
@@ -657,10 +691,10 @@ all="skipped_folder file_outside_root settings_outside_root solution_elsewhere p
 no_reference_assembly generator_edit generator_gives_nothing no_build_sees_a_moved_file no_build_sees_a_deleted_file
 no_build_sees_an_import two_questions failed_compile_keeps_no_log failed_build_keeps_no_log own_error_log analyzers_off links
 link_cycle under_a_folder_named_obj resharper_restore extension_block glob_without_match environment same_size_same_time
-space_in_path docs_and_plain_build two_frameworks pack_on_build leaves_no_trace own_build_is_untouched using_order debug_only_code fsharp_project old_json_is_removed
-environment_in_a_response_file no_build_after_a_delete killed_with_a_build_running output_of_another_state warnings_as_errors warnings_as_errors_in_own_obj same_project_name missing_sdk other_sdk bad_doc_comment
+space_in_path docs_and_plain_build two_frameworks pack_on_build leaves_no_trace own_build_is_untouched using_order debug_only_code debug_only_in_a_project_file debug_asked_for_by_another_name debug_only_member fsharp_project old_json_is_removed
+environment_in_a_response_file no_build_after_a_delete killed_with_a_build_running output_of_another_state warnings_as_errors other_rules_that_stop_a_build file_asked_for_by_an_item warnings_as_errors_in_own_obj same_project_name missing_sdk other_sdk bad_doc_comment
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
-pattern_that_cannot_be_followed file_added_while_running never_still large_file second_main partial_type_per_framework
+pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler used_only_by_a_test one_edit_needs_no_build internals edited_while_running two_at_once used_code"
 failed=0
 batch=()

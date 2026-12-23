@@ -1,23 +1,67 @@
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace DnCheck;
 
 /// <summary>Walks one project's code and writes down what it does with every symbol of this solution.</summary>
-internal sealed class Usage(Compilation compilation, Names names, Declarations declarations)
+internal sealed class Usage
 {
+    private readonly Names names;
+    private readonly Declarations declarations;
+    private readonly Compilation compilation;
+    private readonly bool conversions;
+    private readonly ConcurrentDictionary<SyntaxTree, bool> walked = new();
     private readonly ConcurrentDictionary<string, int> uses = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Member> inner = new(StringComparer.Ordinal);
-    private bool conversions;
 
-    public (Dictionary<string, int> Uses, List<Member> Inner) Collect()
+    public Usage(Compilation compilation, Names names, Declarations declarations)
     {
+        (this.compilation, this.names, this.declarations) = (compilation, names, declarations);
         // Asking for the conversion of every expression is slow, and most solutions declare none.
         this.conversions = compilation.References.Select(compilation.GetAssemblyOrModuleSymbol).OfType<IAssemblySymbol>().Append(compilation.Assembly)
             .Any(a => names.IsOurs(a.GlobalNamespace) && HasConversion(a.GlobalNamespace));
-        compilation.SyntaxTrees.AsParallel().ForAll(tree => new Walker(this, names, compilation.GetSemanticModel(tree)).Visit(tree.GetRoot()));
+    }
+
+    /// <summary>
+    /// Finding out what the code means is most of the work of the walk, and of the style rules. As one of the rules, the walk shares that with them.
+    /// </summary>
+    [DiagnosticAnalyzer(LanguageNames.CSharp)]
+    public sealed class Rule(Func<Compilation, Usage> start) : DiagnosticAnalyzer
+    {
+        private Usage? usage;
+
+        public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
+            [new("DNCHECK", "Usage", "Usage", "Usage", DiagnosticSeverity.Hidden, isEnabledByDefault: true, customTags: WellKnownDiagnosticTags.NotConfigurable)];
+
+        public override void Initialize(AnalysisContext context)
+        {
+            context.EnableConcurrentExecution();
+            context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.Analyze);
+            context.RegisterCompilationStartAction(c =>
+            {
+                var usage = this.usage = start(c.Compilation);
+                c.RegisterSemanticModelAction(m => usage.Walk(m.SemanticModel));
+            });
+        }
+
+        /// <summary>After the rules have run.</summary>
+        public (Dictionary<string, int> Uses, List<Member> Inner) Collect(Compilation compilation) => (this.usage ?? start(compilation)).Collect();
+    }
+
+    private void Walk(SemanticModel model)
+    {
+        new Walker(this, this.names, model).Visit(model.SyntaxTree.GetRoot());
+        this.walked[model.SyntaxTree] = true;
+    }
+
+    private (Dictionary<string, int> Uses, List<Member> Inner) Collect()
+    {
+        // A file that the rules left out, or where the walk failed.
+        this.compilation.SyntaxTrees.Where(t => !this.walked.ContainsKey(t)).AsParallel().ForAll(tree => this.Walk(this.compilation.GetSemanticModel(tree)));
         return (new(this.uses, StringComparer.Ordinal), [.. this.inner.OrderBy(i => i.Key, StringComparer.Ordinal).Select(i => i.Value)]);
     }
 
@@ -29,13 +73,13 @@ internal sealed class Usage(Compilation compilation, Names names, Declarations d
 
     public void Add(ISymbol symbol, Use use)
     {
-        if (names.Of(symbol) is { } name) this.Add(name, use);
+        if (this.names.Of(symbol) is { } name) this.Add(name, use);
     }
 
     // Parameters of lambdas, locals and local functions: only the walk over method bodies sees these.
     private void Declare(ISymbol symbol)
     {
-        if (declarations.Of(symbol) is { } member) this.inner[member.Id] = member;
+        if (this.declarations.Of(symbol) is { } member) this.inner[member.Id] = member;
     }
 
     private sealed class Walker : CSharpSyntaxWalker

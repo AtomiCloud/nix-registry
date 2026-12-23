@@ -80,7 +80,9 @@ public sealed class BuildLog : ILogger
                 });
                 foreach (var one in path.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Where(p => !isPattern || Globs.IsPattern(p)))
                 {
-                    if (isUnclear || Regex.IsMatch(one, @"[$@%]\(")) this.lines.Add($"unclear\t{Path.GetFileName(file)}\t{text}");
+                    // What an item says about itself can be anything, so everything below the folder before it counts.
+                    if (!isUnclear && Regex.Match(one, @"^([^$@%]*[/\\])[^$@/\\]*%\([\w.]+\)[^$@]*$") is { Success: true } known) this.Watch(Path.GetFullPath(known.Groups[1].Value.Replace('\\', '/') + "**/*", folder));
+                    else if (isUnclear || Regex.IsMatch(one, @"[$@%]\(")) this.lines.Add($"unclear\t{Path.GetFileName(file)}\t{text}");
                     else if (isPattern) this.Watch(Path.GetFullPath(one.Replace('\\', '/'), folder));
                     else this.lines.Add($"probe\t{Path.GetFullPath(one.Replace('\\', '/'), folder)}");
                 }
