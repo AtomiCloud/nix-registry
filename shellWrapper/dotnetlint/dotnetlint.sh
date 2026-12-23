@@ -1,39 +1,36 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One `dotnet format` call costs a full tooling start plus a project load, so the
-# solution goes through in a single call. A project the solution does not list
-# still gets its own call: no project may lose its lint.
 lint() {
   echo "Processing: $1"
   dotnet format style --no-restore --severity info --verify-no-changes -v d "$1"
 }
+
+projects="$(find . -type f \( -name "*.csproj" -o -name "*.fsproj" \) | sed 's|^\./||' | LC_ALL=C sort)"
+[ -z "$projects" ] && exit 0
 
 solution="$(find . -maxdepth 1 -type f -name '*.slnx' | sort | head -n 1)"
 [ -z "$solution" ] && solution="$(find . -maxdepth 1 -type f -name '*.sln' | sort | head -n 1)"
 
 listed=""
 if [ -n "$solution" ]; then
-  listed="$(dotnet sln "$solution" list | tr '\134' '/')"
+  if ! listed="$(dotnet sln "$solution" list | tr -d '\r' | tr '\134' '/' | grep -E '\.[a-z]+proj$' | LC_ALL=C sort)"; then
+    echo "⚠️ Cannot list $solution: linting each project on its own"
+    listed=""
+  fi
+fi
+
+# One `dotnet format` call costs a full tooling start plus a project load, so the
+# solution goes through in a single call. Only when it lists exactly the projects
+# found here: then no project is missed, linted twice or added from elsewhere.
+if [ "$listed" = "$projects" ]; then
+  lint "$solution"
+  exit 0
 fi
 
 failed=0
-covered=0
-rest=()
 while IFS= read -r project; do
-  if grep -qxF -- "${project#./}" <<<"$listed"; then
-    covered=$((covered + 1))
-  else
-    rest+=("$project")
-  fi
-done < <(find . -type f \( -name "*.csproj" -o -name "*.fsproj" \) | sort)
-
-if [ "$covered" -gt 0 ]; then
-  lint "$solution" || failed=1
-fi
-# The guard keeps the empty list legal on the bash 3.2 of macOS.
-for project in ${rest[@]+"${rest[@]}"}; do
-  lint "$project" || failed=1
-done
+  lint "$project" </dev/null || failed=1
+done <<<"$projects"
 
 exit "$failed"
