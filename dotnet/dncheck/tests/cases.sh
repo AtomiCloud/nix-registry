@@ -380,6 +380,14 @@ debug_only_in_a_project_file() {
   want 1 'Calc.cs:6: \[lint\] IDE0044' .
 }
 
+# As in a build: the project that is wrong, and not those that only suffer from it.
+the_cause_and_not_what_follows() {
+  green
+  printf 'namespace Lib;\n\npublic static class Calc\n{\n    public static int Uno() => Missing;\n}\n' >src/Lib/Calc.cs
+  want 3 "'Missing' does not exist" .
+  ! grep -q "definition for 'One'" "$out" || fail 'App only suffers from it'
+}
+
 # Two projects that agree in Debug and in Release, each time on something else.
 debug_only_member() {
   printf 'namespace Lib;\n\npublic static class Calc\n{\n#if DEBUG\n    public static int One() => 1;\n#else\n    public static int Two() => 2;\n#endif\n}\n' >src/Lib/Calc.cs
@@ -691,7 +699,7 @@ all="skipped_folder file_outside_root settings_outside_root solution_elsewhere p
 no_reference_assembly generator_edit generator_gives_nothing no_build_sees_a_moved_file no_build_sees_a_deleted_file
 no_build_sees_an_import two_questions failed_compile_keeps_no_log failed_build_keeps_no_log own_error_log analyzers_off links
 link_cycle under_a_folder_named_obj resharper_restore extension_block glob_without_match environment same_size_same_time
-space_in_path docs_and_plain_build two_frameworks pack_on_build leaves_no_trace own_build_is_untouched using_order debug_only_code debug_only_in_a_project_file debug_asked_for_by_another_name debug_only_member fsharp_project old_json_is_removed
+space_in_path docs_and_plain_build two_frameworks pack_on_build leaves_no_trace own_build_is_untouched using_order debug_only_code debug_only_in_a_project_file debug_asked_for_by_another_name debug_only_member fsharp_project old_json_is_removed the_cause_and_not_what_follows
 environment_in_a_response_file no_build_after_a_delete killed_with_a_build_running output_of_another_state warnings_as_errors other_rules_that_stop_a_build file_asked_for_by_an_item warnings_as_errors_in_own_obj same_project_name missing_sdk other_sdk bad_doc_comment
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework

@@ -18,8 +18,15 @@ internal sealed class Changed(string file) : Exception
 
 /// <summary>The code does not compile.</summary>
 /// <param name="isSure">A rule says so, and MSBuild runs no rules here. Otherwise a build may still know better.</param>
-internal sealed class BrokenCode(IEnumerable<Diagnostic> errors, bool isSure) : Exception(string.Join('\n', errors.Where(d => d is { Severity: DiagnosticSeverity.Error, IsSuppressed: false }).Select(e => e.ToString()).Distinct().Order(StringComparer.Ordinal)))
+internal sealed class BrokenCode(List<string> errors, bool isSure) : Exception(string.Join('\n', errors.Distinct().Order(StringComparer.Ordinal)))
 {
+    public BrokenCode(IEnumerable<Diagnostic> found, bool isSure)
+        : this([.. found.Where(d => d is { Severity: DiagnosticSeverity.Error, IsSuppressed: false }).Select(e => e.ToString())], isSure)
+    {
+    }
+
+    public List<string> Errors { get; } = errors;
+
     public bool IsSure { get; } = isSure;
 }
 
@@ -52,13 +59,38 @@ internal sealed class Compiler(List<Project> projects, Scope scope, Dictionary<s
     /// <summary>The names of the sheets, in the order of the projects.</summary>
     public async Task<List<(string Name, Sheet Sheet)>> Run()
     {
-        var work = projects.Select(async p =>
+        var broken = new ConcurrentDictionary<Project, BrokenCode>();
+        var sheets = await Task.WhenAll(projects.Select(async p =>
         {
-            var one = await this.Make(p);
-            return (one.Name, await one.Sheet);
-        }).ToList();
-        await Task.WhenAll(work);
-        return [.. work.Select(w => w.Result)];
+            try
+            {
+                var one = await this.Make(p);
+                return (one.Name, await one.Sheet);
+            }
+            catch (BrokenCode e)
+            {
+                broken[p] = e;
+                return default;
+            }
+        }));
+        if (broken.IsEmpty) return [.. sheets];
+
+        // As a build does: it stops at the first configuration that fails, and what uses a broken project is not looked at.
+        var first = projects.First(broken.ContainsKey).Configuration;
+        var causes = broken.Where(b => b.Key.Configuration == first && !this.Below(b.Key).Any(broken.ContainsKey)).Select(b => b.Value).ToList();
+        throw new BrokenCode([.. causes.SelectMany(c => c.Errors)], causes.TrueForAll(c => c.IsSure));
+    }
+
+    // Every project that this one is built from.
+    private HashSet<Project> Below(Project project)
+    {
+        var seen = new HashSet<Project>();
+        var left = new Stack<Project>([project]);
+        while (left.TryPop(out var one))
+        {
+            foreach (var other in one.References.Concat(one.Analyzers).Select(r => this.Ours(one.Full(r), one)).OfType<Project>().Where(seen.Add)) left.Push(other);
+        }
+        return seen;
     }
 
     /// <param name="Reference">The assembly that others compile against.</param>

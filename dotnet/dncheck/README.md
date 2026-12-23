@@ -125,3 +125,5 @@ analyzers do not have it. The same goes for `IDE0001`, `IDE0002`,
 `tests/run.sh <command>` plants dead code and style problems next to healthy code that only
 a framework uses, and compares the answer with `tests/expected.txt`.
 `tests/cases.sh <command>` tries the ways an old answer could be repeated, a problem lost, or used code reported.
+`tests/soak.sh <seed> <steps> <command>` changes a solution at random: edits, moves, branches, project files, a generator, killed runs, two at once.
+After every step the answer must be, word for word, that of a fresh copy without a memory. The Nix build runs a few steps; run a few hundred after a change to how dncheck remembers.

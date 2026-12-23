@@ -44,6 +44,7 @@ let
         ${quiet}
         bash ${./tests}/run.sh ${self.finalPackage}/bin/dncheck | tee $out
         bash ${./tests}/cases.sh ${self.finalPackage}/bin/dncheck | tee -a $out
+        bash ${./tests}/soak.sh 11 8 ${self.finalPackage}/bin/dncheck | tee -a $out
       '';
       meta.mainProgram = "dncheck";
     });
