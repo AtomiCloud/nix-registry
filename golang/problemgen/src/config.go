@@ -1,3 +1,5 @@
+// Measurement only: a comment, so that this one tool changes.
+
 package main
 
 import (
