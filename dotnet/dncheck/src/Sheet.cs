@@ -102,8 +102,9 @@ internal sealed record TypeSheet(Member Self, string? Base, List<string> Constru
 /// <param name="Reference">The name of the assembly other projects compile against, by content.</param>
 /// <param name="Inner">Locals, lambda parameters and local functions.</param>
 /// <param name="Comments">The `// ReSharper` comments of each file: line and words.</param>
+/// <param name="Opened">Files that the code itself names, and the state they were in.</param>
 /// <param name="Symbols">The preprocessor symbols that the code asks about.</param>
-internal sealed record Sheet(string Reference, HashSet<string> Symbols, List<Finding> Lint, List<TypeSheet> Types, List<Member> Inner, Dictionary<string, int> Uses, Dictionary<string, List<(int Line, string Words)>> Comments)
+internal sealed record Sheet(string Reference, HashSet<string> Symbols, List<Finding> Lint, List<TypeSheet> Types, List<Member> Inner, Dictionary<string, int> Uses, Dictionary<string, List<(int Line, string Words)>> Comments, Dictionary<string, string> Opened)
 {
     public void Save(string path)
     {
@@ -198,6 +199,11 @@ internal sealed record Sheet(string Reference, HashSet<string> Symbols, List<Fin
                 Text(l.Words);
             });
         });
+        All(this.Opened, o =>
+        {
+            Text(o.Key);
+            Text(o.Value);
+        });
     }
 
     public static Sheet Load(string path)
@@ -226,6 +232,7 @@ internal sealed record Sheet(string Reference, HashSet<string> Symbols, List<Fin
             All(() => new TypeSheet(OfMember(), Maybe(), All(Text), All(() => (Text(), Text())), All(Text), All(OfMember))),
             All(OfMember),
             All(() => KeyValuePair.Create(Text(), Number())).ToDictionary(StringComparer.Ordinal),
-            All(() => KeyValuePair.Create(Text(), All(() => (Number(), Text())))).ToDictionary(StringComparer.Ordinal));
+            All(() => KeyValuePair.Create(Text(), All(() => (Number(), Text())))).ToDictionary(StringComparer.Ordinal),
+            All(() => KeyValuePair.Create(Text(), Text())).ToDictionary(StringComparer.Ordinal));
     }
 }

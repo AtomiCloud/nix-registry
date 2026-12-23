@@ -668,6 +668,176 @@ web_handler() {
   ! grep -q "Payload\|Reply\|'Name'\|'Message'" "$out" || fail 'what a handler takes and gives was reported'
 }
 
+# Whatever the compiler's command line names is an input, there or not.
+gone() { # <file> <error>
+  mv "src/App/$1" kept && want 3 "$2" . && mv kept "src/App/$1"
+}
+compiler_files() {
+  other_files src/App && project src/App/App.csproj "$other_settings" '<ProjectReference Include="../Lib/Lib.csproj" />'"$other_items"
+  dead src/App/Program.cs App Program
+  green . --lint
+  gone data.txt CS1566
+  gone link.txt CS1566
+  gone response.txt CS1566
+  gone more.rsp CS2011
+  gone key.snk 'error CS'
+  green . --lint
+}
+compiler_files_too() {
+  other_files src/App && project src/App/App.csproj "$other_settings" '<ProjectReference Include="../Lib/Lib.csproj" />'"$other_items"
+  dead src/App/Program.cs App Program
+  green . --lint
+  gone app.ico CS7064
+  gone app.manifest CS1926
+  gone source.json CS0016
+  gone embed.txt CS2001
+  echo damaged >src/App/app.ico
+  want 3 CS7065 .
+}
+
+rule_sets() {
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  settings '<CodeAnalysisRuleSet>$(MSBuildThisFileDirectory)rules/outer.ruleset</CodeAnalysisRuleSet>'
+  other_files rules
+  printf 'namespace Lib;\n\npublic static class Calc\n{\n    public static int One()\n    {\n        try\n        {\n            return 1;\n        }\n        catch (Exception e)\n        {\n            throw e;\n        }\n    }\n}\n' >src/Lib/Calc.cs
+  green . --lint
+  ruleset Error '<Include Path="inner.ruleset" Action="Default" />' >rules/outer.ruleset
+  want 3 CA2200 . --lint
+  printf '<RuleSet Name="r" ToolsVersion="17.0"><Include Path="inner.ruleset" Action="Default" /></RuleSet>' >rules/outer.ruleset
+  green . --lint
+  ruleset Error >rules/inner.ruleset
+  want 3 CA2200 . --lint
+}
+
+# dncheck copies nothing, but a build does.
+copied_files() {
+  mkdir "$work/outside.$$" && echo x | tee "$work/outside.$$/far.txt" src/Lib/note.md app.config >/dev/null
+  echo '<configuration />' >src/App/app.config
+  project src/Lib/Lib.csproj '' '<None Include="note.md" CopyToOutputDirectory="PreserveNewest" /><Content Include="'"$(native "$work/outside.$$")"'/far.txt" CopyToOutputDirectory="Always" />'
+  green
+  mv src/Lib/note.md kept && want 3 MSB3030 . && mv kept src/Lib/note.md
+  green
+  mv "$work/outside.$$/far.txt" kept && want 3 MSB3030 . && mv kept "$work/outside.$$/far.txt"
+  green
+  project src/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../Lib/Lib.csproj" /><None Include="../Lib/bin/Release/made.txt" CopyToOutputDirectory="Always" />'
+  green
+  echo '{' >src/App/runtimeconfig.template.json
+  want 3 'build failed' .
+}
+
+empty_files() {
+  : >src/Lib/Empty.cs && : >src/Lib/empty.txt
+  project src/Lib/Lib.csproj '' '<AdditionalFiles Include="empty.txt" /><EmbeddedResource Include="empty.txt" />'
+  green
+  rm src/Lib/Empty.cs && green
+}
+
+# A rule may ask for any file. This generator stops the build at a text without a title.
+text_of_any_ending() {
+  mkdir -p src/Lib/{docs,.hidden/deep} && echo '# a' | tee src/Lib/docs/a.md src/Lib/.hidden/deep/a.log >/dev/null
+  generator Two true
+  cat >src/Gen/G.cs <<'EOF'
+using Microsoft.CodeAnalysis;
+
+namespace Gen;
+
+[Generator]
+public class G : IIncrementalGenerator
+{
+    private static readonly DiagnosticDescriptor Title = new("DOC1", "Title", "No title in {0}", "Docs", DiagnosticSeverity.Error, true);
+
+    public void Initialize(IncrementalGeneratorInitializationContext context) => context.RegisterSourceOutput(context.AdditionalTextsProvider, (c, text) =>
+    {
+        if (text.GetText()?.ToString().StartsWith('#') != true) c.ReportDiagnostic(Diagnostic.Create(Title, null, Path.GetFileName(text.Path)));
+    });
+}
+EOF
+  project src/Lib/Lib.csproj '' '<ProjectReference Include="../Gen/Gen.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" /><AdditionalFiles Include="docs/**/*.md;.hidden/**/*.log" />'
+  green . --lint
+  echo a >src/Lib/docs/b.md && want 3 'No title in b.md' .
+  rm src/Lib/docs/b.md && echo a >src/Lib/.hidden/deep/b.log && want 3 'No title in b.log' .
+  rm src/Lib/.hidden/deep/b.log && green . --lint
+  project src/Lib/Lib.csproj '' '<ProjectReference Include="../Gen/Gen.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" /><AdditionalFiles Include="gone.md" />'
+  want 3 CS2001 . --lint
+}
+
+# Its own output, or the log of something else, is no reason to doubt the answer.
+log_beside_the_code() {
+  "${dncheck[@]}" . >run.log 2>&1
+  (for _ in $(seq 600); do echo line >>other.log && sleep 0.1; done) &
+  local writer=$!
+  dead src/Lib/Dead.cs Lib Dead
+  want 1 "!Checking again" . --dead-code
+  kill $writer
+}
+
+# Then an edit means whatever the step makes of it.
+own_step_reads_a_file() {
+  lib 'Made.A()'
+  printf 'namespace Lib;\n\npublic static class Made\n{\n    public static int A() => 1;\n}\n' >src/Lib/made.txt
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  project src/Lib/Lib.csproj '' '<AdditionalFiles Include="made.txt" /></ItemGroup><Target Name="Make" BeforeTargets="CoreCompile"><Copy SourceFiles="made.txt" DestinationFiles="$(IntermediateOutputPath)Made.cs" /><ItemGroup><Compile Include="$(IntermediateOutputPath)Made.cs" /></ItemGroup></Target><ItemGroup>'
+  green
+  sed 's/A()/B()/' src/Lib/made.txt >"$work/made.b" && cat "$work/made.b" >src/Lib/made.txt
+  want 3 'build failed' .
+}
+
+setting_from_a_file() {
+  echo false >strict.txt
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  settings "<TreatWarningsAsErrors>\$([System.IO.File]::ReadAllText('\$(MSBuildThisFileDirectory)strict.txt').Trim())</TreatWarningsAsErrors>"
+  printf 'namespace Lib;\n\npublic static class Calc\n{\n#warning later\n    public static int One() => 1;\n}\n' >src/Lib/Calc.cs
+  green
+  echo true >strict.txt
+  want 3 CS1030 .
+  # Also when the compiler is given the same file, and an edit of such a file alone needs no MSBuild.
+  echo false >strict.txt
+  project src/Lib/Lib.csproj '' '<AdditionalFiles Include="../../strict.txt" />'
+  green
+  lib 2 && no_msbuild .
+  printf 'namespace Lib;\n\npublic static class Calc\n{\n#warning later\n    public static int One() => 1;\n}\n' >src/Lib/Calc.cs
+  green
+  echo true >strict.txt
+  want 3 CS1030 .
+}
+
+folder_that_a_condition_asks_for() {
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  settings '' '<PropertyGroup Condition="Exists('"'"'$(MSBuildThisFileDirectory)strict'"'"')"><LangVersion>nonsense</LangVersion></PropertyGroup>'
+  green
+  mkdir strict
+  want 3 'build failed' .
+}
+
+# Named by the code itself.
+file_that_a_comment_includes() {
+  settings '<GenerateDocumentationFile>true</GenerateDocumentationFile><NoWarn>CS1591</NoWarn><WarningsAsErrors>CS1589</WarningsAsErrors>'
+  mkdir "$work/told.$$" && echo '<a><b>Text.</b></a>' >"$work/told.$$/d.xml"
+  printf 'namespace Lib;\n\n/// <include file="%s/d.xml" path="a/b"/>\npublic static class Calc\n{\n    public static int One() => 1;\n}\n' "$(native "$work/told.$$")" >src/Lib/Calc.cs
+  green
+  mv "$work/told.$$/d.xml" kept
+  want 3 CS1589 .
+  mv kept "$work/told.$$/d.xml"
+  green
+}
+
+only_debug_lacks_a_file() {
+  project src/Lib/Lib.csproj '' '<EmbeddedResource Include="gone.txt" Condition="'"'\$(Configuration)'"' == '"'Debug'"'" />'
+  want 3 CS1566 .
+  project src/Lib/Lib.csproj '<GenerateDocumentationFile Condition="'"'\$(Configuration)'"' == '"'Debug'"'">true</GenerateDocumentationFile><WarningsAsErrors>CS1591</WarningsAsErrors>'
+  want 3 CS1591 .
+}
+
+# What the framework calls has no name in the code. What is dead beside it has Dead in its name.
+web_conventions() {
+  cp -R "$here/web/." src/App/ && project src/App/App.csproj '<NoWarn>CA1822</NoWarn>' '<ProjectReference Include="../Lib/Lib.csproj" />'
+  sed 's/Microsoft.NET.Sdk/Microsoft.NET.Sdk.Web/' src/App/App.csproj >"$work/conventions.csproj" && cat "$work/conventions.csproj" >src/App/App.csproj
+  want 1 "'DeadType' is never used" . --dead-code
+  ! grep '^src/App' "$out" | grep -v "'[A-Za-z]*Dead[A-Za-z]*'" || fail 'the framework uses these'
+  grep -rhoE '\b[A-Za-z]*Dead[A-Za-z]*' src/App --include='*.cs' | sort -u >names
+  while read -r name; do grep -q "'$name'" "$out" || fail "$name is dead"; done <names
+}
+
 # A test that writes a type out says nothing about production.
 used_only_by_a_test() {
   mkdir src/Tests && project src/Tests/Tests.csproj '<IsTestProject>true</IsTestProject>' '<ProjectReference Include="../Lib/Lib.csproj" />'
@@ -703,7 +873,8 @@ space_in_path docs_and_plain_build two_frameworks pack_on_build leaves_no_trace 
 environment_in_a_response_file no_build_after_a_delete killed_with_a_build_running output_of_another_state warnings_as_errors other_rules_that_stop_a_build file_asked_for_by_an_item warnings_as_errors_in_own_obj same_project_name missing_sdk other_sdk bad_doc_comment
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
-all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler used_only_by_a_test one_edit_needs_no_build internals edited_while_running two_at_once used_code"
+all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending log_beside_the_code own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
+file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_needs_no_build internals edited_while_running two_at_once used_code"
 failed=0
 batch=()
 finish() {

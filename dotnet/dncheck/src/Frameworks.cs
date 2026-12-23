@@ -24,6 +24,9 @@ internal static class Frameworks
         "HttpClientJsonExtensions" => method is "PostAsJsonAsync" or "PutAsJsonAsync" or "PatchAsJsonAsync",
         "HttpResponseJsonExtensions" => method == "WriteAsJsonAsync",
         "Results" or "TypedResults" => method is "Ok" or "Json" or "Created" or "CreatedAtRoute" or "Accepted" or "AcceptedAtRoute" or "BadRequest" or "Conflict" or "NotFound" or "UnprocessableEntity" or "InternalServerError",
+        "ControllerBase" or "Controller" or "PageModel" or "PageBase" => method is "Ok" or "Json" or "Created" or "CreatedAtAction" or "CreatedAtRoute" or "Accepted" or "AcceptedAtAction" or "AcceptedAtRoute" or "BadRequest" or "Conflict" or "NotFound" or "UnprocessableEntity" or "StatusCode",
+        "ClientProxyExtensions" or "HubConnectionExtensions" => method is "SendAsync" or "InvokeAsync",
+        "JSRuntimeExtensions" or "JSObjectReferenceExtensions" or "JSInProcessRuntimeExtensions" or "IJSRuntime" or "IJSObjectReference" => method.StartsWith("Invoke", StringComparison.Ordinal),
         _ => false,
     };
 

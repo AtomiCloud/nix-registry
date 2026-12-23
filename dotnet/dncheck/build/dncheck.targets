@@ -9,7 +9,11 @@
     <CoreCompileCache Include="dncheck" />
   </ItemGroup>
   <!-- What `Build` does up to the compiler. Project references run this too: see ProjectReferenceBuildTargets in Build.cs. -->
-  <Target Name="DnCheck" DependsOnTargets="BeforeBuild;BuildOnlySettings;PrepareForBuild;PreBuildEvent;ResolveReferences;PrepareResources;ResolveKeySource;Compile;GetTargetPath" Returns="@(TargetPathWithTargetPlatformMoniker)" />
+  <Target Name="DnCheck" DependsOnTargets="BeforeBuild;BuildOnlySettings;PrepareForBuild;PreBuildEvent;ResolveReferences;PrepareResources;ResolveKeySource;Compile;DnCheckCopies;GetTargetPath" Returns="@(TargetPathWithTargetPlatformMoniker)" />
+  <!-- What `Build` does after the compiler and dncheck can tell at once: whether each file is there that goes beside the assembly, and the .runtimeconfig.json. -->
+  <Target Name="DnCheckCopies" DependsOnTargets="GetCopyToOutputDirectoryItems;GenerateBuildRuntimeConfigurationFiles">
+    <WriteLinesToFile File="$(DnCheckRun)/$(DnCheckId).copies" Lines="@(AllItemsFullPathWithTargetPath->'%(FullPath)');@(ReferenceCopyLocalPaths->'%(FullPath)');@(AppConfigWithTargetPath->'%(FullPath)')" Overwrite="true" />
+  </Target>
   <!-- Everything below lives inside targets, so packing and publishing never see it. -->
   <Target Name="DnCheckPrepare" BeforeTargets="CoreCompile">
     <!-- One of the compiler's outputs, so without it MSBuild cannot skip the step that writes it. -->

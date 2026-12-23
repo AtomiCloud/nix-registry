@@ -36,6 +36,7 @@ code() { # <project> <class>
   if is 4; then body+="#if DEBUG"$'\n'"    public static int D() => 1;"$'\n'"#endif"$'\n'; fi
   if [ "$1" = Core ] && is 3; then body+="#if WINDOWS"$'\n'"    public static int W() => C1.M0();"$'\n'"#endif"$'\n'; fi
   if [ "$1" = Lib ] && is 3; then body+="    public static int G() => Made.Two();"$'\n'; fi
+  if [ "$1" = App ] && is 3; then body+="    public static int T() { try { return 1; } catch (System.Exception e) { throw e; } }"$'\n'; fi
   if is 6; then echo "using System.Text;"; fi
   if is 25; then line=internal; else line=public; fi
   printf 'namespace %s;\n\n%s static class %s\n{\n%s}\n' "$1" "$line" "$2" "$body"
@@ -49,7 +50,7 @@ describe() { # <project> [property]: its project file
   Core) about+="$two" ;;
   Util) about+='<ProduceReferenceAssembly>false</ProduceReferenceAssembly>' ;;
   Lib) items+='<ProjectReference Include="../Util/Util.csproj" /><ProjectReference Include="../Gen/Gen.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />' ;;
-  App) about+='<OutputType>Exe</OutputType>' ;;
+  App) about+="<OutputType>Exe</OutputType>$other_settings" items+="$other_items" ;;
   Tests) about+='<IsTestProject>true</IsTestProject>' ;;
   esac
   project "src/$1/$1.csproj" "$about" "$items"
@@ -58,6 +59,7 @@ describe() { # <project> [property]: its project file
 settings
 mkdir -p src/{Core,Util,Lib,App,Tests}
 generator Two true
+other_files src/App
 for p in "${names[@]}"; do
   describe "$p"
   for c in C0 C1; do code "$p" "$c" >"src/$p/$c.cs"; done
@@ -106,6 +108,20 @@ targets() {
     echo "<Project>$one</Project>" >"$file" && aged "$file" && file="$one"
   fi
 }
+# Any other file that the compiler or the output folder gets. Without most of them there is no build.
+other_file() {
+  pick data.txt link.txt embed.txt beside.json docs/a.md docs/b.md response.txt more.rsp source.json key.snk app.ico app.manifest inner.ruleset outer.ruleset outer.ruleset
+  file="src/App/$one"
+  if [ -f "$file" ] && is 2; then rm "$file"; elif is 3; then other_files src/App; else
+    case "$file" in
+    *inner.ruleset) pick None Warning Error && ruleset "$one" >"$file" ;;
+    *.ruleset) pick None Warning Error && ruleset "$one" '<Include Path="inner.ruleset" Action="Default" />' >"$file" ;;
+    *.rsp) rnd 9 && printf '/resource:response.txt\n/define:N%s\n' "$n" >"$file" ;;
+    *) rnd 9 && echo "$n" >"$file" ;;
+    esac
+  fi
+  if [ -f "$file" ]; then aged "$file"; fi
+}
 shared() { mkdir -p shared && file=shared/S.cs && if [ -f "$file" ] && is 2; then rm "$file"; else rnd 9 && echo "internal static class Shared { public static int S() => $n; }" >"$file"; fi; }
 generated() { pick Two Two Three && sed "s/static int [A-Za-z]*()/static int $one()/" src/Gen/G.cs >"$work/g.txt" && cat "$work/g.txt" >src/Gen/G.cs && file="$one"; }
 # What git does: only files that differ are written, with the time of now.
@@ -147,7 +163,7 @@ mend() {
     for c in C0 C1; do printf 'namespace %s;\n\npublic static class %s\n{\n    public static int M0() => 1;\n\n    public static int M1() => 2;\n\n    public static int M2() => 3;\n}\n' "$p" "$c" >"src/$p/$c.cs"; done
   done
   sed "s/static int [A-Za-z]*()/static int Two()/" src/Gen/G.cs >"$work/g.txt" && cat "$work/g.txt" >src/Gen/G.cs
-  settings && rm -f Directory.Build.targets .editorconfig
+  settings && rm -f Directory.Build.targets .editorconfig src/App/docs/b.md && other_files src/App
 }
 
 # answer <folder> <cache> <file>: exit code and every line, without what differs between two folders.
@@ -168,7 +184,7 @@ for step in $(seq "$steps"); do
   if [ "$code" = 'exit 3' ] && is 2; then mend && did="mend; "; fi
   rnd 3
   for _ in $(seq $((n + 1))); do
-    pick edit edit edit edit comment comment broken away back back move style project_file props targets shared generated branch branch objects build part kill_one race
+    pick edit edit edit edit comment comment broken away back back move style project_file props targets other_file other_file shared generated branch branch objects build part kill_one race
     action="$one" file=""
     "$action"
     did+="$action $file; "

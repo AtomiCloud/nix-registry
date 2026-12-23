@@ -16,7 +16,7 @@ public sealed class BuildLog : ILogger
 
     private readonly HashSet<string> lines = new(StringComparer.Ordinal);
     private readonly Dictionary<int, HashSet<string>> imports = [];
-    private readonly Dictionary<string, List<(string Text, bool IsPattern)>> looks = [];
+    private readonly Dictionary<string, List<(string Text, Globs.Look Kind)>> looks = [];
     private FileStream? busy;
 
     public LoggerVerbosity Verbosity { get; set; } = LoggerVerbosity.Diagnostic;
@@ -69,8 +69,9 @@ public sealed class BuildLog : ILogger
         foreach (var file in files.Append(project).Where(f => !outside.Any(o => Paths.IsUnder(f, o)) && !Path.GetFileName(f).Contains(".nuget.g.", StringComparison.Ordinal)))
         {
             if (!this.looks.TryGetValue(file, out var found)) this.looks[file] = found = Globs.Looks(file);
-            foreach (var (text, isPattern) in found)
+            foreach (var (text, kind) in found)
             {
+                var isPattern = kind == Globs.Look.Pattern;
                 var isUnclear = false;
                 var path = Regex.Replace(text, @"\$\((\w+)\)", m =>
                 {
@@ -78,6 +79,12 @@ public sealed class BuildLog : ILogger
                     isUnclear |= !values.TryGetValue(m.Groups[1].Value, out var value);
                     return value ?? "";
                 });
+                if (kind == Globs.Look.Content)
+                {
+                    var isKnown = !isUnclear && path.Length > 0 && !Regex.IsMatch(path, @"[$@%]\(");
+                    this.lines.Add(isKnown ? $"content\t{Path.GetFullPath(path.Trim().Replace('\\', '/'), folder)}" : $"step\t{Path.GetFileName(file)}\t{text}");
+                    continue;
+                }
                 foreach (var one in path.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Where(p => !isPattern || Globs.IsPattern(p)))
                 {
                     // What an item says about itself can be anything, so everything below the folder before it counts.
@@ -95,6 +102,6 @@ public sealed class BuildLog : ILogger
     {
         var folder = pattern;
         while (Globs.IsPattern(folder)) folder = Path.GetDirectoryName(folder)!;
-        this.lines.Add($"watch\t{folder}\t{(Path.GetDirectoryName(pattern) == folder ? "flat" : "deep")}");
+        this.lines.Add($"watch\t{folder}\t{(Path.GetDirectoryName(pattern) == folder ? "flat" : "deep")}\t{pattern}");
     }
 }

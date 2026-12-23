@@ -12,7 +12,7 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
         "FactAttribute", "TheoryAttribute", "CollectionDefinitionAttribute", "ModuleInitializerAttribute", "UsedImplicitlyAttribute",
         "PublicAPIAttribute", "MeansImplicitUseAttribute", "JsonConstructorAttribute", "DiagnosticAnalyzerAttribute", "GeneratorAttribute",
         "ExportCodeFixProviderAttribute", "ApiControllerAttribute", "HttpGetAttribute", "HttpPostAttribute", "HttpPutAttribute",
-        "HttpDeleteAttribute", "HttpPatchAttribute", "UnmanagedCallersOnlyAttribute", "JSInvokableAttribute", "BenchmarkAttribute",
+        "HttpDeleteAttribute", "HttpPatchAttribute", "HttpMethodAttribute", "AcceptVerbsAttribute", "UnmanagedCallersOnlyAttribute", "JSInvokableAttribute", "BenchmarkAttribute",
         "DbContextAttribute", "MigrationAttribute", "CollectionBuilderAttribute", InterpolatedStringHandler,
         // MSTest and NUnit. Attributes derived from these count as well.
         "TestMethodAttribute", "TestInitializeAttribute", "TestCleanupAttribute", "ClassInitializeAttribute", "ClassCleanupAttribute",

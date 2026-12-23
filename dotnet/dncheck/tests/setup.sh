@@ -54,3 +54,19 @@ EOF
   solution all src/App/App.csproj src/Lib/Lib.csproj src/Gen/Gen.csproj
   project src/Lib/Lib.csproj '' '<ProjectReference Include="../Gen/Gen.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />'
 }
+
+# Files that the compiler is given besides code. Only a public key: nothing here is secret.
+key=0024000004800000940000000602000000240000525341310004000001000100f561df277c6c0b497d629032b410cdcf286e537c054724f7ffa0164345f62b3e642029d7a80cc351918955328c4adc8a048823ef90b0cf38ea7db0d729caf2b633c3babe08b0310198c1081995c19029bc675193744eab9d7345b8a67258ec17d112cebdbbb2a281487dceeafb9d83aa930f32103fbe1d2911425bc5744002c7
+bytes() { while read -r -n 2 one && [ -n "$one" ]; do printf '%b' "\\x$one"; done <<<"$1"; }
+icon=0000010001000101000001002000300000001600000028000000010000000200000001002000000000000400000000000000000000000000000000000000ffffffff00000000
+ruleset() { printf '<RuleSet Name="r" ToolsVersion="17.0">%s<Rules AnalyzerId="Microsoft.CodeQuality.Analyzers" RuleNamespace="Microsoft.CodeQuality.Analyzers"><Rule Id="CA2200" Action="%s" /></Rules></RuleSet>' "${2:-}" "$1"; }
+other_files() { # into this folder
+  mkdir -p "$1/docs" && echo text | tee "$1/data.txt" "$1/link.txt" "$1/embed.txt" "$1/beside.json" "$1/docs/a.md" >/dev/null
+  echo '/resource:response.txt' >"$1/more.rsp" && echo text >"$1/response.txt" && echo '{}' >"$1/source.json"
+  bytes "$key" >"$1/key.snk" && bytes "$icon" >"$1/app.ico"
+  echo '<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1"></assembly>' >"$1/app.manifest"
+  ruleset None >"$1/inner.ruleset" && ruleset None '<Include Path="inner.ruleset" Action="Default" />' >"$1/outer.ruleset"
+}
+# shellcheck disable=SC2016 # MSBuild reads the variable
+other_settings='<SignAssembly>true</SignAssembly><PublicSign>true</PublicSign><AssemblyOriginatorKeyFile>key.snk</AssemblyOriginatorKeyFile><ApplicationIcon>app.ico</ApplicationIcon><ApplicationManifest>app.manifest</ApplicationManifest><EnableSourceLink>false</EnableSourceLink><SourceLink>$(MSBuildProjectDirectory)/source.json</SourceLink><CompilerResponseFile>more.rsp</CompilerResponseFile><CodeAnalysisRuleSet>outer.ruleset</CodeAnalysisRuleSet>'
+other_items='<EmbeddedResource Include="data.txt" /><LinkResource Include="link.txt" /><EmbeddedFiles Include="embed.txt" /><None Include="beside.json" CopyToOutputDirectory="PreserveNewest" /><AdditionalFiles Include="docs/**/*.md" />'

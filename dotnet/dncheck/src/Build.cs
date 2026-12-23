@@ -80,8 +80,14 @@ internal static class Build
     /// <summary>The folders in which a new file can matter, and whether those below them count.</summary>
     public static Dictionary<string, bool> Watched(string run) => Log(run, "watch").GroupBy(l => Path.GetFullPath(l[1]), Paths.Comparer).ToDictionary(g => g.Key, g => g.Any(l => l[2] == "deep"), Paths.Comparer);
 
+    /// <summary>What project files look for in them, as full paths.</summary>
+    public static List<string> Patterns(string run) => [.. Log(run, "watch").Select(l => l[3]).Distinct(StringComparer.Ordinal)];
+
     /// <summary>Where a project file looks for files in a way dncheck cannot follow.</summary>
     public static List<string> Unclear(string run) => [.. Log(run, "unclear").Select(l => $"{l[1]} looks for '{l[2]}'").Distinct()];
+
+    /// <summary>A project file that reads a file which dncheck cannot name.</summary>
+    public static string? Reader(string run) => Log(run, "step").Select(l => $"'{l[2]}' in {l[1]}").FirstOrDefault();
 
     private static IEnumerable<string[]> Log(string run, string kind) =>
         Directory.EnumerateFiles(run, "*.log").SelectMany(File.ReadLines).Select(l => l.Split('\t')).Where(l => l[0] == kind);

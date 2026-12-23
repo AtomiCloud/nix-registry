@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
 namespace DnCheck;
@@ -35,6 +36,7 @@ internal sealed class Project
         this.Own = [.. this.facts["own"].Select(o => Path.TrimEndingDirectorySeparator(Path.GetFullPath(o)))];
         this.Compiled = this.facts["compiled"].ToHashSet(Paths.Comparer);
         this.Read = [.. this.facts["read"]];
+        this.Copied = System.IO.File.Exists(this.CopiesFile) ? [.. System.IO.File.ReadLines(this.CopiesFile).Where(l => l.Length > 0)] : [];
     }
 
     private string One(string key) => this.facts[key].FirstOrDefault() ?? "";
@@ -95,6 +97,7 @@ internal sealed class Project
             arguments[place] = symbols + string.Join(';', defined.Select(d => d == "RELEASE" ? "DEBUG" : d));
             var id = Path.Combine(project.run, project.Id + Derived);
             System.IO.File.WriteAllLines(id + ".args", arguments.Select(a => a == "/optimize+" ? "/optimize-" : a));
+            if (System.IO.File.Exists(project.CopiesFile)) System.IO.File.Copy(project.CopiesFile, id + ".copies");
             System.IO.File.WriteAllLines(id + ".project", System.IO.File.ReadLines(Path.Combine(project.run, project.Id + ".project")).Select(l => l == "configuration=Release" ? "configuration=Debug" : l));
         }
         return true;
@@ -108,6 +111,11 @@ internal sealed class Project
 
     /// <summary>Other files the build read.</summary>
     public List<string> Read { get; }
+
+    /// <summary>Files that a build puts beside the assembly. It fails without them.</summary>
+    public List<string> Copied { get; }
+
+    private string CopiesFile => Path.Combine(this.run, this.Id + ".copies");
 
     private bool HasDefaults { get; }
 
@@ -130,6 +138,66 @@ internal sealed class Project
         }
     }
 
+    // What these say is no file that the compiler reads. An argument that is not in one of these lists is taken to name one.
+    private static readonly HashSet<string> NoFile = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "define", "d", "nowarn", "warnaserror", "warnaserror+", "warnaserror-", "warn", "w", "langversion", "features", "target", "t", "platform", "nullable", "main", "m",
+        "filealign", "codepage", "checksumalgorithm", "debug", "pathmap", "baseaddress", "subsystemversion", "preferreduilang", "moduleassemblyname", "modulename", "runtimemetadataversion",
+        "out", "refout", "pdb", "doc", "generatedfilesout", "errorlog", "touchedfiles",
+    };
+
+    private static readonly HashSet<string> Elsewhere = new(StringComparer.OrdinalIgnoreCase) { "reference", "r", "link", "l", "analyzer", "a", "analyzerconfig", "additionalfile" };
+
+    /// <summary>
+    /// Every other file that an argument may name, there or not: resources, keys, rule sets, icons, response files, and whatever a switch that dncheck does not know may say.
+    /// </summary>
+    public List<string> Others => this.others ??= [.. this.FindOthers().Distinct(Paths.Comparer).Order(StringComparer.Ordinal)];
+
+    private List<string>? others;
+
+    private IEnumerable<string> FindOthers()
+    {
+        if (!this.HasRecord) return [];
+        var found = new HashSet<string>(Paths.Comparer);
+        Arguments(System.IO.File.ReadLines(this.ArgumentsFile));
+        return found;
+
+        void Arguments(IEnumerable<string> arguments)
+        {
+            foreach (var argument in arguments)
+            {
+                if (argument.StartsWith('@'))
+                {
+                    var file = this.Full(argument[1..].Trim('"'));
+                    if (found.Add(file) && System.IO.File.Exists(file))
+                        Arguments(System.IO.File.ReadLines(file).Where(l => !l.TrimStart().StartsWith('#')).SelectMany(l => CommandLineParser.SplitCommandLineIntoArguments(l, removeHashComments: true)));
+                }
+                if (Regex.Match(argument, @"^[/-]([\w+-]+):(.*)$", RegexOptions.Singleline) is not { Success: true } option || NoFile.Contains(option.Groups[1].Value) || Elsewhere.Contains(option.Groups[1].Value)) continue;
+                var value = option.Groups[2].Value;
+                foreach (var text in Regex.Matches(value, @"(?:""[^""]*""|[^"",;])+").Select(m => m.Value).Append(value).Select(v => v.Replace("\"", "").Trim()).Where(v => v.Length > 0))
+                {
+                    if (option.Groups[1].Value.Equals("ruleset", StringComparison.OrdinalIgnoreCase)) Rules(this.Full(text));
+                    else found.Add(this.Full(text));
+                }
+            }
+        }
+
+        // One rule set can include others.
+        void Rules(string file)
+        {
+            if (!found.Add(file) || !System.IO.File.Exists(file)) return;
+            try
+            {
+                foreach (var other in XDocument.Load(file).Descendants("Include").Select(i => i.Attribute("Path")?.Value).OfType<string>())
+                    Rules(Path.GetFullPath(Environment.ExpandEnvironmentVariables(other).Replace('\\', Path.DirectorySeparatorChar), Path.GetDirectoryName(file)!));
+            }
+            catch (System.Xml.XmlException)
+            {
+                // The compiler says so.
+            }
+        }
+    }
+
     public string Assembly => Path.GetFileName(this.Parsed.OutputFileName ?? this.Name + ".dll");
 
     /// <summary>By name, so that how a build lists them makes no difference.</summary>
@@ -145,7 +213,7 @@ internal sealed class Project
     public bool IsCurrent => this.HasRecord && this.Compiled.SetEquals(this.Sources.Concat(this.References).Concat(this.Analyzers).Concat(this.Settings));
 
     /// <summary>Everything the answer about this project rests on.</summary>
-    public IEnumerable<string> Inputs => this.Compiled.Concat(this.Read).Append(this.File);
+    public IEnumerable<string> Inputs => this.Compiled.Concat(this.Read).Concat(this.Copied).Concat(this.Others).Append(this.File);
 
     public string Full(string path) => Path.GetFullPath(path, this.Folder);
 
@@ -157,7 +225,7 @@ internal sealed class Project
     public void CopyOwn(Scope scope, HashSet<string> ours)
     {
         Directory.CreateDirectory(Path.Combine(this.run, "own"));
-        foreach (var file in this.Sources.Concat(this.Settings).Concat(this.References.Where(r => !ours.Contains(r))).Where(f => scope.IsOwn(f) && System.IO.File.Exists(f))) System.IO.File.Copy(file, Copy(this.run, file), overwrite: true);
+        foreach (var file in this.Sources.Concat(this.Settings).Concat(this.Others).Concat(this.References.Where(r => !ours.Contains(r))).Where(f => scope.IsOwn(f) && System.IO.File.Exists(f))) System.IO.File.Copy(file, Copy(this.run, file), overwrite: true);
     }
 
     /// <summary>Whether the SDK's own pattern alone decides if this C# file belongs to the project.</summary>

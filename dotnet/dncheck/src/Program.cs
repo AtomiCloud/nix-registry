@@ -28,7 +28,7 @@ public static class Program
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"❌ Could not check: {(e is InvalidOperationException ? e.Message : e)}");
+            Console.Error.WriteLine($"❌ Could not check: {(e is InvalidOperationException or IOException or UnauthorizedAccessException ? e.Message : e)}");
             return Unchecked;
         }
     }
@@ -73,7 +73,7 @@ public static class Program
         // A new SDK speaks for no old record, and the old compiler may be gone.
         var trusted = projects.Count > 0 && !changes!.Any(c => c.StartsWith("sdk:", StringComparison.Ordinal));
         if (trusted) UseCompilerOf(projects[0]);
-        var way = !trusted || !IsEnough(projects, scope!, changes!) ? How.Quick : How.Alone;
+        var way = !trusted || !IsEnough(run!, projects, scope!, changes!) ? How.Quick : How.Alone;
         if (way == How.Quick && (changes is null || changes.Any(c => IsInvisible(c, before, memory!)))) store.Forget();
         for (; ; way++)
         {
@@ -102,10 +102,16 @@ public static class Program
             Mark(way == How.Alone ? "arguments" : "msbuild");
 
             var state = way == How.Alone ? before : Take(options, scope!);
-            var (findings, used, problem, changed) = Analyze(options, projects, scope!, state, store);
+            var (findings, used, problem, changed, opened) = Analyze(options, projects, scope!, state, store, way);
+            // Files that only the code names. From now on they count as well.
+            foreach (var (file, stamp) in opened)
+            {
+                scope!.Inputs.Add(file);
+                state.TryAdd(file, stamp);
+            }
             Mark("check");
             // A build may need what an earlier step of it has built.
-            if (problem is { IsSure: false } && way == How.Quick) continue;
+            if (problem is { IsSure: false } && (way == How.Quick || (way == How.Alone && problem.IsOld))) continue;
 
             var moved = Moved(before, Take(options, memory?.Scope ?? Scope.Unknown), scope!).Concat(Moved(state, Take(options, scope!), scope!)).Concat(changed)
                 .Concat(Written(state, scope!, start)).ToHashSet(Paths.Comparer).ToList();
@@ -186,15 +192,15 @@ public static class Program
 
     // MSBuild goes by file times. A file that is gone, or that arrived with an old time, is news it cannot see.
     private static bool IsInvisible(string change, Dictionary<string, string> before, Memory memory) =>
-        Path.IsPathRooted(change) && !change.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && !memory.Scope.IsOwn(change)
+        Path.IsPathRooted(change) && (memory.Scope.Step is not null || !change.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) && !memory.Scope.IsOwn(change)
         && (!before.ContainsKey(change) || !File.Exists(change) || File.GetLastWriteTimeUtc(change) < memory.Taken);
 
     private static List<string> Moved(Dictionary<string, string> before, Dictionary<string, string> after, Scope scope) =>
-        [.. Stamps.Changes(before, after, scope).Where(p => Path.IsPathRooted(p) && !scope.IsOwn(p))];
+        [.. Stamps.Changes(before, after, scope).Where(p => Path.IsPathRooted(p) && !scope.IsOwn(p) && scope.CanMatter(p))];
 
     // Also what was changed and put back, or came with an old date: MSBuild may have read what is no longer there.
     private static IEnumerable<string> Written(Dictionary<string, string> state, Scope scope, DateTime start) =>
-        state.Keys.AsParallel().Where(p => Path.IsPathRooted(p) && !scope.IsOwn(p) && !scope.IsImmutable(p) && ChangeTime.Of(p) >= start - ChangeTime.Step);
+        state.Keys.AsParallel().Where(p => Path.IsPathRooted(p) && !scope.IsOwn(p) && !scope.IsImmutable(p) && ChangeTime.Of(p) >= start - ChangeTime.Step && scope.CanMatter(p));
 
     private static string Named(Options options, string change) => Path.IsPathRooted(change) ? Paths.Shown(options.Root, change) : change;
 
@@ -226,11 +232,14 @@ public static class Program
 
     // Whether the last build's compiler arguments still say it all: only the content of files that go straight to the compiler changed, or C# files came and went.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool IsEnough(List<Project> projects, Scope scope, List<string> changes)
+    private static bool IsEnough(string run, List<Project> projects, Scope scope, List<string> changes)
     {
+        // The build's own part of what the compiler reads can be cleaned away.
+        if (projects.SelectMany(p => p.Others).Any(f => scope.IsOwn(f) && !File.Exists(f))) return false;
         if (changes.Count == 0) return true;
+        if (scope.Step is not null) return false;
         var direct = projects.SelectMany(p => p.Sources.Concat(p.Settings)).ToHashSet(Paths.Comparer);
-        var other = projects.SelectMany(p => p.Read).Concat(scope.Imports).ToHashSet(Paths.Comparer);
+        var other = projects.SelectMany(p => p.Read).Concat(scope.Imports).Concat(Build.Files(run, "content")).ToHashSet(Paths.Comparer);
         return changes.TrueForAll(c => Path.IsPathRooted(c) && !other.Contains(c) && !scope.IsOwn(c) && !scope.IsImmutable(c) && ((direct.Contains(c) && File.Exists(c)) || IsOnlySource(c)));
 
         bool IsOnlySource(string file) => Path.GetExtension(file) == ".cs" && !projects.Any(p => p.Settings.Contains(file, Paths.Comparer))
@@ -249,7 +258,8 @@ public static class Program
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void KeepRecords(List<Project> projects, Scope scope, List<string> changes, string run)
     {
-        if (changes.Any(scope.IsShared)) return;
+        // A file that no project is known to read may set anything, in any of them.
+        if (scope.Step is not null || changes.Any(c => scope.IsShared(c) || !projects.Exists(p => p.Inputs.Contains(c, Paths.Comparer)))) return;
         var changed = changes.ToHashSet(Paths.Comparer);
         foreach (var project in projects.Where(p => p.HasRecord && !p.IsDerived && !p.Inputs.Any(changed.Contains))) File.Copy(project.ArgumentsFile, Path.Combine(run, Path.GetFileName(project.ArgumentsFile)));
     }
@@ -257,19 +267,25 @@ public static class Program
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static List<Project> Stale(List<Project> projects) => [.. projects.Where(p => !p.IsCurrent)];
 
-    private sealed record Problem(string Text, bool IsSure);
+    /// <param name="IsSure">A build says the same. Otherwise one is asked.</param>
+    /// <param name="IsOld">It rests on what the last build knew.</param>
+    private sealed record Problem(string Text, bool IsSure, bool IsOld = false);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool IsDirect(List<Project> projects, string file) => projects.Exists(p => p.Sources.Contains(file, Paths.Comparer));
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static (List<Finding> Findings, List<string> Used, Problem? Problem, List<string> Changed) Analyze(Options options, List<Project> projects, Scope scope, Dictionary<string, string> state, Store store)
+    private static (List<Finding> Findings, List<string> Used, Problem? Problem, List<string> Changed, List<KeyValuePair<string, string>> Opened) Analyze(Options options, List<Project> projects, Scope scope, Dictionary<string, string> state, Store store, How way)
     {
         // Production is what the caller lists, or every project that is not a test project.
         bool Matches(string glob, Project project) => FileSystemName.MatchesSimpleExpression(glob, Paths.Shown(options.Root, project.File));
         if (options.Production.FirstOrDefault(glob => !projects.Any(p => Matches(glob, p))) is { } nothing)
             throw new InvalidOperationException($"--production '{nothing}' matches no project, so nothing would be checked for it.");
         bool IsTest(Project project) => options.Production.Count > 0 ? !options.Production.Any(glob => Matches(glob, project)) : project.IsTest;
+
+        // A full build has copied them itself.
+        if (way != How.Full && projects.SelectMany(p => p.Copied).Distinct(Paths.Comparer).AsParallel().Where(f => !scope.IsOwn(f) && !File.Exists(f) && !IsBuilt(f)).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } gone)
+            return ([], [], new Problem(string.Join('\n', gone.Select(f => $"error MSB3030: Could not copy the file \"{f}\" because it was not found.")), IsSure: false, IsOld: true), [], []);
 
         var ours = projects.SelectMany(p => new[] { p.Reference, p.Output, p.Built }).OfType<string>().ToHashSet(Paths.Comparer);
         foreach (var project in projects) project.CopyOwn(scope, ours);
@@ -278,13 +294,13 @@ public static class Program
         {
             made = new Compiler(projects, scope, state, store).Run().GetAwaiter().GetResult();
         }
-        catch (Changed e)
+        catch (Exception e) when (Inner<Changed>(e) is { } changed)
         {
-            return ([], [], null, [e.File]);
+            return ([], [], null, [changed.File], []);
         }
-        catch (BrokenCode e)
+        catch (Exception e) when (Inner<BrokenCode>(e) is { } broken)
         {
-            return ([], [], new Problem(e.Message, e.IsSure), []);
+            return ([], [], new Problem(broken.Message, broken.IsSure), [], []);
         }
 
         var findings = new List<Finding>();
@@ -296,7 +312,14 @@ public static class Program
         }
         var shown = findings.Select(f => f with { File = Paths.Shown(options.Root, f.File) }).Distinct()
             .OrderBy(f => f.Pass, StringComparer.Ordinal).ThenBy(f => f.File, StringComparer.Ordinal).ThenBy(f => f.Line).ThenBy(f => f.Rule, StringComparer.Ordinal).ThenBy(f => f.Message, StringComparer.Ordinal);
-        return ([.. shown], [.. made.SelectMany(m => new[] { store.Sheet(m.Name), store.Assembly(m.Sheet.Reference) })], null, []);
+        return ([.. shown], [.. made.SelectMany(m => new[] { store.Sheet(m.Name), store.Assembly(m.Sheet.Reference) })], null, [], [.. made.SelectMany(m => m.Sheet.Opened)]);
+
+        // In the bin or obj of a normal build, where dncheck puts nothing.
+        bool IsBuilt(string file) => projects.Exists(p => Paths.IsUnder(file, Path.Combine(p.Folder, "bin")) || Paths.IsUnder(file, Path.Combine(p.Folder, "obj")));
+
+        // Work that ran side by side wraps what went wrong, and there can be more than one.
+        static T? Inner<T>(Exception e)
+            where T : Exception => e as T ?? (e as AggregateException)?.Flatten().InnerExceptions.OfType<T>().FirstOrDefault();
     }
 }
 

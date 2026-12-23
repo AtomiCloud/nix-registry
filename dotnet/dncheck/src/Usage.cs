@@ -14,6 +14,7 @@ internal sealed class Usage
     private readonly Declarations declarations;
     private readonly Compilation compilation;
     private readonly bool conversions;
+    private readonly Web web;
     private readonly ConcurrentDictionary<SyntaxTree, bool> walked = new();
     private readonly ConcurrentDictionary<string, int> uses = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Member> inner = new(StringComparer.Ordinal);
@@ -21,6 +22,7 @@ internal sealed class Usage
     public Usage(Compilation compilation, Names names, Declarations declarations)
     {
         (this.compilation, this.names, this.declarations) = (compilation, names, declarations);
+        this.web = Web.In(compilation);
         // Asking for the conversion of every expression is slow, and most solutions declare none.
         this.conversions = compilation.References.Select(compilation.GetAssemblyOrModuleSymbol).OfType<IAssemblySymbol>().Append(compilation.Assembly)
             .Any(a => names.IsOurs(a.GlobalNamespace) && HasConversion(a.GlobalNamespace));
@@ -119,6 +121,12 @@ internal sealed class Usage
 
         private void Declare(SyntaxNode node, ISymbol? declared)
         {
+            if (declared is INamedTypeSymbol { TypeKind: TypeKind.Class } found) this.FoundByWeb(found);
+            if (declared is IPropertySymbol property && Web.Fills(property) is not Use.None and var fills)
+            {
+                this.usage.Add(property, fills);
+                this.CreatedByFramework(property.Type, members: true);
+            }
             switch (node)
             {
                 case LocalFunctionStatementSyntax when declared is IMethodSymbol local:
@@ -147,6 +155,35 @@ internal sealed class Usage
                     break;
                 default: break;
             }
+        }
+
+        private void FoundByWeb(INamedTypeSymbol type)
+        {
+            // Everything that a hub's clients are told goes over the wire.
+            if (Web.IsHub(type) && type.BaseType is { TypeArguments: [INamedTypeSymbol client] })
+            {
+                foreach (var parameter in client.AllInterfaces.Prepend(client).SelectMany(i => i.GetMembers()).OfType<IMethodSymbol>().SelectMany(m => m.Parameters)) this.reach.Reply(parameter.Type);
+            }
+            if (this.usage.web.Of(type) is not Web.Part.None and var part) this.usage.Add(type, Use.Create | Use.Mention);
+            else return;
+            var fillsAll = Web.FillsAll(part, type);
+            for (var t = type; t is not null && this.names.IsOurs(t); t = t.BaseType)
+            {
+                foreach (var method in t.GetMembers().OfType<IMethodSymbol>().Where(m => Web.Calls(part, m))) this.CalledByWeb(method);
+                foreach (var property in t.GetMembers().OfType<IPropertySymbol>().Where(p => fillsAll && p is { IsStatic: false, SetMethod.DeclaredAccessibility: Accessibility.Public }))
+                {
+                    this.usage.Add(property, Use.Write | Use.Framework);
+                    this.CreatedByFramework(property.Type, members: true);
+                }
+            }
+        }
+
+        // With arguments from a request, and the result becomes the response.
+        private void CalledByWeb(IMethodSymbol method)
+        {
+            this.usage.Add(method, Use.Call | Use.ResultUsed | Use.Mention | Use.Framework);
+            foreach (var parameter in method.Parameters) this.CreatedByFramework(parameter.Type, members: true);
+            this.reach.Reply(method.ReturnType);
         }
 
         // `class B : A` calls A's constructor without a word.
@@ -208,11 +245,22 @@ internal sealed class Usage
                 if (fills || symbol is IMethodSymbol { ContainingType.Name: "FilterCollection" }) marks |= Constructors;
                 if ((marks & Constructors) == 0 && !parameters[i].HasConstructorConstraint) continue;
                 if (!this.names.IsOurs(argument)) continue;
-                this.usage.Add(argument, Use.Create | Use.Mention | ((marks & Properties) != 0 || fills ? Use.Track : Use.None));
-                if ((marks & Methods) != 0)
+                // Blazor creates it and sets what has an attribute for that, but calls none of its methods.
+                if (Web.IsComponent(argument))
                 {
-                    foreach (var method in argument.GetMembers().OfType<IMethodSymbol>().Where(m => m.DeclaredAccessibility == Accessibility.Public))
-                        this.usage.Add(method, Use.Call | Use.ResultUsed | Use.Mention | Use.Framework);
+                    this.usage.Add(argument, Use.Create | Use.Mention);
+                    continue;
+                }
+                this.usage.Add(argument, Use.Create | Use.Mention | ((marks & Properties) != 0 || fills ? Use.Track : Use.None));
+                if ((marks & Methods) == 0) continue;
+                var isMiddleware = symbol.Name == "UseMiddleware";
+                for (var t = argument; t is not null && this.names.IsOurs(t); t = t.BaseType)
+                {
+                    foreach (var method in t.GetMembers().OfType<IMethodSymbol>().Where(m => m.DeclaredAccessibility == Accessibility.Public && (!isMiddleware || m.MethodKind == MethodKind.Constructor || m.Name is "Invoke" or "InvokeAsync")))
+                    {
+                        if (Web.IsHub(argument) && method.MethodKind == MethodKind.Ordinary) this.CalledByWeb(method);
+                        else this.usage.Add(method, Use.Call | Use.ResultUsed | Use.Mention | Use.Framework);
+                    }
                 }
             }
         }
@@ -515,7 +563,9 @@ internal sealed class Usage
         private void Creation(BaseObjectCreationExpressionSyntax node)
         {
             this.Record(this.model.GetSymbolInfo(node).Symbol, Use.Call | Use.ResultUsed);
-            this.Record(this.model.GetTypeInfo(node).Type, Use.Create | Use.Mention);
+            var type = this.model.GetTypeInfo(node).Type;
+            this.Record(type, Use.Create | Use.Mention);
+            if (type is INamedTypeSymbol result && !this.names.IsOurs(result) && Web.IsResult(result) && node.ArgumentList is { Arguments: [var value, ..] }) this.reach.Reply(this.model.GetTypeInfo(value.Expression).Type);
         }
 
         private void Operator(ExpressionSyntax node)

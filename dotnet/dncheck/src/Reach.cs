@@ -25,6 +25,12 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Actio
         {
             foreach (var value in values) this.Written(model.GetTypeInfo(value).Type);
         }
+        // Middleware by convention. The generic form says by itself what it calls.
+        if (method.Name == "UseMiddleware")
+        {
+            foreach (var member in values.OfType<TypeOfExpressionSyntax>().Select(v => model.GetTypeInfo(v.Type).Type).OfType<INamedTypeSymbol>().SelectMany(t => t.GetMembers()).Where(m => m.Name is "Invoke" or "InvokeAsync"))
+                usage.Add(member, Use.Call | Use.ResultUsed | Use.Mention | Use.Framework);
+        }
         if (Frameworks.Prints(type, method.Name))
         {
             foreach (var value in values.Select(v => model.GetTypeInfo(v).Type))
@@ -57,10 +63,10 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Actio
         this.Printed(model.GetTypeInfo(node.Right).Type);
     }
 
-    // `Task<Results<Ok<T>, NotFound>>`: what is inside becomes the response.
-    private void Reply(ITypeSymbol type)
+    /// <summary>`Task<Results<Ok<T>, NotFound>>`: what is inside becomes the response.</summary>
+    public void Reply(ITypeSymbol? type)
     {
-        if (type is INamedTypeSymbol { Name: "Task" or "ValueTask" or "Results", IsGenericType: true } wrapper)
+        if (type is INamedTypeSymbol { Name: "Task" or "ValueTask" or "Results" or "ActionResult" or "IAsyncEnumerable" or "ChannelReader", IsGenericType: true } wrapper)
         {
             foreach (var argument in wrapper.TypeArguments) this.Reply(argument);
         }
