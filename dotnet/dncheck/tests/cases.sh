@@ -362,6 +362,18 @@ same_project_name() {
   grep -q '3 projects' "$out" || fail 'a project was lost'
 }
 
+using_order() {
+  local code='namespace Lib;\n\npublic static class Calc\n{\n    public static int One() => Math.Max(1, new StringBuilder().Append(CultureInfo.InvariantCulture.LCID).Length);\n}\n'
+  # shellcheck disable=SC2059 # the code has line breaks to print
+  printf "using System.Text;\nusing System.Globalization;\nusing System;\n\n$code" >src/Lib/Calc.cs
+  want 0 '!IMPORTS' . --lint
+  printf 'root = true\n[*.cs]\ndotnet_sort_system_directives_first = true\n' >.editorconfig
+  want 1 'Calc.cs:1: \[lint\] IMPORTS' . --lint
+  # shellcheck disable=SC2059
+  printf "using System;\nusing System.Globalization;\nusing System.Text;\n\n$code" >src/Lib/Calc.cs
+  want 0 '!IMPORTS' . --lint
+}
+
 debug_only_code() {
   printf 'namespace Lib;\n\npublic static class Calc\n{\n#if DEBUG\n    private static int counter = 1;\n    public static int One() => counter;\n#else\n    public static int One() => 1;\n#endif\n}\n' >src/Lib/Calc.cs
   want 1 'Calc.cs:6: \[lint\] IDE0044' .
@@ -645,7 +657,7 @@ all="skipped_folder file_outside_root settings_outside_root solution_elsewhere p
 no_reference_assembly generator_edit generator_gives_nothing no_build_sees_a_moved_file no_build_sees_a_deleted_file
 no_build_sees_an_import two_questions failed_compile_keeps_no_log failed_build_keeps_no_log own_error_log analyzers_off links
 link_cycle under_a_folder_named_obj resharper_restore extension_block glob_without_match environment same_size_same_time
-space_in_path docs_and_plain_build two_frameworks pack_on_build leaves_no_trace own_build_is_untouched debug_only_code fsharp_project old_json_is_removed
+space_in_path docs_and_plain_build two_frameworks pack_on_build leaves_no_trace own_build_is_untouched using_order debug_only_code fsharp_project old_json_is_removed
 environment_in_a_response_file no_build_after_a_delete killed_with_a_build_running output_of_another_state warnings_as_errors warnings_as_errors_in_own_obj same_project_name missing_sdk other_sdk bad_doc_comment
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_while_running never_still large_file second_main partial_type_per_framework

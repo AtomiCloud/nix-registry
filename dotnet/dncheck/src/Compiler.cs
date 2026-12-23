@@ -252,13 +252,14 @@ internal sealed class Compiler(List<Project> projects, Scope scope, Dictionary<s
         {
             bool IsGenerated(string path) => scope.IsGenerated(path) || project.CopyOf(path) is not null;
             var lint = Task.Run(() => Lint.Run(project, compilation, inputs.Severities, inputs.Texts, inputs.Analyzers, IsGenerated));
+            var imports = Imports.Run(compilation, inputs.Severities.Options, IsGenerated);
             var emitted = Task.Run(() => compilation.Emit(Stream.Null, xmlDocumentationStream: project.Parsed.DocumentationPath is null ? null : Stream.Null, manifestResources: project.Parsed.ManifestResources, options: project.Parsed.EmitOptions));
             var declarations = new Declarations(compilation, names, IsGenerated);
             var types = Task.Run(declarations.Types);
             var (uses, inner) = new Usage(compilation, names, declarations).Collect();
             if (!(await emitted).Success) throw new BrokenCode((await emitted).Diagnostics, isSure: false);
             var comments = inputs.Trees.Where(t => !IsGenerated(t.FilePath)).Select(t => (t.FilePath, DeadCode.Comments(t.GetText().Lines.Select(l => l.ToString())))).Where(c => c.Item2.Count > 0);
-            return new Sheet(reference, Asked(inputs.Trees), await lint, await types, inner, uses, comments.ToDictionary(c => c.FilePath, c => c.Item2, StringComparer.Ordinal));
+            return new Sheet(reference, Asked(inputs.Trees), [.. await lint, .. await imports], await types, inner, uses, comments.ToDictionary(c => c.FilePath, c => c.Item2, StringComparer.Ordinal));
         }
         finally
         {

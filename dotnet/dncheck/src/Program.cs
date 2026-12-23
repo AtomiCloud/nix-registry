@@ -209,8 +209,8 @@ public static class Program
         compiler = Path.Combine(project.RoslynDir, "bincore");
         AssemblyLoadContext.Default.Resolving += (context, name) =>
         {
-            var path = Path.Combine(compiler, name.Name + ".dll");
-            return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
+            var path = new[] { compiler, Path.Combine(project.Sdk, "DotnetTools", "dotnet-format") }.Select(f => Path.Combine(f, name.Name + ".dll")).FirstOrDefault(File.Exists);
+            return path is null ? null : context.LoadFromAssemblyPath(path);
         };
     }
 

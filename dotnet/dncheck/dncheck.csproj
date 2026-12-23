@@ -19,6 +19,8 @@
     <!-- The SDK's own compiler, at compile time and at run time: no package to restore, and never behind the language version. -->
     <Reference Include="Microsoft.CodeAnalysis" HintPath="$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.dll" Private="false" />
     <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll" Private="false" />
+    <Reference Include="Microsoft.CodeAnalysis.Workspaces" HintPath="$(MSBuildToolsPath)/DotnetTools/dotnet-format/Microsoft.CodeAnalysis.Workspaces.dll" Private="false" />
+    <Reference Include="System.Composition.Runtime" HintPath="$(MSBuildToolsPath)/DotnetTools/dotnet-format/System.Composition.Runtime.dll" Private="false" />
     <Reference Include="Microsoft.Build" HintPath="$(MSBuildToolsPath)/Microsoft.Build.dll" Private="false" />
     <Reference Include="Microsoft.Build.Framework" HintPath="$(MSBuildToolsPath)/Microsoft.Build.Framework.dll" Private="false" />
     <AssemblyMetadata Include="Sdk" Value="$(NETCoreSdkVersion)" />

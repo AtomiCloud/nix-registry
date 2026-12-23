@@ -36,7 +36,8 @@ stops with exit code 2 and says so. The last line of every answer names the SDK.
    that another one builds first, such as a tool of your own, dncheck runs the whole build instead.
 2. It compiles every project itself, in its own process, with the compiler inside your SDK. An error there is a failed build.
 3. **Lint** is the SDK's style rules on that code: every `IDE` rule at suggestion level or higher. The rules that
-   `dotnet format style --severity info` enforces by default are on. A repository's `.editorconfig` always wins. A style rule is a finding, also when it
+   `dotnet format style --severity info` enforces by default are on, and so is the order of `using` lines (`IMPORTS`) where
+   `dotnet_sort_system_directives_first` or `dotnet_separate_import_directive_groups` asks for it. A repository's `.editorconfig` always wins. A style rule is a finding, also when it
    is set to `error`; any other rule set to `error` is a failed build.
 4. **Dead code** joins what each project declares and uses, and answers twice: with the tests counted, and without
    them. Code used in one target framework or configuration is used.
@@ -106,11 +107,16 @@ JetBrains reports code that only a library reaches. dncheck does not, but only w
 
 When the type cannot be told, the finding stays. A use in a test never hides a finding about production.
 
-## Known gaps in lint
+## Known differences from `dotnet format`
+
+- dncheck names the line in your file. `dotnet format` can name another one when it has already moved the `using` lines above it.
+- One `IDE0017` finding can be two lines: the object, and the assignment that belongs inside it.
+
+Not covered:
 
 `IDE0038` (use pattern matching, for `x is T && ((T)x).Y`). `dotnet format` brings its own copy of that rule; the SDK's
 analyzers do not have it. The same goes for `IDE0001`, `IDE0002`,
-`IDE0003` and `IDE0049` in a repository that turns them on. The order of `using` lines (`IMPORTS` in `dotnet format`) is not checked yet.
+`IDE0003` and `IDE0049` in a repository that turns them on.
 
 ## Tests
 
