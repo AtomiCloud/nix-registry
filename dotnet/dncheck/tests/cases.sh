@@ -5,6 +5,10 @@ set -euo pipefail
 work="$(cd "$(mktemp -d)" && pwd -P)"
 export XDG_CACHE_HOME="$work/cache" MSBUILDDISABLENODEREUSE=1
 dncheck=("$@")
+sdk="$(dotnet --version)"
+net="net$(cut -d. -f1-2 <<<"$sdk")"
+# SDK 8 knows only the old format.
+case "$sdk" in 8.*) sln=sln ;; *) sln=slnx ;; esac
 
 # want <exit code> <text the output must have, or !text it must not have> <arguments>
 want() {
@@ -22,8 +26,31 @@ fail() { echo "FAILED at line ${BASH_LINENO[1]}: $1" && exit 1; }
 green() { want 0 "no issues found" "${@:-.}"; }
 
 lib() { printf 'namespace Lib;\n\npublic static class Calc\n{\n    public static int One() => %s;\n}\n' "$1" >src/Lib/Calc.cs; }
-settings() { printf '<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><UseAppHost>false</UseAppHost>%s</PropertyGroup>%s</Project>\n' "${1:-}" "${2:-}" >Directory.Build.props; }
+settings() { printf '<Project><PropertyGroup><TargetFramework>%s</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><UseAppHost>false</UseAppHost>%s</PropertyGroup>%s</Project>\n' "$net" "${1:-}" "${2:-}" >Directory.Build.props; }
 project() { printf '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>%s</PropertyGroup><ItemGroup>%s</ItemGroup></Project>\n' "$2" "${3:-}" >"$1"; }
+# solution <file without extension> <project>... A leading ! leaves that project out of the build.
+solution() {
+  local file="$1.$sln" project id left_out projects="" builds="" number=0
+  shift
+  for project in "$@"; do
+    left_out=""
+    [ "${project#!}" = "$project" ] || left_out='<Build Project="false" />'
+    project="${project#!}" number=$((number + 1))
+    if [ "$sln" = slnx ]; then
+      projects="$projects<Project Path=\"$project\">$left_out</Project>"
+    else
+      id="{00000000-0000-0000-0000-00000000000$number}"
+      projects="$projects"$'\n'"Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"P$number\", \"$project\", \"$id\""$'\n'EndProject
+      builds="$builds"$'\n'"$id.Release|Any CPU.ActiveCfg = Release|Any CPU"
+      [ -n "$left_out" ] || builds="$builds"$'\n'"$id.Release|Any CPU.Build.0 = Release|Any CPU"
+    fi
+  done
+  if [ "$sln" = slnx ]; then
+    echo "<Solution>$projects</Solution>" >"$file"
+  else
+    printf 'Microsoft Visual Studio Solution File, Format Version 12.00%s\nGlobal\nGlobalSection(SolutionConfigurationPlatforms) = preSolution\nRelease|Any CPU = Release|Any CPU\nEndGlobalSection\nGlobalSection(ProjectConfigurationPlatforms) = postSolution%s\nEndGlobalSection\nEndGlobal\n' "$projects" "$builds" >"$file"
+  fi
+}
 dead() { printf 'namespace %s;\n\npublic class %s;\n' "$2" "$3" >"$1"; }
 style() { printf 'namespace Lib;\n\npublic static class Calc\n{\n    private static int counter = 1;\n    public static int One() => counter;\n}\n' >src/Lib/Calc.cs; }
 # Git Bash copies instead of linking, unless Windows lets it.
@@ -40,7 +67,7 @@ skipped_folder() {
 }
 
 file_outside_root() {
-  mkdir ws shared && mv src all.slnx ws/
+  mkdir ws shared && mv src "all.$sln" ws/
   printf 'namespace Lib;\n\npublic static class S\n{\n    public static int X() => 1;\n}\n' >shared/S.cs
   (cd ws && lib 'S.X()' && project src/Lib/Lib.csproj '' '<Compile Include="../../../shared/S.cs" />')
   green ws
@@ -50,7 +77,7 @@ file_outside_root() {
 }
 
 settings_outside_root() {
-  mkdir ws && mv src all.slnx ws/
+  mkdir ws && mv src "all.$sln" ws/
   green ws
   settings '<LangVersion>nonsense</LangVersion>'
   old Directory.Build.props
@@ -65,23 +92,23 @@ settings_outside_root() {
 solution_elsewhere() {
   mkdir sln && mv src/App sln/App
   project sln/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../../src/Lib/Lib.csproj" />'
-  printf '<Solution><Project Path="App/App.csproj" /><Project Path="../src/Lib/Lib.csproj" /></Solution>' >sln/all.slnx
-  green sln/all.slnx
+  solution sln/all App/App.csproj ../src/Lib/Lib.csproj
+  green "sln/all.$sln"
   dead src/Lib/Dead.cs Lib Dead
-  want 1 "'Dead' is never used" sln/all.slnx
+  want 1 "'Dead' is never used" "sln/all.$sln"
   echo broken >>src/Lib/Dead.cs
-  want 3 'build failed' sln/all.slnx
+  want 3 'build failed' "sln/all.$sln"
 }
 
 project_left_out() {
-  printf '<Solution><Project Path="src/App/App.csproj" /><Project Path="src/Lib/Lib.csproj" /><Project Path="src/Alone/Alone.csproj"><Build Project="false" /></Project></Solution>' >all.slnx
+  solution all src/App/App.csproj src/Lib/Lib.csproj !src/Alone/Alone.csproj
   mkdir src/Alone && project src/Alone/Alone.csproj '' && dead src/Alone/Dead.cs Alone Dead
   want 2 'Alone.csproj is in the solution' .
 }
 
 project_not_in_solution() {
   mkdir -p samples/S && project samples/S/S.csproj '' && dead samples/S/Dead.cs S Dead
-  green all.slnx
+  green "all.$sln"
 }
 
 no_reference_assembly() {
@@ -109,7 +136,7 @@ public class G : IIncrementalGenerator
     }
 }
 EOF
-  printf '<Solution><Project Path="src/App/App.csproj" /><Project Path="src/Lib/Lib.csproj" /><Project Path="src/Gen/Gen.csproj" /></Solution>' >all.slnx
+  solution all src/App/App.csproj src/Lib/Lib.csproj src/Gen/Gen.csproj
   project src/Lib/Lib.csproj '' '<ProjectReference Include="../Gen/Gen.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />'
 }
 
@@ -224,7 +251,7 @@ link_cycle() {
 }
 
 under_a_folder_named_obj() {
-  mkdir -p obj/x && mv src all.slnx obj/x/
+  mkdir -p obj/x && mv src "all.$sln" obj/x/
   dead obj/x/src/Lib/Dead.cs Lib Dead
   want 1 "'Dead' is never used" obj/x
 }
@@ -236,6 +263,7 @@ resharper_restore() {
 }
 
 extension_block() {
+  case "$sdk" in 8.* | 9.*) return 0 ;; esac
   printf 'namespace Lib;\n\npublic static class Ext\n{\n    extension(int x)\n    {\n        public int Alive() => x;\n\n        public int Gone() => x + 1;\n\n        public int GoneToo => x + 2;\n    }\n}\n' >src/Lib/Ext.cs
   lib '1.Alive()'
   want 1 "'Gone' is never used" . --dead-code
@@ -280,7 +308,7 @@ docs_and_plain_build() {
 }
 
 two_frameworks() {
-  project src/Lib/Lib.csproj '<TargetFramework></TargetFramework><TargetFrameworks>net10.0;net10.0-windows</TargetFrameworks><EnableWindowsTargeting>true</EnableWindowsTargeting><DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>'
+  project src/Lib/Lib.csproj '<TargetFramework></TargetFramework><TargetFrameworks>'"$net;$net"'-windows</TargetFrameworks><EnableWindowsTargeting>true</EnableWindowsTargeting><DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>'
   green
   project src/Lib/Lib.csproj ''
   echo '// edit' >>src/Lib/Calc.cs
@@ -293,12 +321,45 @@ pack_on_build() {
   green
 }
 
-same_output_as_a_plain_build() {
-  dotnet build -c Release -v quiet
-  find src -path '*bin/*' -type f | sort >plain
-  rm -r src/*/bin src/*/obj
+leaves_no_trace() {
   green
-  find src -path '*bin/*' -type f | sort | diff plain -
+  [ -z "$(find . -name bin -o -name obj)" ] || fail 'the tree has build output'
+}
+
+warnings_as_errors() {
+  settings "<TreatWarningsAsErrors>true</TreatWarningsAsErrors><EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>${1:-}"
+  style
+  printf '[*.cs]\ndotnet_diagnostic.IDE0044.severity = warning\n' >.editorconfig
+  want 1 IDE0044 . --lint
+  ! dotnet build -c Release -v quiet || fail 'a normal build passed because dncheck ran before it'
+}
+
+# shellcheck disable=SC2016 # MSBuild reads the variable
+warnings_as_errors_in_own_obj() { warnings_as_errors '<BaseIntermediateOutputPath>$(MSBuildProjectDirectory)/made/</BaseIntermediateOutputPath>'; }
+
+same_project_name() {
+  mkdir -p other/Lib && project other/Lib/Lib.csproj '<AssemblyName>Other</AssemblyName>' && dead other/Lib/Dead.cs Lib Dead
+  project src/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../Lib/Lib.csproj" /><ProjectReference Include="../../other/Lib/Lib.csproj" />'
+  want 1 "'Dead' is never used" .
+  grep -q '3 projects' "$out" || fail 'a project was lost'
+}
+
+missing_sdk() {
+  echo '{ "sdk": { "version": "1.0.0", "rollForward": "disable" } }' >global.json
+  want 2 'no SDK that fits' .
+  rm global.json
+  green
+}
+
+other_sdk() {
+  # Windows only starts a real program under that name.
+  [ -z "$(command -v cygpath)" ] || return 0
+  mkdir "$work/fake"
+  # shellcheck disable=SC2016 # for the script
+  printf '#!/bin/sh\nif [ "$1" = --version ]; then echo "$FAKE"; else exec "%s" "$@"; fi\n' "$(command -v dotnet)" >"$work/fake/dotnet"
+  chmod +x "$work/fake/dotnet"
+  FAKE=7.0.410 PATH="$work/fake:$PATH" want 2 'needs 8.0.400 or newer' .
+  FAKE=99.0.100 PATH="$work/fake:$PATH" want 2 'builds with .NET SDK 99.0.100' .
 }
 
 bad_doc_comment() {
@@ -361,7 +422,7 @@ run() {
   out="$work/$1.answer"
   mkdir -p "$work/$1/src/App" "$work/$1/src/Lib" && cd "$work/$1"
   settings && lib 1
-  printf '<Solution><Project Path="src/App/App.csproj" /><Project Path="src/Lib/Lib.csproj" /></Solution>' >all.slnx
+  solution all src/App/App.csproj src/Lib/Lib.csproj
   project src/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../Lib/Lib.csproj" />'
   project src/Lib/Lib.csproj ''
   printf 'namespace App;\n\npublic static class Program\n{\n    public static int Main() => Lib.Calc.One();\n}\n' >src/App/Program.cs
@@ -372,7 +433,7 @@ all="skipped_folder file_outside_root settings_outside_root solution_elsewhere p
 no_reference_assembly generator_edit generator_gives_nothing no_build_sees_a_moved_file no_build_sees_a_deleted_file
 no_build_sees_an_import two_questions failed_compile_keeps_no_log failed_build_keeps_no_log own_error_log analyzers_off links
 link_cycle under_a_folder_named_obj resharper_restore extension_block glob_without_match environment same_size_same_time
-space_in_path docs_and_plain_build two_frameworks pack_on_build same_output_as_a_plain_build bad_doc_comment
+space_in_path docs_and_plain_build two_frameworks pack_on_build leaves_no_trace warnings_as_errors warnings_as_errors_in_own_obj same_project_name missing_sdk other_sdk bad_doc_comment
 style_rule_as_error one_edit_needs_no_build internals edited_while_running two_at_once used_code"
 failed=0
 batch=()

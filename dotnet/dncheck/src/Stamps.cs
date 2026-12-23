@@ -21,7 +21,7 @@ internal sealed record Scope(List<string> Folders, HashSet<string> Own, HashSet<
 
     public static Scope Of(List<Project> projects, HashSet<string> imports)
     {
-        var sdk = Path.GetDirectoryName(projects[0].RoslynDir)!;
+        var sdk = projects[0].Sdk;
         // Package folders never change once written, nor does an SDK: their size and time say enough.
         var immutable = projects.Select(p => p.Packages).OfType<string>().Select(Path.TrimEndingDirectorySeparator)
             .Append(Path.GetDirectoryName(Path.GetDirectoryName(sdk))!).ToHashSet(Paths.Comparer);
@@ -125,5 +125,5 @@ internal static class Stamps
         }
     }
 
-    private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes).AsSpan(0, 12));
+    private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes).AsSpan(0, 12));
 }

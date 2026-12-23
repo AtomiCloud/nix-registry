@@ -14,7 +14,10 @@ internal sealed record Memory(string Run, DateTime Taken, Scope Scope, Dictionar
 /// <summary>The user cache folder's part for one solution and configuration. One dncheck at a time may work on a folder tree.</summary>
 internal sealed class Store : IDisposable
 {
+    private static readonly string Tool = typeof(Store).Assembly.ManifestModule.ModuleVersionId.ToString();
+
     private readonly string folder;
+    private readonly string[] owner;
     private readonly FileStream turn;
 
     public Store(Options options)
@@ -23,10 +26,14 @@ internal sealed class Store : IDisposable
             ? cache
             : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create);
         home = Path.Combine(home, "dncheck");
-        this.folder = Path.Combine(home, Name(string.Join('|', typeof(Store).Assembly.ManifestModule.ModuleVersionId, Dotnet(), options.Root, options.Solution, options.Configuration)));
+        this.folder = Path.Combine(home, Name(string.Join('|', Tool, Sdk.BuiltWith, new FileInfo(Sdk.Dotnet).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? Sdk.Dotnet, options.Root, options.Solution, options.Configuration)));
         Directory.CreateDirectory(this.folder);
+        this.owner = [options.Root, Tool];
         this.turn = Wait(Path.Combine(home, Name(options.Root) + ".lock"));
     }
+
+    /// <summary>What the builds write: every project's bin and obj.</summary>
+    public string Output => Path.Combine(this.folder, "out");
 
     public string NewRun() => Path.Combine(this.folder, Guid.NewGuid().ToString("n"));
 
@@ -48,7 +55,16 @@ internal sealed class Store : IDisposable
         var draft = this.Place + ".new";
         File.WriteAllBytes(draft, JsonSerializer.SerializeToUtf8Bytes(memory));
         File.Move(draft, this.Place, overwrite: true);
-        foreach (var old in Directory.EnumerateDirectories(this.folder).Where(d => d != memory.Run)) Directory.Delete(old, recursive: true);
+        foreach (var old in Directory.EnumerateDirectories(this.folder).Where(d => d != memory.Run && d != this.Output)) Directory.Delete(old, recursive: true);
+        File.WriteAllLines(Path.Combine(this.folder, "owner"), this.owner);
+        foreach (var other in Directory.EnumerateDirectories(Path.GetDirectoryName(this.folder)!).Where(this.IsLeftOver)) Directory.Delete(other, recursive: true);
+    }
+
+    // Of a tree that is gone, or of another dncheck in this tree, which is ours alone for now.
+    private bool IsLeftOver(string folder)
+    {
+        var file = Path.Combine(folder, "owner");
+        return File.Exists(file) && File.ReadAllLines(file) is [var root, var tool] && (!Directory.Exists(root) || (root == this.owner[0] && tool != Tool));
     }
 
     public void Dispose() => this.turn.Dispose();
@@ -71,13 +87,5 @@ internal sealed class Store : IDisposable
         }
     }
 
-    private static string Name(string key) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..32];
-
-    private static string Dotnet()
-    {
-        var name = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
-        var found = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
-            .Where(p => p.Length > 0).Select(p => Path.Combine(p, name)).FirstOrDefault(File.Exists);
-        return found is null ? "" : new FileInfo(found).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? found;
-    }
+    private static string Name(string key) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..32];
 }

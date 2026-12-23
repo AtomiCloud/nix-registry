@@ -62,7 +62,7 @@ internal static class DeadCode
             var current = text.Lines[i].ToString();
             var at = current.IndexOf(Comment, StringComparison.Ordinal);
             if (at < 0) continue;
-            var words = current[(at + Comment.Length)..].Split([',', ' '], StringSplitOptions.RemoveEmptyEntries);
+            var words = current[(at + Comment.Length)..].Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries);
             if (words.Length < 2 || !(words.Contains("All") || words.Contains(rule))) continue;
             if (words[0] == "restore") off = false;
             else if (words[0] == "disable" && words[1] != "once") off = true;
@@ -194,7 +194,7 @@ internal static class DeadCode
         public IEnumerable<(string Rule, ISymbol Symbol, string Message)> Check(INamedTypeSymbol type)
         {
             // An extension block has no name and no use of its own, only its members do.
-            if (type.IsExtension)
+            if (type is { Name.Length: 0, IsImplicitlyDeclared: false })
             {
                 foreach (var finding in type.GetMembers().Where(m => !m.IsImplicitlyDeclared).SelectMany(m => this.CheckMember(type, m, []))) yield return finding;
             }

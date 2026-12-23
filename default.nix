@@ -11,6 +11,9 @@ let
     dncheck = import ./dotnet/dncheck/default.nix { inherit nixpkgs; inherit (dotnetSdk) dotnetPackage; };
     # Offline test run of dncheck: a build, so no network by construction.
     dncheck-tests = dncheck.passthru.tests;
+    # The .NET 8 and 9 products override the SDK, so those run the same tests.
+    dncheck-tests-8 = (dncheck.override { dotnetPackage = nixpkgs-dotnet.dotnet-sdk_8; }).passthru.tests;
+    dncheck-tests-9 = (dncheck.override { dotnetPackage = nixpkgs-dotnet.dotnet-sdk_9; }).passthru.tests;
   };
 
   # Shell

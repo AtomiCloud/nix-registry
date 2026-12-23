@@ -26,6 +26,7 @@ internal sealed class Project
         this.File = One("project");
         this.Folder = Path.GetDirectoryName(this.File)!;
         this.RoslynDir = Path.GetFullPath(One("roslyn"));
+        this.Sdk = Path.TrimEndingDirectorySeparator(Path.GetFullPath(One("sdk")));
         this.IsTest = One("test").Equals("true", StringComparison.OrdinalIgnoreCase);
         this.ArgumentsFile = Path.Combine(One("record"), "dncheck.args");
         this.Output = Maybe("output");
@@ -45,6 +46,9 @@ internal sealed class Project
     public string Name => Path.GetFileNameWithoutExtension(this.File);
 
     public string RoslynDir { get; }
+
+    /// <summary>The folder of the SDK that built it. The compiler can come from a package instead.</summary>
+    public string Sdk { get; }
 
     public bool IsTest { get; }
 

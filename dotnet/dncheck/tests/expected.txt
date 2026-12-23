@@ -39,6 +39,7 @@ Lib/Dead.cs:16: [lint] IDE0051: Private member 'S04Members.s04UnusedField' is un
 Lib/Dead.cs:17: [dead-code/all] NotAccessedField.Local: Field 's04WriteOnly' is assigned but never read
 Lib/Dead.cs:17: [dead-code/production] NotAccessedField.Local: Field 's04WriteOnly' is assigned but never read
 Lib/Dead.cs:17: [lint] IDE0044: Make field readonly
+Lib/Dead.cs:17: [lint] IDE0052: Private member 'S04Members.s04WriteOnly' can be removed as the value assigned to it is never read # SDK 8
 Lib/Dead.cs:18: [dead-code/all] UnassignedField.Local: Field 's04NeverAssigned' is never assigned
 Lib/Dead.cs:18: [dead-code/production] UnassignedField.Local: Field 's04NeverAssigned' is never assigned
 Lib/Dead.cs:19: [dead-code/all] NotAccessedField.Global: Field 'S04PublicWriteOnly' is assigned but never read
@@ -100,15 +101,15 @@ Lib/Style.cs:17: [lint] IDE0019: Use pattern matching
 Lib/Style.cs:19: [lint] IDE0020: Use pattern matching
 Lib/Style.cs:20: [lint] IDE0018: Variable declaration can be inlined
 Lib/Style.cs:23: [lint] IDE0017: Object initialization can be simplified
-Lib/Style.cs:24: [lint] IDE0017: Object initialization can be simplified
-Lib/Style.cs:25: [lint] IDE0017: Object initialization can be simplified
+Lib/Style.cs:24: [lint] IDE0017: Object initialization can be simplified # SDK 8 10
+Lib/Style.cs:25: [lint] IDE0017: Object initialization can be simplified # SDK 8 10
 Lib/Style.cs:26: [lint] IDE0028: Collection initialization can be simplified
 Lib/Style.cs:27: [lint] IDE0028: Collection initialization can be simplified
 Lib/Style.cs:28: [lint] IDE0028: Collection initialization can be simplified
 Lib/Style.cs:29: [lint] IDE0029: Null check can be simplified
 Lib/Style.cs:2: [lint] IDE0005: Using directive is unnecessary.
 Lib/Style.cs:30: [lint] IDE0031: Null check can be simplified
-Lib/Style.cs:31: [lint] IDE0350: Lambda expression can be simplified
+Lib/Style.cs:31: [lint] IDE0350: Lambda expression can be simplified # SDK 9 10
 Lib/Style.cs:32: [lint] IDE0054: Use '++' operator
 Lib/Style.cs:33: [lint] IDE0056: Indexing can be simplified
 Lib/Style.cs:34: [lint] IDE0057: Substring can be simplified
@@ -140,7 +141,7 @@ Lib/Style.cs:6: [dead-code/all] UnusedType.Global: Type 'StyleSeeds' is never us
 Lib/Style.cs:6: [dead-code/production] UnusedType.Global: Type 'StyleSeeds' is never used
 Lib/Style.cs:9: [lint] IDE0044: Make field readonly
 Lib/Style.cs:9: [lint] IDE0090: 'new' expression can be simplified
-Lib/Style.cs:9: [lint] IDE0330: Use 'System.Threading.Lock'
+Lib/Style.cs:9: [lint] IDE0330: Use 'System.Threading.Lock' # SDK 9 10
 UnitTest/Fact.cs:1: [lint] IDE0130: Namespace "Xunit" does not match folder structure, expected "UnitTest"
 UnitTest/S13_Value.cs:15: [dead-code/all] UnusedType.Global: Type 'S17DeadInTests' is never used
 UnitTest/S13_Value.cs:17: [dead-code/all] UnusedMember.Global: Method 'S17NeverUsed' is never used

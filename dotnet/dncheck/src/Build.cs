@@ -7,18 +7,20 @@ internal static class Build
 {
     /// <param name="keep">Projects whose record still matches the files on disk. Every other project compiles again.</param>
     /// <param name="fromScratch">Some input is older than MSBuild's file times can show.</param>
-    public static int Run(Options options, string run, IEnumerable<string> keep, bool fromScratch)
+    public static int Run(Options options, string output, string run, IEnumerable<string> keep, bool fromScratch)
     {
         Directory.CreateDirectory(Path.Combine(run, "keep"));
         foreach (var id in keep) File.WriteAllText(Path.Combine(run, "keep", id), "");
 
-        var start = new ProcessStartInfo("dotnet") { WorkingDirectory = options.Root, UseShellExecute = false };
+        var start = Sdk.Start(options.Root, "build");
         start.Environment["MSBUILDLOGIMPORTS"] = "1";
-        start.ArgumentList.Add("build");
         if (options.Solution is { } solution) start.ArgumentList.Add(solution);
         string[] arguments =
         [
             "-c", options.Configuration, "-v", "quiet", "-nologo",
+            // Everything goes to a folder of dncheck's own. In the usual obj, a later `dotnet build` would find a finished compile and stay silent about what this one tolerates.
+            $"-p:ArtifactsPath={output}", "-p:UseArtifactsOutput=true", "-p:IncludeProjectNameInArtifactsPaths=true",
+            $"-p:CustomBeforeDirectoryBuildProps={Path.Combine(AppContext.BaseDirectory, "build", "dncheck.props")}",
             $"-p:CustomAfterMicrosoftCommonTargets={Path.Combine(AppContext.BaseDirectory, "build", "dncheck.targets")}",
             $"-p:DnCheckRun={run}",
             $"-logger:{typeof(Build).Namespace}.BuildLog,{typeof(Build).Assembly.Location};{LogOf(run)}",

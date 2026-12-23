@@ -13,11 +13,26 @@ Exit code 0: clean. 1: findings. 2: could not check, and the message says why. 3
 It checks every C# project the solution names, wherever it lies, and every project those use. A project the
 build leaves out is an error, not a silence. A project on disk that the solution does not name is not checked.
 
+## Which SDK
+
+It works with .NET SDK 8 (8.0.400 or newer), 9 and 10, and uses that SDK's own compiler and rules. So it is made per SDK:
+
+```nix
+dncheck.override { dotnetPackage = pkgs.dotnet-sdk_8; }
+```
+
+It builds with the `dotnet` on your PATH and with what `global.json` asks for, exactly like `dotnet build`; without one on the PATH, with the
+SDK it was made with. When that is another major version than the one it was made for, too old, or not installed, it
+stops with exit code 2 and says so. The last line of every answer names the SDK.
+
 ## How it works
 
 1. It runs `dotnet build` with `build/dncheck.targets` attached. The compiler runs the
    SDK's style rules anyway; the targets make it write down every result, and the
    exact arguments each project was compiled with. The repository needs no setup.
+   All output goes to dncheck's own folder in the user cache folder, never to your `bin` and `obj`: a normal build
+   before or after it behaves as if dncheck had not run. A repository that sets its own `obj` path shares that one; there, a
+   normal build after dncheck compiles again.
 2. **Lint** is that log: every `IDE` rule at suggestion level or higher. `build/dncheck.globalconfig`
    names the rules `dotnet format style --severity info` enforces by default. A
    repository's `.editorconfig` always wins. A style rule never fails the build by being a warning; one set
@@ -30,7 +45,7 @@ build leaves out is an error, not a silence. A project on disk that the solution
 
 - **Nothing changed since the last run:** the last answer is printed again.
 - **Only C# files were edited:** the touched projects are compiled directly by the SDK's compiler server, and
-  the projects that use them only when their public face changed. This leaves `bin` as it was; `dotnet build` updates it.
+  the projects that use them only when their public face changed.
 - **Anything else:** a normal build. So is an edit to a source generator, or to a project without a reference assembly.
 
 ## What counts as a change
@@ -38,8 +53,7 @@ build leaves out is an error, not a silence. A project on disk that the solution
 Contents are compared, not times, and links are followed. The memory lives in the user cache folder.
 
 - Every file the build says it read, inside the folder or not: sources, project files and their imports,
-  analyzers, settings, resources, references. The compiler's records in `obj` count too, so a compile that failed or
-  that another tool did is never trusted.
+  analyzers, settings, resources, references. dncheck's own records of each compile count too, so one that failed is never trusted.
 - Every other file below the root and the project folders, except each project's own `bin` and `obj`, dot folders,
   `node_modules` outside projects, and `.md`, `.trx` and `.log` files.
 - `Directory.Build.*`, `Directory.Packages.props`, `global.json`, `NuGet.config` and `.editorconfig` in every folder above, also when they appear.
@@ -47,7 +61,7 @@ Contents are compared, not times, and links are followed. The memory lives in th
 
 Packages and the SDK's own files are compared by size and time.
 
-**Not seen**, so delete `obj` or change a project file after one of these:
+**Not seen**, so change a project file after one of these:
 
 - something a build step of your own reads that is none of the above, such as a web address, or an environment variable used only inside a script;
 - a build step of your own that turns C# files into other code: after an edit it runs again only in a normal build;

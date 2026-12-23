@@ -41,6 +41,7 @@
       <DnCheckLine Include="project=$([MSBuild]::Escape('$(MSBuildProjectFullPath)'))" />
       <DnCheckLine Include="record=$([MSBuild]::Escape('$(DnCheckDir)'))" />
       <DnCheckLine Include="roslyn=$([MSBuild]::Escape('$(RoslynTargetsPath)'))" />
+      <DnCheckLine Include="sdk=$([MSBuild]::Escape('$(MSBuildToolsPath)'))" />
       <DnCheckLine Include="test=$(IsTestProject)" />
       <DnCheckLine Include="output=$([MSBuild]::Escape('$(TargetPath)'))" />
       <DnCheckLine Include="reference=$([MSBuild]::Escape('$(TargetRefPath)'))" />
@@ -50,5 +51,7 @@
       <DnCheckLine Include="@(DnCheckRead->'read=%(FullPath)')" />
     </ItemGroup>
     <WriteLinesToFile File="$(DnCheckRun)/$(DnCheckId).project" Lines="@(DnCheckLine)" Overwrite="true" />
+    <!-- This repository places obj itself, so a normal build shares it. Without this file that build compiles again, and says what this one tolerated. -->
+    <Delete Files="$(DnCheckDir)$(MSBuildProjectFile).CoreCompileInputs.cache" Condition="!$(DnCheckDir.StartsWith('$(ArtifactsPath)'))" />
   </Target>
 </Project>

@@ -13,7 +13,7 @@ public static class Program
     {
         if (args is ["--version"])
         {
-            Console.WriteLine($"dncheck {typeof(Program).Assembly.GetName().Version?.ToString(3)}");
+            Console.WriteLine($"dncheck {typeof(Program).Assembly.GetName().Version?.ToString(3)}, made with SDK {Sdk.BuiltWith}");
             return Clean;
         }
         if (Options.Parse(args) is not { } options) return Unchecked;
@@ -35,7 +35,7 @@ public static class Program
         var memory = store.Load();
         var before = Take(options, memory?.Scope ?? Scope.Unknown);
         var changes = memory is null ? null : Stamps.Changes(memory.Files, before);
-        if (changes is { Count: 0 } && memory!.Answers.TryGetValue(options.Question, out var known)) return Print(options, memory.Scope.Folders.Count, known);
+        if (changes is { Count: 0 } && memory!.Answers.TryGetValue(options.Question, out var known)) return Print(options, memory.Scope, known);
         if (!options.Build && changes is not { Count: 0 })
         {
             foreach (var change in (changes ?? []).Take(20)) Console.Error.WriteLine($"❌ {Named(options, change)} changed after the last build");
@@ -57,8 +57,9 @@ public static class Program
             }
             else
             {
+                Sdk.Check(options.Root);
                 run = store.NewRun();
-                var code = Rebuild(options, run, trusted ? Unchanged(projects, changes!) : [], changes is not null && changes.Any(c => IsInvisible(c, before, memory!)), out projects);
+                var code = Rebuild(options, store.Output, run, trusted ? Unchanged(projects, changes!) : [], changes is not null && changes.Any(c => IsInvisible(c, before, memory!)), out projects);
                 if (code != Clean) return code;
                 scope = Scope.Of(projects, Build.Imports(run));
             }
@@ -81,7 +82,7 @@ public static class Program
         }
         // Part of this answer is about code that is no longer there, so it is never good news.
         if (torn && findings.Count == 0) throw new InvalidOperationException("the code changed while this ran");
-        return Print(options, scope!.Folders.Count, findings);
+        return Print(options, scope, findings);
     }
 
     // The answer itself is no input.
@@ -92,14 +93,14 @@ public static class Program
         return stamps;
     }
 
-    private static int Rebuild(Options options, string run, List<string> keep, bool fromScratch, out List<Project> projects)
+    private static int Rebuild(Options options, string output, string run, List<string> keep, bool fromScratch, out List<Project> projects)
     {
         projects = [];
         // A second round only when MSBuild skipped a project that it should compile with other files than last time.
         for (var round = 0; round < 2; round++)
         {
             if (Directory.Exists(run)) Directory.Delete(run, recursive: true);
-            if (Build.Run(options, run, keep, fromScratch) != 0)
+            if (Build.Run(options, output, run, keep, fromScratch) != 0)
             {
                 if (Build.StyleErrors(options, run) is not { } errors) return Failed();
                 Console.Error.WriteLine("❌ A style rule set to error stopped the build, so there may be more, and dead code was not checked.");
@@ -142,12 +143,12 @@ public static class Program
         return Broken;
     }
 
-    private static int Print(Options options, int? projects, List<Finding> findings)
+    private static int Print(Options options, Scope? scope, List<Finding> findings)
     {
         if (options.Json is not null) File.WriteAllText(options.Json, JsonSerializer.Serialize(findings));
         var output = new StringBuilder();
         foreach (var f in findings) output.AppendLine($"{f.File}:{f.Line}: [{f.Pass}] {f.Rule}: {f.Message}");
-        var of = projects is null ? "" : $"{projects} projects: ";
+        var of = scope is null ? "" : $"{scope.Folders.Count} projects, SDK {Path.GetFileName(scope.Sdk)}: ";
         Console.Write(output.AppendLine(findings.Count == 0 ? $"✅ {of}no issues found" : $"❌ {of}{findings.Count} issue(s)"));
         return findings.Count == 0 ? Clean : Found;
     }

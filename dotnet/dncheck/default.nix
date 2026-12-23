@@ -2,10 +2,11 @@
 
 # dncheck: lint and dead code for .NET, read from one build. See README.md.
 #
-# It compiles against, and runs on, the compiler inside the registry's SDK pin,
-# so there is no package to restore and the build needs no network.
+# It compiles against, and runs on, the compiler inside an SDK, so there is no package to
+# restore and the build needs no network. A repository on another SDK takes one made with
+# its own: `dncheck.override { dotnetPackage = pkgs.dotnet-sdk_8; }`.
 let
-  version = "0.1.0";
+  registryDotnet = dotnetPackage;
 
   quiet = ''
     export HOME="$TMPDIR"
@@ -16,31 +17,35 @@ let
     export MSBUILDDISABLENODEREUSE=1
   '';
 
-  dncheck = nixpkgs.stdenvNoCC.mkDerivation {
-    pname = "dncheck";
-    inherit version;
-    src = nixpkgs.lib.cleanSourceWith {
-      src = ./.;
-      filter = path: _: !(builtins.elem (baseNameOf path) [ "bin" "obj" "tests" "default.nix" "README.md" ]);
-    };
-    nativeBuildInputs = [ dotnetPackage nixpkgs.makeWrapper ];
-    buildPhase = ''
-      ${quiet}
-      dotnet build dncheck.csproj -c Release -o out
-    '';
-    installPhase = ''
-      mkdir -p $out/lib/dncheck
-      cp -r out/dncheck.dll out/dncheck.runtimeconfig.json out/dncheck.deps.json out/build $out/lib/dncheck/
-      makeWrapper ${dotnetPackage}/bin/dotnet $out/bin/dncheck \
-        --add-flags $out/lib/dncheck/dncheck.dll \
-        --prefix PATH : ${dotnetPackage}/bin
-    '';
-    passthru.tests = nixpkgs.runCommand "dncheck-tests" { nativeBuildInputs = [ dotnetPackage ]; } ''
-      ${quiet}
-      bash ${./tests}/run.sh ${dncheck}/bin/dncheck | tee $out
-      bash ${./tests}/cases.sh ${dncheck}/bin/dncheck | tee -a $out
-    '';
-    meta.mainProgram = "dncheck";
-  };
+  make = { dotnetPackage ? registryDotnet }:
+    assert nixpkgs.lib.assertMsg (nixpkgs.lib.versionAtLeast dotnetPackage.version "8.0.400")
+      "dncheck needs .NET SDK 8.0.400 or newer, and this is ${dotnetPackage.version}.";
+    nixpkgs.stdenvNoCC.mkDerivation (self: {
+      pname = "dncheck";
+      version = "0.1.0";
+      src = nixpkgs.lib.cleanSourceWith {
+        src = ./.;
+        filter = path: _: !(builtins.elem (baseNameOf path) [ "bin" "obj" "tests" "default.nix" "README.md" ]);
+      };
+      nativeBuildInputs = [ dotnetPackage nixpkgs.makeWrapper ];
+      buildPhase = ''
+        ${quiet}
+        dotnet build dncheck.csproj -c Release -o out
+      '';
+      # The dotnet on the caller's PATH builds the caller's code, as it would without dncheck.
+      installPhase = ''
+        mkdir -p $out/lib/dncheck
+        cp -r out/dncheck.dll out/dncheck.runtimeconfig.json out/dncheck.deps.json out/build $out/lib/dncheck/
+        makeWrapper ${dotnetPackage}/bin/dotnet $out/bin/dncheck \
+          --add-flags $out/lib/dncheck/dncheck.dll \
+          --suffix PATH : ${dotnetPackage}/bin
+      '';
+      passthru.tests = nixpkgs.runCommand "dncheck-tests" { nativeBuildInputs = [ dotnetPackage ]; } ''
+        ${quiet}
+        bash ${./tests}/run.sh ${self.finalPackage}/bin/dncheck | tee $out
+        bash ${./tests}/cases.sh ${self.finalPackage}/bin/dncheck | tee -a $out
+      '';
+      meta.mainProgram = "dncheck";
+    });
 in
-dncheck
+nixpkgs.lib.makeOverridable make { }

@@ -65,8 +65,8 @@ internal static class Recompile
         var response = Path.Combine(folder, "dncheck.rsp");
         var log = Path.Combine(folder, "dncheck.new.sarif");
         File.WriteAllLines(response, project.Arguments.Where(a => a != "/noconfig" && !a.StartsWith("/errorlog:", StringComparison.Ordinal)).Select(Quoted).Append($"/errorlog:\"{log},version=2.1\""));
-        var start = new ProcessStartInfo("dotnet") { WorkingDirectory = project.Folder, UseShellExecute = false, RedirectStandardOutput = true };
-        foreach (var argument in new[] { "exec", Path.Combine(project.RoslynDir, "bincore", "csc.dll"), "/shared", "/noconfig", "/nologo", "@" + response }) start.ArgumentList.Add(argument);
+        var start = Sdk.Start(project.Folder, "exec", Path.Combine(project.RoslynDir, "bincore", "csc.dll"), "/shared", "/noconfig", "/nologo", "@" + response);
+        start.RedirectStandardOutput = true;
         using var process = Process.Start(start) ?? throw new InvalidOperationException("the compiler did not start");
         var output = process.StandardOutput.ReadToEnd();
         process.WaitForExit();
