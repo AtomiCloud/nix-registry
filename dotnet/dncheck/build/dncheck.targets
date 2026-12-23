@@ -1,0 +1,23 @@
+<Project>
+  <!-- Records what the compiler was given and what its analyzers found, so later checks need no second load. -->
+  <PropertyGroup>
+    <ProvideCommandLineArgs>true</ProvideCommandLineArgs>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <DnCheckDir>$(MSBuildProjectDirectory)/$(IntermediateOutputPath)</DnCheckDir>
+    <DnCheckDir Condition="$([System.IO.Path]::IsPathRooted('$(IntermediateOutputPath)'))">$(IntermediateOutputPath)</DnCheckDir>
+    <ErrorLog Condition="'$(ErrorLog)' == ''">$(DnCheckDir)dncheck.sarif,version=2.1</ErrorLog>
+  </PropertyGroup>
+  <!-- The compiler can only see unused imports (IDE0005) while it reads doc comments; the comment warnings that brings stay off. -->
+  <PropertyGroup Condition="'$(DocumentationFile)' == ''">
+    <DocumentationFile>$(IntermediateOutputPath)$(AssemblyName).dncheck.xml</DocumentationFile>
+    <PublishDocumentationFile>false</PublishDocumentationFile>
+    <NoWarn>$(NoWarn);CS1570;CS1571;CS1572;CS1573;CS1574;CS1580;CS1581;CS1584;CS1587;CS1589;CS1590;CS1591;CS1592;CS1598;CS1658;CS1710;CS1711;CS1712;CS1723;CS1734;CS0419</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <EditorConfigFiles Include="$(MSBuildThisFileDirectory)dncheck.globalconfig" />
+  </ItemGroup>
+  <Target Name="DnCheckRecord" AfterTargets="CoreCompile" Condition="'@(CscCommandLineArgs)' != ''">
+    <WriteLinesToFile File="$(DnCheckDir)dncheck.args" Overwrite="true"
+      Lines="# project=$(MSBuildProjectFullPath);# roslyn=$(RoslynTargetsPath);# test=$(IsTestProject);# config=$(Configuration);@(CscCommandLineArgs)" />
+  </Target>
+</Project>

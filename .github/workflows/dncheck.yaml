@@ -1,0 +1,36 @@
+name: dncheck
+
+# The Nix build covers Linux and macOS. dncheck also promises Windows, where there is no Nix.
+on:
+  push:
+    paths:
+      - 'dotnet/dncheck/**'
+      - '.github/workflows/dncheck.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Fixture (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.302
+      - name: Build
+        run: dotnet build dotnet/dncheck/dncheck.csproj -c Release
+      - name: Test
+        run: dotnet/dncheck/tests/run.sh dotnet dotnet/dncheck/bin/Release/net10.0/dncheck.dll

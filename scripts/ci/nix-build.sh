@@ -42,6 +42,7 @@ nix shell --max-jobs 1 --cores 2 nixpkgs#bash \
   dotnet --version &&
   dotnetlint --version &&
   dn-inspect --version &&
+  dncheck --version &&
   deadcode --version &&
   dlint --version &&
   chart-checks --version &&

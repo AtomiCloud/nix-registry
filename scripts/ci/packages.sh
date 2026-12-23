@@ -57,6 +57,8 @@ REGISTRY_PACKAGES=(
   dotnet-pin-contract
   dotnetlint
   dn-inspect
+  dncheck
+  dncheck-tests
   helmlint
   helm-schema
   attic
