@@ -85,6 +85,9 @@ func TestSplitAndCutCalls(t *testing.T) {
 		`1 openat(`+at+`, "cut.sh", O_RDONLY <unfinished ...>`, `1 +++ killed by SIGKILL +++`)
 	same(t, got["look"], "/k/sh", "/box/split.sh", "/box/cut.sh")
 	same(t, got["opaque"])
+	got, _ = looks(t, `1 openat(`+at+`, "cut.sh", O_RDONLY <unfinished ...>`, `1 <... ??? resumed>) = ?`, `1 +++ killed by SIGKILL +++`)
+	same(t, got["look"], "/k/sh", "/box/cut.sh")
+	same(t, got["opaque"])
 }
 
 func TestAThreadThatStartsAProgram(t *testing.T) {

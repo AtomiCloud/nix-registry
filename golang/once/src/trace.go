@@ -224,6 +224,11 @@ func (r *reader) event(pid string, p *tracee, text string) {
 			p.replaced = false
 			return
 		}
+		// Killed inside the call: strace no longer knows which one it was, but we do.
+		if name == "???" && p.hasPend {
+			name, _, _ = strings.Cut(p.pending, "(")
+			tail = ") = ? "
+		}
 		head, had := p.pending, p.hasPend
 		p.pending, p.hasPend = "", false
 		if !had || !strings.HasPrefix(head, name+"(") {
