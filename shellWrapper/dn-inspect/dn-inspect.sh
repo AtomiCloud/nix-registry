@@ -3,7 +3,7 @@ set -eou pipefail
 
 # Handle --version
 if [ "${1:-}" = "--version" ]; then
-  echo "ℹ️ dn-inspect 0.4.0"
+  echo "ℹ️ dn-inspect 0.5.0"
   echo "using dotnet: $("${DN_INSPECT_DOTNET:+$DN_INSPECT_DOTNET/bin/}dotnet" --version)"
   exit 0
 fi
@@ -134,8 +134,9 @@ if [ "$use_projects" = true ]; then
   eval "set -- $project_args"
   for project in "$@"; do
     echo "➕ Adding project: $project"
-    dotnet sln "$sln_file" add "$project" >/dev/null
   done
+  # One call for the whole list: every `dotnet sln add` starts the SDK again.
+  dotnet sln "$sln_file" add "$@" >/dev/null
   echo "✅ Temp solution ready"
 fi
 
@@ -152,6 +153,10 @@ fi
 # contain whitespace (see quote_arg above).
 set -- "$sln_file" "--format=Sarif" "--output=$report_file"
 [ "$no_build" = true ] && set -- "$@" "--no-build"
+# The Roslyn analyzers of the SDK cannot load in ReSharper's host (see below), yet
+# each failed attempt is logged one at a time and takes most of the run. The
+# inspections of ReSharper itself do not use them, and the build reports them anyway.
+set -- "$@" "--properties:EnableNETAnalyzers=false" "--properties:EnforceCodeStyleInBuild=false"
 [ -n "$include_args" ] && eval "set -- \"\$@\" $include_args"
 
 # ReSharper's analyzer host runs on the rolled-forward .NET 10 runtime, where the

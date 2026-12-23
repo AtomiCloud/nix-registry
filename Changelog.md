@@ -1,3 +1,12 @@
+## [6.8.0](https://github.com/AtomiCloud/nix-registry/compare/v6.7.0...v6.8.0) (2026-12-23)
+
+
+### ⬆️ Packages Updated ⬆️
+
+* **dotnetlint:** batch only when the solution matches the folder ([fd7bcaf](https://github.com/AtomiCloud/nix-registry/commit/fd7bcaff90897aea4d9e824fdec3afb3443d0bcb))
+* **dn-inspect:** keep SDK analyzers out of ReSharper's host ([9bd8191](https://github.com/AtomiCloud/nix-registry/commit/9bd81910f0544014e9b432e3e2d5b7618a9f5cb9))
+* **dotnetlint:** pass project paths with a leading dot-slash ([7859239](https://github.com/AtomiCloud/nix-registry/commit/78592397cd2b00e51177ba2a0c1ee760f605c805))
+
 ## [6.7.0](https://github.com/AtomiCloud/nix-registry/compare/v6.6.0...v6.7.0) (2026-11-21)
 
 

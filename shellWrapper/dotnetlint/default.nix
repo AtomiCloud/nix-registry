@@ -2,7 +2,7 @@
 
 let
   # Version of the dotnetlint tool
-  version = "0.1.0";
+  version = "0.2.0";
 
   # The registry's .NET SDK pin (dotnet/default.nix), bound out of the argument
   # so the function parameter below can keep the name `dotnetPackage` without
