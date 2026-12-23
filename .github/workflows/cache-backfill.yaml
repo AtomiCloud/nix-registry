@@ -3,14 +3,18 @@ name: Cache backfill
 # Put every tool of the named registry releases into the public Attic cache, on every system.
 #
 # Why this exists: CI only started pushing in v5.9.1, only from linux, and only a list that was
-# missing six packages. A template still pinned to an older release (several are: v3.3.0,
-# v2.27.0, v2.6.1, v2.3.0, v1.0.4) builds that release's tools from source, and nothing in
-# the normal pipeline will ever revisit it. Run this once for the releases consumers pin, and
-# again whenever a template pins another.
+# missing six packages. A template still pinned to an older release builds that release's tools
+# from source, and nothing in the normal pipeline will ever revisit it. The default list is only
+# the releases a template pins in a DEV SHELL today (dotnet-base, dotnet-api and dotnet-lib: v3.3.0;
+# bun-base, bun-cli, bun-lib and bun-consumer: v2.27.0). Older pins that only appear as inputs of
+# another flake (v2.6.1, v2.3.0, v1.0.4) are not realised by any shell and are left out. Run it
+# again, naming the tag, when a template pins another.
 #
 # Trust: it can only run from `main`, only when someone with write access dispatches it, and
-# cache-heal.sh refuses anything that is not a release tag of this repository, so no branch or
-# pull request code is ever built with the push token in the job.
+# cache-heal.sh refuses anything that is not a release tag of this repository. Old release code
+# runs here WITHOUT the push token: the planning step evaluates and builds it with no credential in
+# its environment. Only the last step, which runs main's cache-push.sh and no old code, gets the
+# token, and the login is removed again whatever happens.
 
 on:
   workflow_dispatch:
@@ -18,7 +22,7 @@ on:
       tags:
         description: 'Release tags, space separated (e.g. "v3.3.0 v2.27.0"), or "all" for every vX.Y.Z tag'
         required: true
-        default: 'v3.3.0 v2.27.0 v2.6.1 v2.3.0 v1.0.4'
+        default: 'v3.3.0 v2.27.0'
 
 concurrency:
   group: cache-backfill
@@ -40,14 +44,16 @@ jobs:
           - name: MacOS aarch64
             os: macos-latest
     runs-on: ${{ matrix.platform.os }}
-    timeout-minutes: 350
+    timeout-minutes: 240
+    permissions:
+      contents: read
     steps:
       - uses: AtomiCloud/actions.setup-nix@v3
         with:
           namespacelabs: 'false'
-          attic-token: ${{ secrets.ATTIC_TOKEN }}
 
-      - name: Heal the cache
+      - name: Plan (no token)
+        timeout-minutes: 190
         env:
           # Passed through the environment, never interpolated into the script.
           TAGS: ${{ inputs.tags }}
@@ -57,4 +63,14 @@ jobs:
             TAGS=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | tr '\n' ' ')
           fi
           read -r -a refs <<<"$TAGS"
-          ./scripts/ci/cache-heal.sh primordial:primordial "${refs[@]}"
+          ./scripts/ci/cache-heal.sh "$RUNNER_TEMP/cache" "${refs[@]}"
+
+      - name: Push to Attic
+        timeout-minutes: 40
+        env:
+          ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}
+        run: ./scripts/ci/cache-push.sh primordial:primordial "$RUNNER_TEMP/cache/roots.tsv"
+
+      - name: Remove the Attic login
+        if: always()
+        run: rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/attic" "$HOME/Library/Application Support/attic"

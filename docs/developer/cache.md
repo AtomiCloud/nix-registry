@@ -9,29 +9,62 @@ ratchet servers) substitute it instead of building it.
 | public key      | `primordial:puK/sRe9wgfcreXNCR+rym2gwLuICwIWyAwTSG9ctkU=`                                           |
 | push            | `https://attic-direct.primordial.atomi.cloud` (DNS-only, no 100 MB body cap), token = `ATTIC_TOKEN` |
 
-`AtomiCloud/actions.setup-nix` configures the read side in CI (priority 35 on Linux, 45 on macOS). Nothing
+`AtomiCloud/actions.setup-nix` configures the read side in CI (priority 35 on Linux, 45 on macOS; the plan to move Linux to 45 is AtomiCloud/actions.setup-nix PR 36). Nothing
 else configures it: a plain `nix develop` on a developer machine or a server reads only what that machine's
 `nix.conf` lists. See "Reading the cache" below.
 
 ## What is pushed, and when
 
-| when                 | what                                                                             | who pushes                                          |
-| -------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------- |
-| every push to `main` | every output of every package, on x86_64-linux, aarch64-linux and aarch64-darwin | the `Push to Attic` step of `build` / `build-macos` |
-| after every release  | the newest release tag is audited and anything missing is built and pushed       | `cache-release`                                     |
-| on demand            | any release tags you name (older releases pinned by templates)                   | `Cache backfill` workflow                           |
+| when                         | what                                                                             | who pushes                                          |
+| ---------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------- |
+| every push to `main`         | every output of every package, on x86_64-linux, aarch64-linux and aarch64-darwin | the `Push to Attic` step of `build` / `build-macos` |
+| after a release THIS run cut | the new release tag: every output and closure checked, what is missing is pushed | `cache-release` (runs only when a tag was cut)      |
+| on demand                    | release tags you name; the default is v3.3.0 and v2.27.0, the pins in templates  | `Cache backfill` workflow                           |
 
-**Never from a pull request.** The workflow runs on `push`; the push token is passed to a job only when
-`github.ref == 'refs/heads/main'`, and `Cache backfill` runs only from `main` and only for release tags
+Older pins (v2.6.1, v2.3.0, v1.0.4) appear in templates only as inputs of `cyanprintpkgs`; no dev shell
+realises them, so the default list leaves them out. Name them if a template starts using one.
+
+**Never from a pull request.** The workflow runs on `push`, and the push step runs only when
+`github.ref == 'refs/heads/main'`. `Cache backfill` runs only from `main` and only for release tags
 (`cache-heal.sh` refuses a branch name or a SHA).
+
+## The token is in one step, and only there
+
+Building, smoke-testing and evaluating old releases never run with the push token. Every job that
+publishes has the same three steps:
+
+1. **Plan, no token.** Nix is set up without `attic-token`. `cache-build.sh` (main) or `cache-heal.sh`
+   (old tags) evaluates and builds, then writes `roots.tsv`: every output that should be published. **Old
+   release code runs here, without the token**: a tag existing is not proof that its code is trustworthy,
+   so the worst it can do is build something wrong, and the verification below refuses to call that green.
+2. **Push to Attic, token.** `ATTIC_TOKEN` is in the `env:` of this one step. `cache-push.sh` logs in,
+   pushes, verifies, and removes the login on exit. The step has a time limit.
+3. **Remove the Attic login**, an `always()` step, in case the script was killed.
+
+`scripts/ci/tests/cache-scripts.sh` fails if the token appears in any other step, or if a push step has no
+time limit or no login removal.
+
+## Green means confirmed, and nothing less
+
+`cache-push.sh` is green only when, for **every** root, the output and its **whole runtime closure** are
+confirmed: each path has a valid narinfo, signed by our key, at the **direct** endpoint (the Cloudflare edge
+can say 200 for a path the origin lost), or is served by cache.nixos.org. The check walks `References:` of
+each narinfo (`closure_check` in `cache-lib.sh`). Anything it cannot tell is UNKNOWN and red:
+
+- `nix path-info` failing, a push that exits 0, a curl that dies after a 200 header, a 200 that is not a
+  narinfo for that path, an unsigned narinfo, a build with no outputs, an empty roots file, a plan that
+  reported a problem. None of these is "nothing missing".
+- Expected outputs come from evaluation, not from what `nix build` printed.
 
 ## A failed push is loud, and does not hold a release
 
 `release` needs `build`, so a push failure must not fail `build`. It is made loud another way:
 
-1. `cache-build.sh` fails with an error annotation and a job summary (not logged in, push failed three
-   times, or pushed but the cache does not serve the path).
-2. The step is `continue-on-error`, so the release proceeds; `Report a failed push` marks the leg.
+1. `cache-build.sh` / `cache-push.sh` fail with an error annotation and a job summary (no token, login
+   refused, push failed three times, something missing from the closure, or unconfirmed).
+2. Both steps are `continue-on-error` with a time limit (15 minutes), so a slow or down cache delays a
+   release by at most that, and a login or setup failure of the cache stops nothing: the token is not even
+   set up before the build. `Report a failed push` marks the leg (failure or timeout).
 3. `cache-alert` fails, which turns the whole run red. Nothing lists it in `needs`.
 
 To repair: run the `Cache backfill` workflow for the affected tag.
@@ -45,7 +78,7 @@ the flake exports a package that is on neither, so a new package cannot silently
 ## Auditing
 
 ```sh
-scripts/ci/cache-audit.sh --quiet                                   # this checkout, this system
+scripts/ci/cache-audit.sh --quiet --closure --base https://attic-direct.primordial.atomi.cloud/primordial                                   # this checkout, this system
 scripts/ci/cache-audit.sh --flake 'git+file://'"$PWD"'?ref=refs/tags/v3.3.0' --system x86_64-linux
 ```
 
@@ -56,8 +89,8 @@ needs a build to evaluate; CI audits each system on its own runner.
 ## Tests
 
 `scripts/ci/tests/cache-scripts.sh` runs the scripts against stub `nix`, `curl` and `attic`: no network, no
-token. It plants each failure (missing output, outage, failed login, failed push, push the cache does not
-serve, unlisted package, ref that is not a release tag) and fails if any gets through. It runs in the
+token. It plants each failure (missing output or runtime dependency, outage, failed login, failed push, failing `nix path-info`, curl dying after a 200, edge 200 against origin 404, push the cache does not
+serve, build with no outputs, unlisted package, ref that is not a release tag, token in the wrong step) and fails if any gets through. It runs in the
 `Pre-Commit` job.
 
 ## Reading the cache

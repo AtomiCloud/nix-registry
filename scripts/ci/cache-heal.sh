@@ -1,28 +1,36 @@
 #!/usr/bin/env bash
-# Make sure every output of every package of one or more registry RELEASES is in the cache:
-# audit each release, build what is missing, push it, audit again.
+# Plan the repair of the cache for one or more registry RELEASES: for each, check every output and
+# its whole runtime closure at the direct endpoint, and build what is missing. NO TOKEN here.
 #
-#   cache-heal.sh <cache> <ref>...        ref = a release tag, e.g. v3.3.0
+#   cache-heal.sh <out-dir> <ref>...        ref = a release tag, e.g. v3.3.0
+#
+# It writes <out-dir>/roots.tsv (every output of every release: label<TAB>package<TAB>output<TAB>
+# path) and <out-dir>/attic-bin, like cache-build.sh. cache-push.sh then publishes and verifies
+# them in a step that alone gets the token. Old release code is evaluated and BUILT HERE, so it
+# never runs with a push credential in its environment.
 #
 # This is the "every released version" half of the cache. A release commit is `[skip ci]`, and
 # versions before 5.9.1 were released by a CI that had no push step at all, so a template still
 # pinned to one of them builds that version's tools from source. Run per system on a native
 # runner: building another system's packages needs that system.
 #
-# Safe to rerun: it only builds and pushes what the audit finds missing, so a release that is
-# already fully cached costs one evaluation and a few hundred HTTP HEAD-sized requests.
+# Safe to rerun: a release whose outputs and closures are all confirmed costs one evaluation and a
+# few hundred small HTTP requests, and builds nothing.
 #
 # Trust: refs must be release tags of this repository (vN, vN.M or vN.M.K). A branch name or a
-# SHA is refused, so code that has not been through main and a release is never built with a
-# push token in the job.
+# SHA is refused. A tag existing is not proof the old code is trustworthy, which is why the token
+# is kept out of this step: the worst old code can do here is build wrongly, and the push step then
+# publishes only what is in the store, verified signed by our key.
 #
-# Exit: 0 every release fully cached afterwards; 1 some release still has a missing output.
+# Exit: 0 always (64 on bad usage). A refused ref, an evaluation or a build that failed is an error
+# annotation and a line in <out-dir>/problems; cache-push.sh then publishes what there is and stays
+# red. Failing here instead would skip the push step and lose the healthy releases with it.
 set -euo pipefail
 
-cache="${1:-}"
+out="${1:-}"
 shift || true
-if [ -z "$cache" ] || [ $# -eq 0 ]; then
-  echo "Usage: $0 <cache> <tag>..."
+if [ -z "$out" ] || [ $# -eq 0 ]; then
+  echo "Usage: $0 <out-dir> <tag>..."
   exit 64
 fi
 
@@ -30,68 +38,54 @@ here="$(dirname "$0")"
 # shellcheck disable=SC1091 # read at run time
 source "$here/cache-lib.sh"
 
+mkdir -p "$out"
+: >"$out/roots.tsv"
+: >"$out/problems"
 system=$(current_system)
-failed=0
-summary=""
+problem() {
+  ci_error "$1" "$2"
+  echo "$2" >>"$out/problems"
+}
 
 for ref in "$@"; do
   if ! [[ $ref =~ ^v[0-9]+(\.[0-9]+){0,2}$ ]] || ! git rev-parse -q --verify "refs/tags/$ref" >/dev/null; then
-    ci_error "Refused ref" "'$ref' is not a release tag of this repository; only release tags are built with a push token."
-    failed=1
-    summary+="| \`$ref\` | refused | not a release tag |"$'\n'
+    problem "Refused ref" "'$ref' is not a release tag of this repository; only release tags are built for the cache."
     continue
   fi
   flake="git+file://$PWD?ref=refs/tags/$ref"
   echo "━━ $ref ($system)"
 
-  rc=0
-  report=$("$here/cache-audit.sh" --flake "$flake" --system "$system" --quiet) || rc=$?
-  printf '%s\n' "$report"
-  if [ "$rc" = 0 ]; then
-    summary+="| \`$ref\` | complete | nothing to push |"$'\n'
+  if ! rows=$(cache_outputs "$flake" "$system") || [ -z "$rows" ]; then
+    problem "Evaluation failed" "$ref: could not list the outputs of packages.${system}."
     continue
   fi
-  if [ "$rc" = 2 ]; then
-    ci_error "Cache did not answer" "$ref: could not tell what the cache holds; not building blind."
-    failed=1
-    summary+="| \`$ref\` | unknown | cache unreachable |"$'\n'
-    continue
-  fi
+  printf '%s\n' "$rows" | awk -F'\t' -v l="$ref" '{ print l "\t" $1 "\t" $2 "\t" $3 }' >>"$out/roots.tsv"
 
-  # Build and push each missing package. One that no longer builds (an upstream tarball gone
-  # from an old release) is reported and does not stop the others.
-  built=""
-  while IFS=$'\t' read -r _status pkg _out _path; do
+  # What is missing, judged at the DIRECT endpoint and including the closure: the edge can say 200
+  # for a path the origin lacks, and a root can be there with a dependency gone.
+  rc=0
+  report=$("$here/cache-audit.sh" --flake "$flake" --system "$system" --base "$CACHE_DIRECT_URL" --closure --quiet) || rc=$?
+  printf '%s\n' "$report"
+  case "$rc" in
+  0) continue ;;
+  2)
+    problem "Cache did not answer" "$ref: could not tell what the cache holds; not building blind."
+    continue
+    ;;
+  esac
+
+  # Build each package that has something missing. One that no longer builds (an upstream tarball
+  # gone from an old release) is reported and does not stop the others.
+  while IFS=$'\t' read -r _status pkg o _path; do
     echo "🔨 $ref: building $pkg"
-    if outs=$(nix build --no-link --print-out-paths "${flake}#packages.${system}.\"${pkg}\""); then
-      built+="$outs"$'\n'
-    else
-      ci_error "Build failed" "$ref: ${pkg} did not build on ${system}"
+    if ! nix build --no-link "${flake}#packages.${system}.\"${pkg}\"^${o}"; then
+      problem "Build failed" "$ref: ${pkg}.${o} did not build on ${system}"
     fi
   done < <(printf '%s\n' "$report" | awk -F'\t' '$1 == "MISS"')
-
-  if [ -n "$built" ]; then
-    # shellcheck disable=SC2086 # one store path per word
-    push_ours "$cache" $built || ci_error "Attic push failed" "$ref: pushing the missing outputs to $cache failed"
-  fi
-
-  rc=0
-  after=$("$here/cache-audit.sh" --flake "$flake" --system "$system" --base "$CACHE_DIRECT_URL" --quiet) || rc=$?
-  printf '%s\n' "$after"
-  if [ "$rc" = 0 ]; then
-    summary+="| \`$ref\` | healed | built and pushed $(printf '%s\n' "$report" | count_miss) |"$'\n'
-  else
-    failed=1
-    summary+="| \`$ref\` | **still missing** | $(printf '%s\n' "$after" | count_miss) output(s) |"$'\n'
-  fi
 done
 
-{
-  echo "### Registry cache, ${system}"
-  echo
-  echo "| release | result | detail |"
-  echo "|---|---|---|"
-  printf '%s' "$summary"
-} | ci_summary
-
-exit "$failed"
+if attic_path=$(nix build --no-link --print-out-paths ".#packages.${system}.attic^out") && [ -x "$attic_path/bin/attic" ]; then
+  printf '%s\n' "$attic_path/bin/attic" >"$out/attic-bin"
+fi
+[ -s "$out/problems" ] || rm -f "$out/problems"
+exit 0

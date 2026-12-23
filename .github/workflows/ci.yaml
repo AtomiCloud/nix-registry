@@ -35,6 +35,13 @@ jobs:
   #
   # To revert: fold the `build-macos` runner back in as a third `platform`
   # entry and delete `build-macos` and this comment.
+  #
+  # THE CACHE PUSH (both legs). Nix is set up WITHOUT the Attic token, and everything that builds or
+  # runs registry code runs without it. The token is handed to ONE step, "Push to Attic", on main
+  # only, and the login is removed again afterwards (by the script, and by an always() step). The
+  # push is bounded (15 minutes), `continue-on-error`, and its failure, timeout or a failed login
+  # never holds a release: `release` needs this job, which stays green; `cache-alert` turns the run
+  # red instead.
   build:
     name: Nix Build
     strategy:
@@ -47,77 +54,90 @@ jobs:
           - name: Linux aarch64
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.platform.os }}
-    # Set (to 'true') only by a leg whose push failed; see `cache-alert`.
+    # Set (to 'true') only by a leg whose cache push did not complete; see `cache-alert`.
     outputs:
       cache_push_failed: ${{ steps.push-report.outputs.failed }}
     steps:
-      # Setup
-      # The Attic token is passed on main only: setup-nix logs in to Attic when
-      # it gets one, and only main pushes. Reads need no token. A pull request
-      # never reaches a push: this workflow runs on `push`, and the token and
-      # every push step below are gated on the main ref.
+      # Setup. No Attic token: reads need none, and a pull request must never be near one.
       - uses: AtomiCloud/actions.setup-nix@v3
         with:
           namespacelabs: 'false'
-          attic-token: ${{ github.ref == 'refs/heads/main' && secrets.ATTIC_TOKEN || '' }}
 
       - name: Nix Build
         run: ./scripts/ci/nix-build.sh
 
-      # Push what was just built to the public Attic cache, so consumers of a
-      # release substitute it instead of building it cold. `primordial:primordial`
-      # is setup-nix's login alias and cache, the same cache it reads from.
-      #
-      # DECISION: a failed push does not fail THIS job, because `release` needs
-      # this job and a cache outage must not hold a release back. It is loud
-      # instead: the script prints an error annotation and writes the job summary,
-      # `push-report` marks the leg, and `cache-alert` turns the whole run red.
-      # (Before, the step went red inside a green job and nobody was told.)
-      - name: Push to Attic
-        id: push
+      # From here on: main only. Write down what is to be published (no token).
+      - name: Plan the cache push
+        id: plan
         if: github.ref == 'refs/heads/main'
         continue-on-error: true
-        run: ./scripts/ci/cache-build.sh primordial:primordial
+        timeout-minutes: 15
+        run: ./scripts/ci/cache-build.sh "$RUNNER_TEMP/cache"
+
+      # Publish and verify. `primordial:primordial` is the Attic login alias and cache the consumers
+      # read from. The script reads the token from the environment, removes the login on exit, and is
+      # green only when every output and its whole runtime closure is confirmed at the direct endpoint.
+      - name: Push to Attic
+        id: push
+        if: github.ref == 'refs/heads/main' && steps.plan.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}
+        run: ./scripts/ci/cache-push.sh primordial:primordial "$RUNNER_TEMP/cache/roots.tsv"
+
+      - name: Remove the Attic login
+        if: always() && github.ref == 'refs/heads/main'
+        run: rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/attic" "$HOME/Library/Application Support/attic"
 
       - name: Report a failed push
         id: push-report
-        if: always() && github.ref == 'refs/heads/main' && steps.push.outcome == 'failure'
+        if: always() && github.ref == 'refs/heads/main' && (steps.plan.outcome == 'failure' || steps.plan.outcome == 'cancelled' || steps.push.outcome == 'failure' || steps.push.outcome == 'cancelled')
         run: |
-          echo "::error title=Attic push failed (${{ matrix.platform.name }})::The registry packages built on ${{ matrix.platform.name }} were NOT pushed to the cache. The release goes ahead; consumers build these from source until a later push succeeds."
+          echo "::error title=Attic push failed (${{ matrix.platform.name }})::The registry packages built on ${{ matrix.platform.name }} were NOT confirmed in the cache. The release goes ahead; consumers build these from source until a later push succeeds."
           echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # Informational leg — same build as `build`, deliberately absent from
-  # `release.needs`. See the TEMPORARY POSTURE comment above.
-  #
-  # It pushes too. Until now it had no token and no push step, so nothing built
-  # for aarch64-darwin ever reached the cache and every Apple Silicon consumer
-  # built the whole registry from source.
+  # `release.needs`. See the TEMPORARY POSTURE comment above. It plans, pushes
+  # and verifies the same way, so Apple Silicon consumers get the registry from the cache too.
   build-macos:
     name: Nix Build (MacOS aarch64)
     runs-on: macos-latest
     outputs:
       cache_push_failed: ${{ steps.push-report.outputs.failed }}
     steps:
-      # Setup
       - uses: AtomiCloud/actions.setup-nix@v3
         with:
           namespacelabs: 'false'
-          attic-token: ${{ github.ref == 'refs/heads/main' && secrets.ATTIC_TOKEN || '' }}
 
       - name: Nix Build
         run: ./scripts/ci/nix-build.sh
 
-      - name: Push to Attic
-        id: push
+      - name: Plan the cache push
+        id: plan
         if: github.ref == 'refs/heads/main'
         continue-on-error: true
-        run: ./scripts/ci/cache-build.sh primordial:primordial
+        timeout-minutes: 15
+        run: ./scripts/ci/cache-build.sh "$RUNNER_TEMP/cache"
+
+      - name: Push to Attic
+        id: push
+        if: github.ref == 'refs/heads/main' && steps.plan.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}
+        run: ./scripts/ci/cache-push.sh primordial:primordial "$RUNNER_TEMP/cache/roots.tsv"
+
+      - name: Remove the Attic login
+        if: always() && github.ref == 'refs/heads/main'
+        run: rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/attic" "$HOME/Library/Application Support/attic"
 
       - name: Report a failed push
         id: push-report
-        if: always() && github.ref == 'refs/heads/main' && steps.push.outcome == 'failure'
+        if: always() && github.ref == 'refs/heads/main' && (steps.plan.outcome == 'failure' || steps.plan.outcome == 'cancelled' || steps.push.outcome == 'failure' || steps.push.outcome == 'cancelled')
         run: |
-          echo "::error title=Attic push failed (MacOS aarch64)::The registry packages built on MacOS aarch64 were NOT pushed to the cache."
+          echo "::error title=Attic push failed (MacOS aarch64)::The registry packages built on MacOS aarch64 were NOT confirmed in the cache."
           echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # Turns a failed cache push into a red run WITHOUT touching the release: nothing
@@ -151,6 +171,10 @@ jobs:
       - obs-parity
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    # Whether THIS run cut a release, and which: `cache-release` runs only then.
+    outputs:
+      cut: ${{ steps.after.outputs.cut }}
+      tag: ${{ steps.after.outputs.tag }}
     steps:
       # Setup
       - uses: AtomiCloud/actions.setup-nix@v3
@@ -162,6 +186,12 @@ jobs:
         with:
           namespacelabs: 'false'
 
+      - name: Newest release before
+        id: before
+        run: |
+          git fetch --tags --force origin
+          echo "tag=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | head -n 1)" >> "$GITHUB_OUTPUT"
+
       # action
       - name: Release
         env:
@@ -169,19 +199,29 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: nix develop .#releaser -c scripts/ci/release.sh
 
-  # The "every released version is cached" check. A release commit is `[skip ci]`, so it is
-  # never built on its own; it carries the same packages the main build just pushed, and this
-  # job PROVES that rather than assuming it: for the newest release tag it asks the cache for
-  # every output on each system and builds and pushes whatever is missing.
+      - name: Newest release after
+        id: after
+        env:
+          BEFORE: ${{ steps.before.outputs.tag }}
+        run: |
+          git fetch --tags --force origin
+          tag=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | head -n 1)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ -n "$tag" ] && [ "$tag" != "$BEFORE" ]; then echo "cut=true" >> "$GITHUB_OUTPUT"; else echo "cut=false" >> "$GITHUB_OUTPUT"; fi
+
+  # The "every released version is cached" check, for a release THIS run cut (and only then). A
+  # release commit is `[skip ci]`, so it is never built on its own; it carries the same packages
+  # the main build just pushed, and this job PROVES that for the new tag, on each system: every
+  # output and its whole closure at the direct endpoint, building and pushing only what is missing.
   #
-  # Nothing waits for it and nothing depends on it, so a cache outage cannot hold a release
-  # back; a failure turns the run red, which is the signal. When no new release was cut it
-  # re-audits the previous one and finds nothing to do.
+  # Nothing waits for it and nothing depends on it, so a cache outage cannot hold a release back; a
+  # failure turns the run red, which is the signal. Old-release code is evaluated and built with NO
+  # token; only the push step has one.
   cache-release:
     name: Cache the release (${{ matrix.platform.name }})
     needs:
       - release
-    if: github.ref == 'refs/heads/main' && needs.release.result == 'success'
+    if: github.ref == 'refs/heads/main' && needs.release.result == 'success' && needs.release.outputs.cut == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -193,16 +233,29 @@ jobs:
           - name: MacOS aarch64
             os: macos-latest
     runs-on: ${{ matrix.platform.os }}
-    timeout-minutes: 180
+    timeout-minutes: 90
+    permissions:
+      contents: read
     steps:
       - uses: AtomiCloud/actions.setup-nix@v3
         with:
           namespacelabs: 'false'
-          attic-token: ${{ secrets.ATTIC_TOKEN }}
 
-      - name: Cache the newest release
+      - name: Plan (no token)
+        id: plan
+        timeout-minutes: 60
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
         run: |
           git fetch --tags --force origin
-          tag=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | head -n 1)
-          echo "Newest release: $tag"
-          ./scripts/ci/cache-heal.sh primordial:primordial "$tag"
+          ./scripts/ci/cache-heal.sh "$RUNNER_TEMP/cache" "$TAG"
+
+      - name: Push to Attic
+        timeout-minutes: 20
+        env:
+          ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}
+        run: ./scripts/ci/cache-push.sh primordial:primordial "$RUNNER_TEMP/cache/roots.tsv"
+
+      - name: Remove the Attic login
+        if: always()
+        run: rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/attic" "$HOME/Library/Application Support/attic"
