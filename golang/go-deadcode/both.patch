@@ -1,0 +1,84 @@
+--- a/cmd/deadcode/deadcode.go
++++ b/cmd/deadcode/deadcode.go
+@@ -40,6 +40,7 @@
+ 
+ // flags
+ var (
++	bothFlag = flag.Bool("both", false, "answer with and without -test from one load, as JSON {whole, production}; exit 1 when either finds something")
+ 	testFlag = flag.Bool("test", false, "include implicit test packages and executables")
+ 	tagsFlag = flag.String("tags", "", "comma-separated list of extra build tags (see: go help buildconstraint)")
+ 
+@@ -113,10 +114,17 @@
+ 		}
+ 	}
+ 
++	if *bothFlag {
++		if *whyLiveFlag != "" || *formatFlag != "" {
++			log.Fatalf("-both cannot be combined with -whylive or -f")
++		}
++		*testFlag = true
++	}
++
+ 	// Load, parse, and type-check the complete program(s).
+ 	cfg := &packages.Config{
+ 		BuildFlags: []string{"-tags=" + *tagsFlag},
+-		Mode:       packages.LoadAllSyntax | packages.NeedModule,
++		Mode:       packages.LoadAllSyntax | packages.NeedModule | packages.NeedForTest,
+ 		Tests:      *testFlag,
+ 	}
+ 	initial, err := packages.Load(cfg, flag.Args()...)
+@@ -157,6 +165,8 @@
+ 	prog, pkgs := ssautil.AllPackages(initial, ssa.InstantiateGenerics)
+ 	prog.Build()
+ 
++	// Not indented, to keep the difference with the original small.
++	analyze := func(initial []*packages.Package, pkgs []*ssa.Package) []any {
+ 	mains := ssautil.MainPackages(pkgs)
+ 	if len(mains) == 0 {
+ 		log.Fatalf("no main packages")
+@@ -292,7 +302,7 @@
+ 			format = *formatFlag
+ 		}
+ 		printObjects(format, edges)
+-		return
++		return nil
+ 	}
+ 
+ 	// Group unreachable functions by package path.
+@@ -370,6 +380,36 @@
+ 		}
+ 	}
+ 
++	return packages
++	}
++
++	if *bothFlag {
++		// What a build without tests sees: the packages themselves, not their test variants.
++		var initialProd []*packages.Package
++		var pkgsProd []*ssa.Package
++		for i, p := range initial {
++			if p.ForTest == "" && !strings.HasSuffix(p.ID, ".test") {
++				initialProd = append(initialProd, p)
++				pkgsProd = append(pkgsProd, pkgs[i])
++			}
++		}
++		whole, production := analyze(initial, pkgs), analyze(initialProd, pkgsProd)
++		out, err := json.MarshalIndent(map[string]any{"whole": whole, "production": production}, "", "  ")
++		if err != nil {
++			log.Fatalf("internal error: %v", err)
++		}
++		fmt.Printf("%s\n", out)
++		if len(whole)+len(production) > 0 {
++			os.Exit(1)
++		}
++		return
++	}
++
++	packages := analyze(initial, pkgs)
++	if *whyLiveFlag != "" {
++		return
++	}
++
+ 	// Default line-oriented format: "a/b/c.go:1:2: unreachable func: T.f"
+ 	format := `{{range .Funcs}}{{printf "%s: unreachable func: %s\n" .Position .Name}}{{end}}`
+ 	if *formatFlag != "" {

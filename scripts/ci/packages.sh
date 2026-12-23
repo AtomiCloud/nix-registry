@@ -67,6 +67,8 @@ REGISTRY_PACKAGES=(
   chart-checks-tests
   problemgen
   problemgen-tests
+  go-deadcode
+  go-deadcode-tests
   ul
   ul-tests
   obs

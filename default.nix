@@ -39,6 +39,9 @@ let
     problemgen = import ./golang/problemgen/default.nix { inherit nixpkgs go; };
     # Offline end-to-end test of problemgen: a build, so no network by construction.
     problemgen-tests = problemgen.passthru.tests;
+    # go-deadcode: deadcode with `-both`, whole and production from one load. See golang/go-deadcode/default.nix.
+    go-deadcode = import ./golang/go-deadcode/default.nix { inherit nixpkgs go; };
+    go-deadcode-tests = go-deadcode.passthru.tests;
     # ul: the ubiquitous-language tool (UL.yaml scan, overlay, JSON/Markdown, lookup, check, gen).
     # See golang/ul/default.nix.
     ul = import ./golang/ul/default.nix { inherit nixpkgs go; };
