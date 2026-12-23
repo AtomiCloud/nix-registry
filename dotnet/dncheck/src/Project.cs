@@ -18,7 +18,8 @@ internal static class Paths
     {
         if (Path.GetDirectoryName(path) is not { } parent) return path;
         var here = Path.Combine(Real(parent), Path.GetFileName(path));
-        return new DirectoryInfo(here).ResolveLinkTarget(returnFinalTarget: true) is { } target ? Real(target.FullName) : here;
+        // .NET cannot resolve a folder that is gone.
+        return new DirectoryInfo(here) is { LinkTarget: not null } link && link.ResolveLinkTarget(returnFinalTarget: true) is { } target ? Real(target.FullName) : here;
     }
 
     public static string Shown(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
@@ -255,11 +256,13 @@ internal sealed class Project
     {
         Directory.CreateDirectory(Path.Combine(run, "own"));
         foreach (var file in Directory.EnumerateFiles(projects[0].run, "*", SearchOption.AllDirectories)) System.IO.File.Copy(file, Path.Combine(run, Path.GetRelativePath(projects[0].run, file)));
+        // One that some project had before has only changed.
+        var known = projects.SelectMany(p => p.Sources.Concat(p.Settings)).ToHashSet(Paths.Comparer);
         foreach (var project in projects)
         {
             var sources = project.Sources.ToHashSet(Paths.Comparer);
             var gone = changes.Where(c => sources.Contains(c) && !System.IO.File.Exists(c)).ToHashSet(Paths.Comparer);
-            var come = changes.Where(c => !sources.Contains(c) && System.IO.File.Exists(c) && project.Takes(c)).ToList();
+            var come = changes.Where(c => !known.Contains(c) && System.IO.File.Exists(c) && project.Takes(c)).ToList();
             if (gone.Count + come.Count == 0) continue;
             System.IO.File.WriteAllLines(Path.Combine(run, project.Id + ".args"), System.IO.File.ReadLines(project.ArgumentsFile).Where(a => !gone.Contains(project.Full(a))).Concat(come.Select(c => Path.GetRelativePath(project.Folder, c))));
             System.IO.File.WriteAllLines(Path.Combine(run, project.Id + ".project"), System.IO.File.ReadLines(Path.Combine(project.run, project.Id + ".project"))

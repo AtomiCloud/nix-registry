@@ -998,6 +998,32 @@ folder_under_two_names() {
   want 3 'build failed' .
   ln -s ../Lib/Models src/App/Models
   green
+  # A whole folder goes, beside the one with two names and inside it.
+  for gone in src/Lib/Gone src/Lib/Models/Gone; do
+    mkdir "$gone" && printf 'internal static class G\n{\n    internal static int C() => 3;\n}\n' >"$gone/G.cs"
+    want 1 'G.cs' .
+    rm -r "$gone"
+    want 0 '!starts again' .
+  done
+}
+
+# Not a new C# file for a project: one of its other files, or a C# file that it leaves out and another project has.
+edited_beside_a_new_file() {
+  local n=0 file
+  mkdir src/Lib/docs && echo one >src/Lib/docs/a.md && printf '[*.cs]\n' >src/Lib/.editorconfig
+  printf 'namespace App;\n\ninternal static class Side\n{\n    internal static int X() => nameof(Program).Length;\n}\n' >src/Lib/Side.cs
+  project src/Lib/Lib.csproj '' '<Compile Remove="Side.cs" /><AdditionalFiles Include="docs/*.md" />'
+  project src/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../Lib/Lib.csproj" /><Compile Include="../Lib/Side.cs" />'
+  printf 'namespace App;\n\npublic static class Program\n{\n    public static int Main() => Lib.Calc.One() + Side.X();\n}\n' >src/App/Program.cs
+  green
+  for file in src/Lib/docs/a.md src/Lib/.editorconfig src/Lib/Side.cs; do
+    n=$((n + 1)) && echo '# edited' >"$work/line.txt"
+    if [ "$file" = src/Lib/Side.cs ]; then echo '// edited' >"$work/line.txt"; fi
+    cat "$work/line.txt" >>"$file" && echo '// new' >"src/Lib/New$n.cs"
+    no_msbuild .
+    cat "$work/line.txt" >>"$file" && rm "src/Lib/New$n.cs"
+    no_msbuild .
+  done
 }
 
 warnings_are_shown() {
@@ -1136,7 +1162,7 @@ style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending log_beside_the_code own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
 file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_needs_no_build internals edited_while_running two_at_once another_is_writing other_name_comes_and_goes away_for_a_moment used_code
-switch_of_sdk unusable_memory folder_under_two_names warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules"
+switch_of_sdk unusable_memory folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules"
 failed=0
 batch=()
 finish() {
