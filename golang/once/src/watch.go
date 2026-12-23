@@ -195,7 +195,7 @@ func (w *watcher) watch(argv, env []string, dir string) (outcome, error) {
 	if !ok {
 		return outcome{}, errors.New("no change times on this system")
 	}
-	index, err := w.place.index()
+	index, err := w.place.tracked()
 	if err != nil {
 		return outcome{}, err
 	}
@@ -299,8 +299,8 @@ func (w *watcher) settle(began int64, index string) ([][2]string, *surveyor) {
 	facts := make([][2]string, 0, len(w.inputs))
 	for _, path := range sorted(w.inputs) {
 		in := w.inputs[path]
-		if path == filepath.Join(w.place.gitDir, "index") {
-			after, err := w.place.index()
+		if path == w.place.index {
+			after, err := w.place.tracked()
 			if err != nil || after != index {
 				w.refuse("git's index changed while it ran")
 			}
@@ -362,6 +362,8 @@ func (p *place) name(path string) string {
 	switch {
 	case path == p.root:
 		return "."
+	case path == p.index:
+		return "@index"
 	case under(path, p.gitDir) && p.gitDir != p.common:
 		return "@worktree" + path[len(p.gitDir):]
 	case under(path, p.common):
@@ -377,6 +379,8 @@ func (p *place) path(name string) string {
 	switch {
 	case name == ".":
 		return p.root
+	case name == "@index":
+		return p.index
 	case strings.HasPrefix(name, "@worktree"):
 		return p.gitDir + name[len("@worktree"):]
 	case strings.HasPrefix(name, "@git"):

@@ -340,6 +340,42 @@ func TestGitStateCounts(t *testing.T) {
 	r.expect("new commit", 1, true, head...)
 }
 
+// What passed by hand is not checked again by the hook of git commit, however the commit is made.
+func TestTheCommitHookSharesPasses(t *testing.T) {
+	r := newRepo(t)
+	base := filepath.Dir(r.dir)
+	r.git("worktree", "add", "-q", filepath.Join(base, "linked"))
+	check := `echo run >>"$LOG"; ! git ls-files | grep -q ^bad && ! grep -rq BAD src`
+	hook := "#!/bin/sh\nexec \"$ONCE_BINARY\" files --env LOG --own '" + filepath.Dir(r.log) + "' -- sh -c '" + check + "'\n"
+	if err := os.WriteFile(r.path(".git/hooks/pre-commit"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.env = []string{"ONCE_BINARY=" + binary}
+	for _, dir := range []string{r.dir, filepath.Join(base, "linked")} {
+		r.dir = dir
+		for name, args := range map[string][]string{
+			"plain":    {"commit", "-q", "-m", "x"},
+			"with -a":  {"commit", "-q", "-a", "-m", "x"},
+			"one path": {"commit", "-q", "-m", "x", "src/a.txt"},
+		} {
+			r.write("src/a.txt", name+dir)
+			r.git("add", "-A")
+			r.expect("by hand", 0, true, sh(strings.TrimPrefix(check, `echo run >>"$LOG"; `))...)
+			before := r.runs()
+			time.Sleep(12 * time.Millisecond)
+			r.git(args...)
+			if r.runs() != before {
+				t.Fatalf("%s in %s: the hook ran a check that had passed", name, dir)
+			}
+		}
+	}
+	r.write("bad.txt", "x")
+	r.git("add", "-A")
+	if err := r.command("git", "commit", "-q", "-m", "x").Run(); err == nil {
+		t.Fatal("the hook let a fault through")
+	}
+}
+
 // changeDuring edits the repository while the check runs; the check waits for it.
 func (r *repo) changeDuring(change func(), check string) int {
 	r.t.Helper()

@@ -39,6 +39,7 @@ type place struct {
 	root   string // the worktree
 	gitDir string // its git directory
 	common string // the git directory all worktrees share
+	index  string // the index file in use; git commit may use one of its own
 	idLen  int
 }
 
@@ -52,6 +53,12 @@ func findPlace() (*place, error) {
 		return nil, errors.New("not inside a git worktree")
 	}
 	p := &place{root: lines[0], gitDir: lines[1], common: lines[2], idLen: 40}
+	p.index = filepath.Join(p.gitDir, "index")
+	if other := os.Getenv("GIT_INDEX_FILE"); other != "" {
+		if p.index, err = filepath.Abs(other); err != nil {
+			return nil, err
+		}
+	}
 	if lines[3] == "sha256" {
 		p.idLen = 64
 	}
@@ -295,9 +302,9 @@ func blobID(body []byte, length int) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// index: git rewrites the index just to refresh file dates, so its fact is what it says is tracked.
+// tracked: git rewrites the index just to refresh file dates, so its fact is what it says is tracked.
 // -v shows the flags that hide edits.
-func (p *place) index() (string, error) {
+func (p *place) tracked() (string, error) {
 	cmd := exec.Command("git", "ls-files", "-s", "-v", "-z")
 	cmd.Dir = p.root
 	// Without this git may write the index back.

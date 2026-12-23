@@ -49,23 +49,57 @@ type memory struct {
 var passedOn = map[string]bool{
 	"PATH": true, "HOME": true, "USER": true, "LOGNAME": true, "SHELL": true, "TZ": true, "TZDIR": true,
 	"LANG": true, "LANGUAGE": true, "LOCALE_ARCHIVE": true, "TERM": true, "COLORTERM": true, "NO_COLOR": true, "FORCE_COLOR": true,
+	"XDG_CONFIG_HOME": true, "XDG_CONFIG_DIRS": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
+	"GIT_DIR": true, "GIT_WORK_TREE": true, "GIT_COMMON_DIR": true, "GIT_INDEX_FILE": true, "GIT_OBJECT_DIRECTORY": true,
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES": true, "GIT_CEILING_DIRECTORIES": true, "GIT_NAMESPACE": true, "GIT_ATTR_SOURCE": true,
 	"LD_LIBRARY_PATH": true, "SOURCE_DATE_EPOCH": true, "SSL_CERT_FILE": true, "NIX_SSL_CERT_FILE": true, "JAVA_HOME": true,
 }
 
-var passedOnPrefix = []string{"LC_", "XDG_", "GIT_", "GO", "CGO_", "NODE_", "BUN_", "NPM_CONFIG_", "npm_config_", "DART_", "PUB_", "FLUTTER_", "DOTNET_", "HELM_", "DIENE_"}
+var passedOnPrefix = []string{"LC_", "GIT_CONFIG", "GO", "CGO_", "NODE_", "BUN_", "NPM_CONFIG_", "npm_config_", "DART_", "PUB_", "FLUTTER_", "DOTNET_", "HELM_", "DIENE_"}
 
-func environment(o options) []string {
-	var env []string
+// environment returns what the command gets, and the part of it that belongs in the key.
+func environment(p *place, cwd string, o options) (env, keyed []string) {
 	for _, kv := range os.Environ() {
-		name, _, _ := strings.Cut(kv, "=")
+		name, value, _ := strings.Cut(kv, "=")
+		if own := os.Getenv("GIT_EXEC_PATH"); name == "PATH" && own != "" {
+			// git puts its own folder in front for its hooks, and finds it without that too.
+			kv = "PATH=" + strings.TrimPrefix(value, own+":")
+		}
+		if strings.HasPrefix(name, "GOOGLE_") && !slices.Contains(o.envs, name) {
+			continue
+		}
 		keep := passedOn[name] || slices.Contains(o.envs, name) ||
 			slices.ContainsFunc(passedOnPrefix, func(p string) bool { return strings.HasPrefix(name, p) })
 		if keep {
 			env = append(env, kv)
+			if !p.impliedGit(cwd, name, value) {
+				keyed = append(keyed, kv)
+			}
 		}
 	}
 	sort.Strings(env)
-	return env
+	sort.Strings(keyed)
+	return env, keyed
+}
+
+// impliedGit: git commit hands its hooks variables that only repeat where the repository is, or say
+// which index file to use; what that index holds is a fact of its own. Without this a check that
+// passed by hand would run again on commit.
+func (p *place) impliedGit(cwd, name, value string) bool {
+	if name == "GIT_INDEX_FILE" {
+		return true
+	}
+	if value == "" || cwd != p.root {
+		return false
+	}
+	if !filepath.IsAbs(value) {
+		value = filepath.Join(cwd, value)
+	}
+	if _, err := os.Lstat(filepath.Join(p.root, ".git")); err != nil {
+		return false
+	}
+	value = filepath.Clean(value)
+	return name == "GIT_DIR" && value == p.gitDir || name == "GIT_WORK_TREE" && value == p.root
 }
 
 func openMemory(o options, argv []string) (*memory, error) {
@@ -85,7 +119,8 @@ func openMemory(o options, argv []string) (*memory, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &memory{place: p, o: o, env: environment(o)}
+	env, keyed := environment(p, cwd, o)
+	m := &memory{place: p, o: o, env: env}
 	portable := func(in []string) []string {
 		out := make([]string, len(in))
 		for i, s := range in {
@@ -93,7 +128,7 @@ func openMemory(o options, argv []string) (*memory, error) {
 		}
 		return out
 	}
-	key, err := sumOf([]any{keyVersion, version, o.mode, o.name, portable(argv), portable([]string{program})[0], p.name(cwd), portable(m.env), o.paths, o.owns, o.offline})
+	key, err := sumOf([]any{keyVersion, version, o.mode, o.name, portable(argv), portable([]string{program})[0], p.name(cwd), portable(keyed), o.paths, o.owns, o.offline})
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +200,7 @@ func (m *memory) holds(p pass, s *surveyor) bool {
 		if strings.HasPrefix(want, "index ") {
 			if index == "" {
 				var err error
-				if index, err = m.place.index(); err != nil {
+				if index, err = m.place.tracked(); err != nil {
 					return false
 				}
 			}
