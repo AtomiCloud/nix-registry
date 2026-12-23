@@ -1,6 +1,14 @@
 --- a/cmd/deadcode/deadcode.go
 +++ b/cmd/deadcode/deadcode.go
-@@ -40,6 +40,7 @@
+@@ -20,6 +20,7 @@
+ 	"path/filepath"
+ 	"regexp"
+ 	"runtime"
++	"runtime/debug"
+ 	"runtime/pprof"
+ 	"slices"
+ 	"sort"
+@@ -40,6 +41,7 @@
  
  // flags
  var (
@@ -8,7 +16,7 @@
  	testFlag = flag.Bool("test", false, "include implicit test packages and executables")
  	tagsFlag = flag.String("tags", "", "comma-separated list of extra build tags (see: go help buildconstraint)")
  
-@@ -113,10 +114,17 @@
+@@ -113,10 +115,21 @@
  		}
  	}
  
@@ -17,6 +25,10 @@
 +			log.Fatalf("-both cannot be combined with -whylive or -f")
 +		}
 +		*testFlag = true
++		// One process holds both answers. Collecting garbage earlier keeps it below what two runs need.
++		if os.Getenv("GOGC") == "" {
++			debug.SetGCPercent(50)
++		}
 +	}
 +
  	// Load, parse, and type-check the complete program(s).
@@ -27,7 +39,7 @@
  		Tests:      *testFlag,
  	}
  	initial, err := packages.Load(cfg, flag.Args()...)
-@@ -157,6 +165,8 @@
+@@ -157,6 +170,8 @@
  	prog, pkgs := ssautil.AllPackages(initial, ssa.InstantiateGenerics)
  	prog.Build()
  
@@ -36,7 +48,7 @@
  	mains := ssautil.MainPackages(pkgs)
  	if len(mains) == 0 {
  		log.Fatalf("no main packages")
-@@ -292,7 +302,7 @@
+@@ -292,7 +307,7 @@
  			format = *formatFlag
  		}
  		printObjects(format, edges)
@@ -45,7 +57,7 @@
  	}
  
  	// Group unreachable functions by package path.
-@@ -370,6 +380,53 @@
+@@ -370,6 +385,53 @@
  		}
  	}
  
