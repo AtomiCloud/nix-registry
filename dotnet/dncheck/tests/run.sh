@@ -21,7 +21,7 @@ check "$@" "$work" --no-build
 
 check "$@" "$work/fixture.slnx"
 [ "$code" -eq 1 ] || { echo "❌ planted problems must fail, got exit $code" && cat "$work.out" && exit 1; }
-grep '^[A-Za-z]*/.*: \[' "$work.out" | tr -d '\r' | sort >"$work.found" || true
+grep '^[A-Za-z]*/.*: \[' "$work.out" | tr -d '\r' | LC_ALL=C sort >"$work.found" || true
 diff -u "$here/expected.txt" "$work.found" || { echo "❌ findings differ from expected.txt" && exit 1; }
 
 cp "$work.out" "$work.first"
