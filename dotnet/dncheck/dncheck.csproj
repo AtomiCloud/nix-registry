@@ -11,11 +11,16 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <TieredPGO>false</TieredPGO>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!-- Collecting garbage on one core stopped all others for a third of the time. .NET makes no more heaps than there are cores. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
     <UseAppHost>false</UseAppHost>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="src/**/*.cs" />
+    <RuntimeHostConfigurationOption Include="System.GC.HeapCount" Value="3" />
+    <!-- Or every dncheck on a machine would collect on the same first cores. -->
+    <RuntimeHostConfigurationOption Include="System.GC.NoAffinitize" Value="true" />
     <!-- The SDK's own compiler, at compile time and at run time: no package to restore, and never behind the language version. -->
     <Reference Include="Microsoft.CodeAnalysis" HintPath="$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.dll" Private="false" />
     <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll" Private="false" />
