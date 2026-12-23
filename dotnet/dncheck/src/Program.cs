@@ -151,7 +151,7 @@ public static class Program
             if (problem is { IsSure: false } && (way == How.Quick || (way == How.Alone && problem.IsOld))) continue;
 
             var moved = Moved(before, Take(options, memory?.Scope ?? Scope.Unknown), scope!).Concat(Moved(state, Take(options, scope!), scope!)).Concat(changed)
-                .Concat(Written(state, scope!, start)).ToHashSet(Paths.Comparer).ToList();
+                .Concat(Written(state, scope!, options.Root, start)).ToHashSet(Paths.Comparer).ToList();
             if (problem is not null && moved.Count == 0)
             {
                 if (problem is { IsSure: false } && way == How.Full) throw new InvalidOperationException($"the build passed, but not when dncheck compiles the same code:\n{problem.Text}");
@@ -236,8 +236,30 @@ public static class Program
         [.. Stamps.Changes(before, after, scope).Where(p => Path.IsPathRooted(p) && !scope.IsOwn(p) && scope.CanMatter(p))];
 
     // Also what was changed and put back, or came with an old date: MSBuild may have read what is no longer there.
-    private static IEnumerable<string> Written(Dictionary<string, string> state, Scope scope, DateTime start) =>
-        state.AsParallel().Where(s => !s.Value.StartsWith(Stamps.Link, StringComparison.Ordinal)).Select(s => s.Key).Where(p => Path.IsPathRooted(p) && !scope.IsOwn(p) && !scope.IsImmutable(p) && ChangeTime.Of(p) >= start - ChangeTime.Step && scope.CanMatter(p));
+    private static IEnumerable<string> Written(Dictionary<string, string> state, Scope scope, string root, DateTime start)
+    {
+        var since = start - ChangeTime.Step;
+        var files = state.Where(s => !s.Value.StartsWith(Stamps.Link, StringComparison.Ordinal)).Select(s => s.Key).Where(p => Path.IsPathRooted(p) && !scope.IsOwn(p) && !scope.IsImmutable(p)).ToList();
+        // A folder that was away for a moment took its files along, and they do not show it. Its own list of files is as old as before.
+        var folders = new HashSet<string>(Paths.Comparer);
+        foreach (var file in files)
+        {
+            for (var folder = Path.GetDirectoryName(file); folder is not null && folders.Add(folder) && Paths.IsUnder(folder, root); folder = Path.GetDirectoryName(folder))
+            {
+            }
+        }
+        var away = folders.AsParallel().Where(f => Directory.Exists(f) && Directory.GetLastWriteTimeUtc(f) < since && ChangeTime.Of(f) >= since);
+        return files.AsParallel().Where(p => ChangeTime.Of(p) >= since && scope.CanMatter(p) && !(scope.IsOnlyListed(p) && IsOnlyNamed(p, since))).Concat(away);
+    }
+
+    // bun and pnpm link one file into many folders, and each link that comes or goes counts as a change of the file.
+    // Had it been away from this folder, or been another file for a moment, the folder would show it.
+    private static bool IsOnlyNamed(string file, DateTime since)
+    {
+        // What lies in .bin is a link to such a file.
+        var real = new FileInfo(file).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? file;
+        return ChangeTime.HasOtherNames(real) && File.GetLastWriteTimeUtc(real) < since && ChangeTime.Of(Path.GetDirectoryName(real)!) < since && ChangeTime.Of(Path.GetDirectoryName(file)!) < since;
+    }
 
     private static string Named(Options options, string change) => Path.IsPathRooted(change) ? Paths.Shown(options.Root, change) : change;
 

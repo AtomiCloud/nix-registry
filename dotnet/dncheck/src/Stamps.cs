@@ -74,6 +74,12 @@ internal sealed record Scope(
     public bool CanMatter(string path) => this.Step is not null || this.Unclear.Count > 0 || this.Inputs.Contains(path) || this.IsShared(path) || Path.GetExtension(path) is not { Length: > 1 } ending || this.Endings.Contains(ending)
         || this.Patterns.Exists(p => Globs.Matches(p, Path.GetPathRoot(path)!, path));
 
+    /// <summary>A build looks whether this file is there, and for no more.</summary>
+    public bool IsOnlyListed(string path) => this.Step is null && this.Unclear.Count == 0 && !this.Inputs.Contains(path) && (!this.IsShared(path) || IsNamedWhenRead(path));
+
+    // Had a build read one of these, it would be among the inputs. The others are read without a word.
+    private static bool IsNamedWhenRead(string path) => Path.GetExtension(path).ToLowerInvariant() is ".props" or ".targets" or ".editorconfig" or ".globalconfig";
+
     public bool IsOwn(string path) => this.Own.Any(o => Paths.IsUnder(path, o));
 
     public bool IsImmutable(string path) => this.Immutable.Any(i => Paths.IsUnder(path, i));

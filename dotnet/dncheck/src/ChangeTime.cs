@@ -3,20 +3,41 @@ using Microsoft.Win32.SafeHandles;
 
 namespace DnCheck;
 
-/// <summary>When a file last changed in any way. Unlike the write time, `cp -p`, `git stash pop` or `touch` cannot set it to an older one.</summary>
+/// <summary>When a file or folder last changed in any way. Unlike the write time, `cp -p`, `git stash pop` or `touch` cannot set it to an older one.</summary>
 internal static class ChangeTime
 {
     /// <summary>File systems round their clock down by up to this much.</summary>
     public static readonly TimeSpan Step = TimeSpan.FromMilliseconds(20);
+
+    /// <summary>Whether this same file also lies elsewhere, by a hard link. No, where dncheck cannot tell.</summary>
+    public static bool HasOtherNames(string path)
+    {
+        if (new FileInfo(path) is not { Exists: true, LinkTarget: null }) return false;
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                using var file = Open(path);
+                return GetFileInformationByHandleEx(file, 1, out Standard standard, Marshal.SizeOf<Standard>()) && standard.Names > 1;
+            }
+            // The two differ in their struct, and .NET hides this number.
+            if (OperatingSystem.IsMacOS()) return (RuntimeInformation.ProcessArchitecture == Architecture.X64 ? MacStat64(path, out var mac) : MacStat(path, out mac)) == 0 && mac.Names > 1;
+            return LinuxStat(-100, path, 0, 4, out var linux) == 0 && linux.Names > 1;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>The beginning of time for a file that is not there.</summary>
     public static DateTime Of(string path)
     {
         if (OperatingSystem.IsWindows())
         {
-            if (!File.Exists(path)) return DateTime.MinValue;
-            using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return GetFileInformationByHandleEx(file, 0, out var basic, Marshal.SizeOf<Basic>()) ? DateTime.FromFileTimeUtc(basic.Change) : throw new IOException($"{path} has no change time");
+            if (!Path.Exists(path)) return DateTime.MinValue;
+            using var file = Open(path);
+            return GetFileInformationByHandleEx(file, 0, out Basic basic, Marshal.SizeOf<Basic>()) ? DateTime.FromFileTimeUtc(basic.Change) : throw new IOException($"{path} has no change time");
         }
         // .NET has asked the system for it, but does not hand it out. A link and the file behind it each have their own.
         if (LinkStat(path, out var link) != 0) return DateTime.MinValue;
@@ -24,14 +45,58 @@ internal static class ChangeTime
         return Stat(path, out var target) == 0 && target.Changed > link.Changed ? target.Changed : link.Changed;
     }
 
+    // Windows only, where .NET opens no folder. It asks for no more than the attributes, and allows every other use meanwhile.
+    private static SafeFileHandle Open(string path)
+    {
+        var name = path.Length < 248 || path.StartsWith(@"\\", StringComparison.Ordinal) ? path : @"\\?\" + Path.GetFullPath(path);
+        var file = CreateFile(name, 0x80, FileShare.ReadWrite | FileShare.Delete, 0, FileMode.Open, 0x02000000, 0);
+        return file.IsInvalid ? throw new IOException($"{path} cannot be opened: {Marshal.GetLastPInvokeErrorMessage()}") : file;
+    }
+
+    [DllImport("libc.so.6", EntryPoint = "statx")]
+    private static extern int LinuxStat(int folder, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, uint wanted, out Linux status);
+
+    [DllImport("libSystem.dylib", EntryPoint = "stat")]
+    private static extern int MacStat([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out Mac status);
+
+    [DllImport("libSystem.dylib", EntryPoint = "stat$INODE64")]
+    private static extern int MacStat64([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out Mac status);
+
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_LStat")]
     private static extern int LinkStat([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out Status status);
 
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_Stat")]
     private static extern int Stat([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out Status status);
 
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(string path, uint access, FileShare share, nint security, FileMode mode, uint flags, nint template);
+
     [DllImport("kernel32.dll")]
     private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out Basic basic, int size);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out Standard standard, int size);
+
+    [StructLayout(LayoutKind.Explicit, Size = 256)]
+    private struct Linux
+    {
+        [FieldOffset(16)]
+        public uint Names;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 256)]
+    private struct Mac
+    {
+        [FieldOffset(6)]
+        public ushort Names;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    private struct Standard
+    {
+        [FieldOffset(16)]
+        public uint Names;
+    }
 
     [StructLayout(LayoutKind.Explicit, Size = 256)]
     private struct Status

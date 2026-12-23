@@ -554,6 +554,72 @@ another_is_writing() {
   kill $! 2>/dev/null || true
 }
 
+# building <what to do>...: does that when MSBuild has begun, and goes on. The exit code is in $code, the text in $out.
+building() {
+  local running waited=0
+  code=0
+  "${dncheck[@]}" . >"$out" 2>&1 &
+  running=$!
+  until [ -n "$(find "$XDG_CACHE_HOME/dncheck" -name unfinished 2>/dev/null)" ] || [ "$waited" -gt 600 ]; do sleep 0.05 && waited=$((waited + 1)); done
+  "$@"
+  wait "$running" || code=$?
+  sed 's/^/     /' "$out"
+}
+
+# bun and pnpm link the files of a package from one folder for the whole machine. A link that comes or goes elsewhere changes no file here.
+other_name_comes_and_goes() {
+  export XDG_CACHE_HOME="$work/${FUNCNAME[0]}.cache"
+  mkdir -p src/App/node_modules/a "$work/other/kept" && echo text | tee src/App/node_modules/a/LICENSE >src/App/node_modules/a/index.json
+  echo 'root = true' >src/App/node_modules/a/.editorconfig
+  ln src/App/node_modules/a/{LICENSE,index.json,.editorconfig} "$work/other/kept/" 2>/dev/null || return 0
+  # shellcheck disable=SC2329 # Called by its name.
+  links() {
+    for file in LICENSE index.json .editorconfig; do ln "src/App/node_modules/a/$file" "$work/other/$file" && rm "$work/other/$file"; done
+  }
+  # Links into them, as in .bin.
+  no_links "${FUNCNAME[0]}" || { mkdir src/App/node_modules/.bin && ln -s ../a/index.json src/App/node_modules/.bin/a; }
+  sleep 1
+  building links
+  [ "$code" -eq 0 ] || fail "wanted exit 0, got $code"
+  ! grep -q 'changed while' "$out" || fail 'a name elsewhere is no change'
+  # A file with one name was perhaps another one for a moment, put back with its old date.
+  rm -r "$work/other/kept" && touch -r src/App/App.csproj src/App/node_modules/a && sleep 1
+  echo '<!-- edited -->' >>src/App/App.csproj
+  # shellcheck disable=SC2329 # Called by its name.
+  back() { cp -p src/App/node_modules/a/LICENSE "$work/keep" && echo other >src/App/node_modules/a/LICENSE && cat "$work/keep" >src/App/node_modules/a/LICENSE && touch -r "$work/keep" src/App/node_modules/a/LICENSE; }
+  building back
+  [ "$code" -eq 0 ] || fail "put back: wanted exit 0, got $code"
+  grep -q 'LICENSE changed while' "$out" || fail 'a step may have read the other one'
+  # An edit is one, with an old date too.
+  # shellcheck disable=SC2329 # Called by its name.
+  edit() { dead src/Lib/Dead.cs Lib Dead && old src/Lib/Dead.cs; }
+  echo '<!-- edited -->' >>src/App/App.csproj
+  building edit
+  [ "$code" -eq 1 ] || fail "wanted exit 1, got $code"
+}
+
+# While MSBuild looks for sources one is not there, and then it is back as it was.
+away_for_a_moment() {
+  export XDG_CACHE_HOME="$work/${FUNCNAME[0]}.cache"
+  mkdir src/Lib/Models && dead src/Lib/Models/Dead.cs Lib.Models Dead && old src/Lib/Models/Dead.cs src/Lib/Models && sleep 1
+  # Until MSBuild has written down the first project.
+  # shellcheck disable=SC2329 # Called by its name.
+  away() {
+    local waited=0
+    mv "$1" "$work/${1##*/}.away"
+    until [ -n "$(find "$XDG_CACHE_HOME/dncheck" -name '*.project' 2>/dev/null)" ] || [ "$waited" -gt 600 ]; do sleep 0.05 && waited=$((waited + 1)); done
+    mv "$work/${1##*/}.away" "$1"
+  }
+  building away src/Lib/Models/Dead.cs
+  [ "$code" -eq 1 ] || fail "a file: wanted exit 1, got $code"
+  rm -rf "${XDG_CACHE_HOME:?}"
+  building away src/Lib/Models
+  [ "$code" -eq 1 ] || fail "a folder: wanted exit 1, got $code"
+  mkdir -p src/Lib/Only && mv src/Lib/Models src/Lib/Only/ && rm -rf "${XDG_CACHE_HOME:?}" && sleep 1
+  building away src/Lib/Only
+  [ "$code" -eq 1 ] || fail "a folder of folders: wanted exit 1, got $code"
+}
+
 # A step of the build swaps the source for a clean one while the compiler reads it, and puts it back.
 source_swapped_for_the_build() {
   local here
@@ -1069,7 +1135,7 @@ environment_in_a_response_file no_build_after_a_delete killed_with_a_build_runni
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending log_beside_the_code own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
-file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_needs_no_build internals edited_while_running two_at_once another_is_writing used_code
+file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_needs_no_build internals edited_while_running two_at_once another_is_writing other_name_comes_and_goes away_for_a_moment used_code
 switch_of_sdk unusable_memory folder_under_two_names warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules"
 failed=0
 batch=()
