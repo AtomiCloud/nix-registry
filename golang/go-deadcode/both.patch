@@ -16,7 +16,22 @@
  	testFlag = flag.Bool("test", false, "include implicit test packages and executables")
  	tagsFlag = flag.String("tags", "", "comma-separated list of extra build tags (see: go help buildconstraint)")
  
-@@ -113,10 +115,21 @@
+@@ -76,6 +78,14 @@
+ 		os.Exit(2)
+ 	}
+ 
++	// Registered first, so it runs last: the profiles below are written before the exit with findings.
++	found := false
++	defer func() {
++		if found {
++			os.Exit(1)
++		}
++	}()
++
+ 	if *cpuProfile != "" {
+ 		f, err := os.Create(*cpuProfile)
+ 		if err != nil {
+@@ -113,10 +123,21 @@
  		}
  	}
  
@@ -39,7 +54,7 @@
  		Tests:      *testFlag,
  	}
  	initial, err := packages.Load(cfg, flag.Args()...)
-@@ -157,6 +170,8 @@
+@@ -157,6 +178,8 @@
  	prog, pkgs := ssautil.AllPackages(initial, ssa.InstantiateGenerics)
  	prog.Build()
  
@@ -48,7 +63,7 @@
  	mains := ssautil.MainPackages(pkgs)
  	if len(mains) == 0 {
  		log.Fatalf("no main packages")
-@@ -292,7 +307,7 @@
+@@ -292,7 +315,7 @@
  			format = *formatFlag
  		}
  		printObjects(format, edges)
@@ -57,7 +72,7 @@
  	}
  
  	// Group unreachable functions by package path.
-@@ -370,6 +385,53 @@
+@@ -370,6 +393,51 @@
  		}
  	}
  
@@ -97,9 +112,7 @@
 +			log.Fatalf("internal error: %v", err)
 +		}
 +		fmt.Printf("%s\n", out)
-+		if len(whole)+len(production) > 0 {
-+			os.Exit(1)
-+		}
++		found = len(whole)+len(production) > 0
 +		return
 +	}
 +
