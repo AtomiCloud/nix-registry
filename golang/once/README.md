@@ -30,8 +30,9 @@ once commits -- infisical scan . '--log-opts={range}'    # only the commits not 
 | Command and environment  | arguments, folder, and the variables handed over (below)                                   |
 | git                      | the index by what it tracks; refs and `HEAD` by content                                    |
 
-The check gets a **clean environment**: `PATH`, `HOME`, locale, terminal, and the variables of the
-languages in use (`GO*`, `NODE_*`, `GIT_*`, ... see `passedOn` in `memory.go`), all part of the key.
+The check gets a **clean environment**: `PATH`, `HOME`, locale, terminal, where git keeps the
+repository, and the settings of the languages in use (`GO*`, `NODE_*`, ... see `passedOn` in
+`memory.go`), all part of the key.
 Any other variable is left out; hand it over with `--env NAME`, which puts it in the key too.
 Standard input is empty and `TMPDIR` is a fresh folder.
 
@@ -59,6 +60,24 @@ read for which.
 **`commits`** puts the commits that are not covered yet into `{range}`: all branches, tags and
 remotes, so a fetched, amended or rebased commit is new. Another scanner, rule file or listed
 variable scans all history again. The scanner must read history with `git log <range>`.
+
+## When it pays
+
+Tracing makes a real run slower, and a skipped run still costs about 0.02 s. Medians of three
+alternating rounds on the workspace template, processor seconds of the whole hook, of which
+pre-commit itself is about 0.28:
+
+| Check       | plain | first run, traced | nothing changed | verdict                                   |
+| ----------- | ----- | ----------------- | --------------- | ----------------------------------------- |
+| secret scan | 33.5  | 37.8              | 0.34            | use it                                    |
+| treefmt     | 3.9   | 4.7               | 0.31            | use it                                    |
+| helm render | 1.8   | 2.5               | 0.29            | use it, charts rarely change              |
+| shellcheck  | 0.84  | 0.90              | 0.30            | use it                                    |
+| dlint       | 2.3   | 3.8               | 0.30            | not worth it: every edit is a change to it |
+| ul          | 0.96  | 2.7               | 0.30            | not worth it: tracing costs more          |
+
+Tracing costs most for a check that starts many small programs (shell scripts). Measure with
+`ONCE=off` before you add one.
 
 ## Options
 
