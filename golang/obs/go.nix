@@ -1,6 +1,6 @@
 { nixpkgs-go127 }:
 
-# Go 1.27.4 for obs ONLY. The exported registry `go` (golang/go/default.nix) stays 1.26.10, so
+# Go 1.27.4 for obs ONLY. The exported registry `go` (golang/go/default.nix) stays 1.26.12, so
 # no consumer moves.
 #
 # obs links VictoriaLogs v1.54.0, whose go.mod says `go 1.27.4` (VictoriaMetrics v1.156.0 says
