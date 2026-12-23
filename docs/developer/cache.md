@@ -50,10 +50,11 @@ time limit or no login removal.
 confirmed at the **direct** endpoint (the Cloudflare edge can say 200 for a path the origin lost), or are
 served by cache.nixos.org. `closure_check` (`cache-lib.sh`) walks the `References:` of each narinfo, and for
 each path of ours asks for the narinfo (it must be for exactly that path and carry a `NarHash`) and sends one
-`HEAD` for its NAR file (the origin answers 200, or 307 to the storage backend).
+`HEAD` for its NAR file (the origin answers 200, or 307 to the storage backend, in which case one ranged GET of the first byte of the
+storage object must answer, because the 307 alone does not look at the object).
 
-**What this proves:** the metadata of the whole closure is at the origin, and the origin answers for each NAR
-file. **What it does not prove:** that the NAR's bytes are intact (that needs a download), or anything about
+**What this proves:** the metadata of the whole closure is at the origin, and the NAR object of each path
+answers (a ranged GET of its first byte). **What it does not prove:** that the NAR's bytes are intact (that needs a download), or anything about
 signatures: Nix checks those when a consumer downloads.
 
 It fails closed. Anything it cannot tell is UNKNOWN and red, and every step of the checker checks its own
@@ -76,9 +77,10 @@ status (callers run it under `||`, where `set -e` is off):
 
 1. `cache-build.sh` / `cache-push.sh` fail with an error annotation and a job summary (no token, login
    refused, push failed three times, something missing from the closure, or unconfirmed).
-2. Both steps are `continue-on-error` with time limits, so a slow or down cache delays a release by at most
-   **5 + 10 = 15 minutes**: plan 5, push 10. A login or setup failure of the cache stops nothing: the token is
-   not even set up before the build. `Report a failed push` marks the leg (failure or timeout).
+2. Both steps are `continue-on-error` with time limits, so the cache push adds at most
+   **5 + 10 = 15 minutes** to a release: plan 5, push 10. These limits do not cover cache reads in the
+   build steps. A login or setup failure of the cache stops nothing: the token is not even set up before the
+   build. `Report a failed push` marks the leg (failure or timeout).
 3. `cache-alert` fails, which turns the whole run red. Nothing lists it in `needs`.
 
 Real times: on 23 Dec 2026 the old push step took 4 to 5 seconds when everything was already in the cache,
@@ -86,7 +88,9 @@ and a read-only closure check of a whole release (62 outputs, about 700 paths) t
 box. The limits leave a margin over that, and a push that runs out of time simply continues on the next main
 build (what is already stored is skipped).
 
-To repair after a failure: the next push to `main` retries everything.
+To repair a failed `build` or `build-macos` push, push to `main` again: that run publishes its own outputs.
+To repair a failed `cache-release` job, use **Re-run failed jobs** on the same run (**Re-run all jobs** skips it:
+the tag is already there, so no release is "cut"). A later push does not check an earlier release tag.
 
 ## Keeping the list honest
 

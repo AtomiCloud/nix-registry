@@ -152,7 +152,7 @@ jobs:
     steps:
       - name: Fail the run
         run: |
-          echo "::error title=Registry cache not updated::A cache push failed (see the 'Push to Attic' step of the Nix Build jobs). The release was not held back. Consumers build the affected packages from source until a push succeeds; run the 'Cache backfill' workflow to repair."
+          echo "::error title=Registry cache not updated::A cache push failed (see the 'Push to Attic' step of the Nix Build jobs). The release was not held back. Consumers build the affected packages from source until a push succeeds; push to main again to retry (for a failed release cache, use Re-run failed jobs on that run)."
           exit 1
 
   obs-parity:

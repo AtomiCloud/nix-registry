@@ -95,10 +95,47 @@ narinfo_code() {
   echo "$code"
 }
 
+# Does the origin really have this NAR? Prints 200 (yes), 404 (no) or 000 (could not tell); rc 0.
+# The origin answers a NAR request with a 307 to a presigned storage URL WITHOUT looking at the
+# object, so a 307 alone proves nothing: follow it with a ranged GET of one byte (206 or 200 = there,
+# 404 = gone). A presigned URL signs the GET method, so HEAD on it would not do. The URL is never printed.
+#   nar_status <nar-url>
+nar_status() {
+  local out code loc rc=0
+  out=$(curl -s -I -m 30 -o /dev/null -w '%{http_code} %{redirect_url}' "$1" 2>/dev/null) || rc=$?
+  if [ "$rc" != 0 ]; then
+    echo 000
+    return 0
+  fi
+  code=${out%% *}
+  loc=${out#* }
+  case "$code" in
+  200 | 404) echo "$code" ;;
+  307)
+    if [ -z "$loc" ]; then
+      echo 000
+      return 0
+    fi
+    rc=0
+    code=$(curl -s -r 0-0 -m 30 -o /dev/null -w '%{http_code}' "$loc" 2>/dev/null) || rc=$?
+    if [ "$rc" != 0 ]; then
+      echo 000
+      return 0
+    fi
+    case "$code" in
+    200 | 206) echo 200 ;;
+    404) echo 404 ;;
+    *) echo 000 ;;
+    esac
+    ;;
+  *) echo 000 ;;
+  esac
+}
+
 # One path, confirmed. Worker for closure_check: one TSV row on stdout,
 #   STATUS<TAB>path<TAB>references (full paths, space separated)
-# HIT       our cache serves it (a narinfo for exactly this path, with a NarHash) AND the origin
-#           answers for its NAR file (200, or 307 to the storage backend); its references follow
+# HIT       our cache serves it (a narinfo for exactly this path, with a NarHash) AND the origin really
+#           has its NAR (200, or a 307 whose storage object answers a ranged GET); references follow
 # UPSTREAM  not ours, but cache.nixos.org serves it (a consumer gets it; nothing to push)
 # MISS      neither has it, or the narinfo is there and the NAR file is not
 # UNKNOWN   could not tell
@@ -122,17 +159,13 @@ closure_row() {
     ncode=000
     if [ -n "$nar" ] && grep -q '^NarHash: ' "$body"; then
       for i in 1 2 3; do
-        rc=0
-        ncode=$(curl -s -I -m 30 -o /dev/null -w '%{http_code}' "$CACHE_VERIFY_URL/$nar" 2>/dev/null) || rc=$?
-        if [ "$rc" = 0 ]; then
-          case "$ncode" in 200 | 307 | 404) break ;; esac
-        fi
-        ncode=000
+        ncode=$(nar_status "$CACHE_VERIFY_URL/$nar")
+        case "$ncode" in 200 | 404) break ;; esac
         [ "$i" -lt 3 ] && sleep $((i * CACHE_RETRY_SLEEP))
       done
     fi
     case "$ncode" in
-    200 | 307)
+    200)
       # Attic leaves the References line out when a path has none of its own (cache.nixos.org then
       # lists only the self-reference). So a missing line is "none" ONLY in a complete narinfo: one
       # that also has its NarSize and Sig lines. A body cut short is UNKNOWN. Every token must look
@@ -266,8 +299,8 @@ closure_check() {
       rm -rf "$work"
       return 2
     fi
-    sed 's/^/UNKNOWN\t/' "$work/unanswered" >>"$bad" || {
-      printf 'UNKNOWN\t(closure check: sed failed)\n'
+    awk '{ print "UNKNOWN\t" $0 }' "$work/unanswered" >>"$bad" || {
+      printf 'UNKNOWN\t(closure check: awk failed)\n'
       rm -rf "$work"
       return 2
     }
@@ -303,8 +336,8 @@ closure_check() {
     rm -rf "$work"
     return 2
   fi
-  sed 's/^/UNKNOWN\t/' "$work/unvisited" >>"$bad" || {
-    printf 'UNKNOWN\t(closure check: sed failed)\n'
+  awk '{ print "UNKNOWN\t" $0 }' "$work/unvisited" >>"$bad" || {
+    printf 'UNKNOWN\t(closure check: awk failed)\n'
     rm -rf "$work"
     return 2
   }

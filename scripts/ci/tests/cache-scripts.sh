@@ -61,6 +61,9 @@ for ((i = 0; i < ${#args[@]}; i++)); do
   case "${args[i]}" in -o) out="${args[i + 1]}" ;; -w) wflag=1 ;; esac
 done
 url="${*: -1}"
+case "$url" in
+  https://r2.stub/*) o=${url##*/}; c=206; [ ! -f "$FIX/obj-$o" ] || c=$(cat "$FIX/obj-$o"); printf '%s' "$c"; exit 0 ;;
+esac
 hash="${url##*/}"; hash="${hash%.narinfo}"; isnar=0
 case "$url" in */nar/*.nar) hash="${hash%.nar}"; isnar=1 ;; esac
 case "$url" in
@@ -71,8 +74,9 @@ case "$url" in
 esac
 code=404
 if [ "$isnar" = 1 ]; then
-  code=200; [ ! -f "$FIX/nar-$hash" ] || code=$(cat "$FIX/nar-$hash")
-  [ "$wflag" = 1 ] && printf '%s' "$code"
+  code=307; [ ! -f "$FIX/nar-$hash" ] || code=$(cat "$FIX/nar-$hash")
+  loc=""; [ "$code" != 307 ] || loc="https://r2.stub/$hash"
+  [ "$wflag" = 1 ] && printf '%s %s' "$code" "$loc"
   exit 0
 fi
 if [ -n "${HTTP_ALL:-}" ]; then code="$HTTP_ALL"
@@ -171,7 +175,7 @@ expect_lacks() {
 }
 
 reset() {
-  rm -f "$fix"/http-* "$fix"/truncated-* "$fix"/noref-* "$fix"/refs-* "$fix"/nar-* "$fix"/wrongpath-* "$fix"/curlrc-* "$fix/problems" "$fix/attic.log" "$fix/nix.log"
+  rm -f "$fix"/http-* "$fix"/truncated-* "$fix"/noref-* "$fix"/refs-* "$fix"/nar-* "$fix"/obj-* "$fix"/wrongpath-* "$fix"/curlrc-* "$fix/problems" "$fix/attic.log" "$fix/nix.log"
   rm -rf "$tmp/home/.config" "$tmp/out"
   unset HTTP_ALL ATTIC_INFO_RC ATTIC_PUSH_RC ATTIC_LOGIN_RC ATTIC_TOKEN NIX_BUILD_RC NIX_PATHINFO_RC
   printf 'tool-a\tout\t%s\ntool-b\tout\t%s\ntool-c\tout\t%s' "$P_A" "$P_B" "$P_C" >"$fix/outputs.tsv"
@@ -505,6 +509,23 @@ echo "not-a-store-basename" >"$fix/refs-$H_B"
 out=$(cc "$P_B")
 expect_has "planted fault: a References token that is not a store path is not confirmed" "red:2" "$out"
 
+echo "closure_check: a 307 is proven by the object behind it"
+reset
+served
+echo 404 >"$fix/obj-$H_B"
+out=$(cc "$P_B")
+expect_has "planted fault: 307 to a storage object that is gone is MISS, not a hit" "red:1" "$out"
+reset
+served
+echo 500 >"$fix/obj-$H_B"
+out=$(cc "$P_B")
+expect_has "planted fault: the storage object cannot be told (500) is UNKNOWN" "red:2" "$out"
+reset
+served
+echo 206 >"$fix/obj-$H_B"
+out=$(cc "$P_B")
+expect_has "a 307 whose object answers a ranged GET is a hit" "green" "$out"
+
 echo "cache-push.sh: processed equals expected"
 reset
 served
@@ -537,7 +558,7 @@ echo 200 >"$fix/http-direct-$H_C"
 out=$(heal v1.0.0)
 rc=$?
 expect_rc "a fully confirmed release is planned" 0 "$rc"
-expect_lacks "nothing is built for it" "build --no-link .*tool-" "$(grep 'v1.0.0#' "$fix/nix.log")"
+expect_lacks "nothing is built for it" "build --no-link " "$(grep 'v1.0.0#' "$fix/nix.log")"
 expect_has "its roots are recorded under the tag" "v1.0.0	tool-a	out	$P_A" "$(cat "$tmp/out/roots.tsv")"
 expect_has "it records how many outputs evaluation expected" "3" "$(cat "$tmp/out/expected-count")"
 if [ -e "$tmp/out/problems" ]; then bad "problems on a clean plan"; else ok "no problems on a clean plan"; fi
