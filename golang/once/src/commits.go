@@ -17,6 +17,9 @@ const everything = "--full-history --all"
 // maxRange keeps the range below Linux's 128 KiB limit for one argument.
 const maxRange = 120 * 1024
 
+// maxTips is how many branch tips one command remembers.
+const maxTips = 1000
+
 // runCommits checks only commits that no earlier pass of the same command covered. A commit never
 // changes, so a commit that was clean stays clean under the same tool and the same config.
 func runCommits(o options) int {
@@ -40,7 +43,7 @@ func runCommits(o options) int {
 		uncached(o, err)
 		return full()
 	}
-	seen := s.tips(key)
+	seen := s.set(key)
 	span := everything
 	if len(seen) > 0 {
 		left, err := git(s.root, append([]string{"rev-list", "--all", "--max-count=1", "--ignore-missing", "--not"}, seen...)...)
@@ -59,7 +62,7 @@ func runCommits(o options) int {
 	}
 	code := run(withRange(o.argv, span))
 	if code == 0 {
-		s.putTips(key, tips, seen)
+		s.putSet(key, tips, seen, maxTips)
 	}
 	return code
 }
@@ -98,7 +101,7 @@ func commitsKey(s *store, o options) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func currentTips(root string) ([]string, error) {
+func currentTips(root string) (map[string]bool, error) {
 	out, err := git(root, "rev-parse", "--all", "HEAD")
 	if err != nil {
 		return nil, err
@@ -107,7 +110,7 @@ func currentTips(root string) ([]string, error) {
 	for _, id := range strings.Fields(string(out)) {
 		set[id] = true
 	}
-	return sorted(set), nil
+	return set, nil
 }
 
 func sorted(set map[string]bool) []string {

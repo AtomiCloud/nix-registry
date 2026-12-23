@@ -53,7 +53,7 @@ func (s *store) has(key string) bool {
 
 func (s *store) put(key string) { s.write(key, "") }
 
-func (s *store) tips(key string) []string {
+func (s *store) set(key string) []string {
 	body, err := os.ReadFile(filepath.Join(s.dir, key))
 	if err != nil {
 		return nil
@@ -66,14 +66,14 @@ func (s *store) tips(key string) []string {
 	return strings.Fields(strings.TrimSuffix(text, "\nend\n"))
 }
 
-func (s *store) putTips(key string, tips, seen []string) {
+func (s *store) putSet(key string, fresh map[string]bool, known []string, limit int) {
 	set := map[string]bool{}
-	for _, id := range tips {
+	for id := range fresh {
 		set[id] = true
 	}
-	// Keep the older tips too: a deleted branch may come back. Drop them once the list gets long.
-	if len(seen)+len(set) <= 1000 {
-		for _, id := range seen {
+	// Keep the older ones too: a branch or a file may come back. Drop them once the list gets long.
+	if len(known)+len(set) <= limit {
+		for _, id := range known {
 			set[id] = true
 		}
 	}

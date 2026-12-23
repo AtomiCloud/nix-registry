@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -22,12 +23,16 @@ usage:
   once files   [options] -- <command> [args]    remember by file content
   once commits [options] -- <command> [args]    remember by git commit; {range} in the command
                                                 becomes the git-log range still to check
+  once each    [options] -- <command> [args] {files} <file>...
+                                                remember per file, for a check that judges every
+                                                file by itself; --path names its config files
   once clear                                    forget every remembered pass of this repository
 
 options:
   --name <name>    label in the output (default: the command's base name)
   --path <glob>    git pathspec of files the command reads, repeatable
-                   (files: default is every file of the repository; commits: the config files)
+                   (files: default is every file of the repository;
+                   each and commits: the config files)
   --read <file>    also key on this file even when git ignores it, repeatable
   --stat <path>    also key on the identity and mtime of this path (e.g. node_modules), repeatable
   --env <NAME>     also key on this environment variable, repeatable
@@ -51,7 +56,7 @@ func parse(args []string) (options, error) {
 		return o, errors.New("no mode given")
 	}
 	o.mode = args[0]
-	if o.mode != "files" && o.mode != "commits" {
+	if o.mode != "files" && o.mode != "each" && o.mode != "commits" {
 		return o, fmt.Errorf("unknown mode %q", o.mode)
 	}
 	rest := args[1:]
@@ -90,6 +95,11 @@ func parse(args []string) (options, error) {
 	if o.mode == "commits" && !strings.Contains(strings.Join(o.argv, "\x00"), "{range}") {
 		return o, errors.New("commits: the command must contain {range}")
 	}
+	if o.mode == "each" {
+		if at := slices.Index(o.argv, filesMark); at < 1 {
+			return o, errors.New("each: the command must be followed by {files}")
+		}
+	}
 	if o.name == "" {
 		o.name = o.argv[0][strings.LastIndex(o.argv[0], "/")+1:]
 	}
@@ -127,6 +137,9 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ once: %v\n\n%s", err, usage)
 		os.Exit(2)
+	}
+	if o.mode == "each" {
+		os.Exit(runEach(o))
 	}
 	if o.mode == "commits" {
 		os.Exit(runCommits(o))

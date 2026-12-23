@@ -246,7 +246,7 @@ func TestExitCodesAndUsage(t *testing.T) {
 		t.Fatalf("exit %d, want 7", got)
 	}
 	for _, bad := range [][]string{{}, {"nope", "--", "true"}, {"files"}, {"files", "--"}, {"files", "--what", "x", "--", "true"},
-		{"files", "--path", "--", "true"}, {"commits", "--", "true"}} {
+		{"files", "--path", "--", "true"}, {"commits", "--", "true"}, {"each", "--", "true", "x"}, {"each", "--", "{files}", "x"}} {
 		if got := r.once(bad...); got != 2 {
 			t.Fatalf("%v: exit %d, want 2", bad, got)
 		}
@@ -333,4 +333,67 @@ func TestDeepeningAShallowCloneScansTheOldCommits(t *testing.T) {
 	r.expect("shallow", 0, true, commits...)
 	r.git("fetch", "-q", "--unshallow")
 	r.expect("deepened", 1, true, commits...)
+}
+
+// Each file is judged by itself: the check fails when one of its arguments holds the word BAD.
+const each = `for f in "$@"; do echo "$f" >>"$LOG"; done; ! grep -q BAD "$@"`
+
+func eachOf(files ...string) []string {
+	return append([]string{"each", "--path", "config.txt", "--", "sh", "-c", each, "sh", "{files}"}, files...)
+}
+
+func (r *repo) expectFiles(what string, code int, want []string, args ...string) {
+	r.t.Helper()
+	_ = os.Remove(r.log)
+	if got := r.once(args...); got != code {
+		r.t.Fatalf("%s: exit %d, want %d", what, got, code)
+	}
+	body, _ := os.ReadFile(r.log)
+	if got := strings.Fields(string(body)); strings.Join(got, " ") != strings.Join(want, " ") {
+		r.t.Fatalf("%s: checked %v, want %v", what, got, want)
+	}
+}
+
+func TestEachChecksOnlyFilesThatHaveNotPassed(t *testing.T) {
+	r := newRepo(t)
+	all := []string{"src/a.txt", "src/b.txt"}
+	r.expectFiles("first", 0, all, eachOf(all...)...)
+	r.expectFiles("again", 0, nil, eachOf(all...)...)
+	r.expectFiles("a subset", 0, nil, eachOf("src/b.txt")...)
+	r.expectFiles("a file never checked", 0, []string{"docs/c.txt"}, eachOf("src/a.txt", "docs/c.txt")...)
+	r.write("src/a.txt", "other\n")
+	r.expectFiles("one edit", 0, []string{"src/a.txt"}, eachOf(all...)...)
+	r.write("src/a.txt", "good\n")
+	r.expectFiles("changed back", 0, nil, eachOf(all...)...)
+	_ = os.Chmod(filepath.Join(r.dir, "src/a.txt"), 0o755)
+	r.expectFiles("executable bit", 0, []string{"src/a.txt"}, eachOf(all...)...)
+	r.env = []string{"CI=true"}
+	r.expectFiles("CI", 0, all, eachOf(all...)...)
+}
+
+func TestEachKeepsAFaultRed(t *testing.T) {
+	r := newRepo(t)
+	all := []string{"src/a.txt", "src/b.txt"}
+	r.expectFiles("first", 0, all, eachOf(all...)...)
+	r.write("src/b.txt", "BAD\n")
+	for range 2 {
+		r.expectFiles("planted fault", 1, []string{"src/b.txt"}, eachOf(all...)...)
+	}
+}
+
+func TestEachStartsOverWhenTheConfigChanges(t *testing.T) {
+	r := newRepo(t)
+	all := []string{"src/a.txt", "src/b.txt"}
+	r.expectFiles("no config yet", 0, all, eachOf(all...)...)
+	r.expectFiles("again", 0, nil, eachOf(all...)...)
+	r.write("config.txt", "strict\n")
+	r.expectFiles("new config", 0, all, eachOf(all...)...)
+	r.expectFiles("again", 0, nil, eachOf(all...)...)
+}
+
+func TestEachDoesNotRememberAFileItRewrote(t *testing.T) {
+	r := newRepo(t)
+	args := []string{"each", "--", "sh", "-c", `echo run >>"$LOG"; echo x >>src/a.txt`, "sh", "{files}", "src/a.txt"}
+	r.expect("first", 0, true, args...)
+	r.expect("second", 0, true, args...)
 }

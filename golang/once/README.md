@@ -5,6 +5,7 @@ it answers from memory in a few hundredths of a second instead of running the ch
 
 ```bash
 once files --name golangci-lint --path '*.go' --path go.mod --path go.sum -- golangci-lint run ./...
+once each --name treefmt --path .prettierrc.yaml -- treefmt --fail-on-change --no-cache {files} a.md b.md
 once commits --name secrets --path .infisicalignore -- infisical scan . '--log-opts={range}'
 ```
 
@@ -31,6 +32,13 @@ once commits --name secrets --path .infisicalignore -- infisical scan . '--log-o
 | an environment variable | `--env <NAME>` |
 
 When unsure, leave out `--path`: any edit then runs the check again.
+
+## `each`
+
+For a check that judges every file by itself, such as a formatter. The hook runner appends the file
+names after `{files}`, and the command gets only the ones that have not passed yet with this content.
+`--path` names the config files: when one changes, every file is checked again. Do not use it for a
+check where one file can break another, such as a type check; that is `files`.
 
 ## `commits`
 

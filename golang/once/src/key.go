@@ -155,7 +155,9 @@ func blobID(path string, idLength int) (mode, id string, err error) {
 
 // filesKey hashes the command and every file it reads. Clean files cost nothing: git already knows
 // their content id. Only changed and untracked files are read.
-func filesKey(root string, o options) (string, error) {
+func filesKey(root string, o options) (string, error) { return hashFiles(root, o, false) }
+
+func hashFiles(root string, o options, mayBeEmpty bool) (string, error) {
 	h := sha256.New()
 	if err := commandKey(h, root, o); err != nil {
 		return "", err
@@ -221,7 +223,7 @@ func filesKey(root string, o options) (string, error) {
 		}
 		entries[path] = mode + " " + id + " 0;"
 	}
-	if len(entries) == 0 {
+	if len(entries) == 0 && !mayBeEmpty {
 		return "", errors.New("no file matches its --path globs")
 	}
 	names := make([]string, 0, len(entries))
