@@ -25,7 +25,10 @@ internal sealed class Store : IDisposable
 
     public Store(Options options)
     {
-        var home = Path.Combine(Home(), "dncheck");
+        // One spelling everywhere: Windows also knows a folder by a short name, and by either slash.
+        var home = Path.GetFullPath(Path.Combine(Home(), "dncheck"));
+        Directory.CreateDirectory(home);
+        home = Path.GetFullPath(home);
         this.folder = Path.Combine(home, Name(string.Join('|', Self, Sdk.BuiltWith, new FileInfo(Sdk.Dotnet).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? Sdk.Dotnet, options.Root, options.Solution, string.Join(',', options.Configurations))));
         this.Root = options.Root;
         Directory.CreateDirectory(this.Sheets);

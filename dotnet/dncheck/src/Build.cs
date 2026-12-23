@@ -46,7 +46,7 @@ internal static class Build
     public static HashSet<string> Files(string run, string kind) => Log(run, kind).Select(l => Path.GetFullPath(l[1])).ToHashSet(Paths.Comparer);
 
     /// <summary>The folders in which a new file can matter, and whether those below them count.</summary>
-    public static Dictionary<string, bool> Watched(string run) => Log(run, "watch").GroupBy(l => l[1], Paths.Comparer).ToDictionary(g => g.Key, g => g.Any(l => l[2] == "deep"), Paths.Comparer);
+    public static Dictionary<string, bool> Watched(string run) => Log(run, "watch").GroupBy(l => Path.GetFullPath(l[1]), Paths.Comparer).ToDictionary(g => g.Key, g => g.Any(l => l[2] == "deep"), Paths.Comparer);
 
     /// <summary>Where a project file looks for files in a way dncheck cannot follow.</summary>
     public static List<string> Unclear(string run) => [.. Log(run, "unclear").Select(l => $"{l[1]} looks for '{l[2]}'").Distinct()];

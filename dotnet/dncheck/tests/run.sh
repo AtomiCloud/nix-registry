@@ -22,7 +22,7 @@ check "$@" "$work" --no-build
 [ "$code" -eq 2 ] || { echo "❌ an unbuilt tree must be refused, got exit $code" && cat "$work.out" && exit 1; }
 
 check "$@" "$work/fixture.sln"
-[ "$code" -eq 1 ] || { echo "❌ planted problems must fail, got exit $code" && cat "$work.out" && exit 1; }
+[ "$code" -eq 1 ] || { echo "❌ planted problems must fail, got exit $code" && head -c 4000 "$work.out" && grep -rhE '^(own=|project=|watch)' "$XDG_CACHE_HOME" --include='*.project' --include='*.log' | sort -u | head -40 && exit 1; }
 grep '^[A-Za-z]*/.*: \[' "$work.out" | tr -d '\r' | LC_ALL=C sort >"$work.found" || true
 # A line that ends in "# SDK 9 10" is for those versions only.
 awk -v sdk="$(dotnet --version | cut -d. -f1)" '!/ # SDK / || index($0 " ", " " sdk " ") { sub(/ # SDK .*/, ""); print }' "$here/expected.txt" >"$work.expected"
