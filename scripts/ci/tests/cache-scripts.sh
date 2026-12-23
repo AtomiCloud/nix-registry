@@ -613,6 +613,24 @@ if [ "$steps" = "$timed" ] && [ "$steps" = "$logout" ] && [ "$steps" -gt 0 ]; th
 if grep -q "needs.release.outputs.cut == 'true'" .github/workflows/ci.yaml; then ok "cache-release runs only when a release was cut"; else bad "cache-release does not check that a release was cut"; fi
 if grep -q "head -n 1" .github/workflows/ci.yaml; then bad "a release tag is picked as the highest tag"; else ok "the release tag is the one this run created, not the highest"; fi
 
+echo "workflows: who waits for whom"
+job_needs() { # file job -> the jobs it needs, space separated
+  awk -v j="$2" '
+    /^  [a-z0-9-]+:$/ { in_job = ($1 == j ":"); in_needs = 0 }
+    in_job && /^    needs:$/ { in_needs = 1; next }
+    in_job && in_needs && /^      - / { printf "%s ", $2; next }
+    { in_needs = 0 }
+  ' "$1"
+}
+mac_waits() { [[ " $(job_needs "$1" cache-release-macos)" == *" build-macos "* ]]; }
+if mac_waits "$wf"; then ok "the macOS release cache starts after the macOS build"; else bad "the macOS release cache does not wait for build-macos: both compile everything"; fi
+grep -v '^      - build-macos$' "$wf" >"$tmp/ci-mut.yaml"
+if mac_waits "$tmp/ci-mut.yaml"; then bad "planted fault: a macOS release cache that does not wait is not caught"; else ok "planted fault: a macOS release cache that does not wait is caught"; fi
+for job in release cache-release; do
+  needs=$(job_needs "$wf" "$job")
+  if [ -n "$needs" ] && [[ " $needs" != *" build-macos "* ]]; then ok "$job does not wait for macOS"; else bad "$job needs: '$needs'"; fi
+done
+
 echo "count_miss (zero matches must not end a set -e script)"
 out=$(bash -c 'set -e; source scripts/ci/cache-lib.sh; n=$(printf "UNKNOWN\tx\n" | count_miss); echo "after:$n"' 2>&1)
 rc=$?
