@@ -538,6 +538,22 @@ two_at_once() {
   grep -q "'Dead' is never used" "$out.2"
 }
 
+# Tidying up after other solutions must not cost this one its answer.
+another_is_writing() {
+  local file="$XDG_CACHE_HOME/dncheck/another_is_writing/owner" waited=0
+  mkdir -p "$(dirname "$file")" && : >"$file"
+  if command -v flock >/dev/null; then
+    flock -x "$file" sh -c "echo held >held.txt; sleep 60" &
+  elif command -v powershell >/dev/null; then
+    powershell -NoProfile -Command "\$f = [IO.File]::Open('$(native "$file")', 'Open', 'ReadWrite', 'None'); 'held' | Out-File held.txt; Start-Sleep 60" &
+  else
+    return 0
+  fi
+  while [ ! -e held.txt ] && [ "$waited" -lt 60 ]; do sleep 1 && waited=$((waited + 1)); done
+  green
+  kill $! 2>/dev/null || true
+}
+
 # A step of the build swaps the source for a clean one while the compiler reads it, and puts it back.
 source_swapped_for_the_build() {
   local here
@@ -1053,7 +1069,7 @@ environment_in_a_response_file no_build_after_a_delete killed_with_a_build_runni
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending log_beside_the_code own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
-file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_needs_no_build internals edited_while_running two_at_once used_code
+file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_needs_no_build internals edited_while_running two_at_once another_is_writing used_code
 switch_of_sdk unusable_memory folder_under_two_names warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules"
 failed=0
 batch=()

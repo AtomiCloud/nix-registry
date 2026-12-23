@@ -149,14 +149,27 @@ internal sealed class Store : IDisposable
         File.Delete(this.Unfinished);
         foreach (var old in Directory.EnumerateDirectories(this.folder).Where(d => d != memory.Run && d != this.Sheets && d != this.Output)) Directory.Delete(old, recursive: true);
         File.WriteAllLines(Path.Combine(this.folder, "owner"), this.owner);
-        foreach (var other in Directory.EnumerateDirectories(Path.GetDirectoryName(this.folder)!).Where(this.IsLeftOver)) Directory.Delete(other, recursive: true);
+        foreach (var other in Directory.EnumerateDirectories(Path.GetDirectoryName(this.folder)!))
+        {
+            try
+            {
+                if (this.IsLeftOver(other)) Directory.Delete(other, recursive: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Another dncheck is busy with it. The answer is there already, and a later run tidies up.
+            }
+        }
     }
 
     // Of a tree that is gone, or of another dncheck in this tree, which is ours alone for now.
     private bool IsLeftOver(string folder)
     {
         var file = Path.Combine(folder, "owner");
-        return File.Exists(file) && File.ReadAllLines(file) is [var root, var tool] && (!Directory.Exists(root) || (root == this.owner[0] && tool != Self));
+        if (!File.Exists(file)) return false;
+        // Shared, so that the other one can write it meanwhile.
+        using var content = new StreamReader(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        return content.ReadToEnd().Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries) is [var root, var tool] && (!Directory.Exists(root) || (root == this.owner[0] && tool != Self));
     }
 
     public void Dispose() => this.turn.Dispose();
