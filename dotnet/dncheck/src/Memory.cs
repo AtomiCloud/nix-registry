@@ -4,80 +4,76 @@ using System.Text.Json;
 
 namespace DnCheck;
 
-/// <summary>What the last run saw and answered. The same files, tool and options give the same answer, so no work is done.</summary>
-internal sealed record Memory(string Key, Dictionary<string, string> Files, int ExitCode, string Output)
+/// <summary>What the last build saw, and the answers given from it. The same state gives the same answers.</summary>
+/// <param name="Run">The folder with that build's project files.</param>
+/// <param name="Files">What the answers rest on. A file that changed while they were made keeps the state it had before.</param>
+/// <param name="Taken">MSBuild cannot tell that a file with an older time has changed since.</param>
+/// <param name="Answers">One per question: the options that change the findings.</param>
+internal sealed record Memory(string Run, DateTime Taken, Scope Scope, Dictionary<string, string> Files, Dictionary<string, List<Finding>> Answers);
+
+/// <summary>The user cache folder's part for one solution and configuration. One dncheck at a time may work on a folder tree.</summary>
+internal sealed class Store : IDisposable
 {
-    // Anything not named here counts as an input: a needless run costs seconds, a wrong green costs trust.
-    private static readonly HashSet<string> SkippedFolders = ["bin", "obj", "node_modules", "TestResults", "reports", "coverage"];
-    private static readonly HashSet<string> SkippedFiles = [".md", ".trx", ".log"];
+    private readonly string folder;
+    private readonly FileStream turn;
 
-    public static string KeyOf(Options options) => string.Join('|',
-        typeof(Memory).Assembly.ManifestModule.ModuleVersionId, SdkPath(), options.Root, options.Solution, options.Configuration, options.Lint, options.DeadCode, string.Join(',', options.Production));
+    public Store(Options options)
+    {
+        var home = Environment.GetEnvironmentVariable("XDG_CACHE_HOME") is { Length: > 0 } cache
+            ? cache
+            : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create);
+        home = Path.Combine(home, "dncheck");
+        this.folder = Path.Combine(home, Name(string.Join('|', typeof(Store).Assembly.ManifestModule.ModuleVersionId, Dotnet(), options.Root, options.Solution, options.Configuration)));
+        Directory.CreateDirectory(this.folder);
+        this.turn = Wait(Path.Combine(home, Name(options.Root) + ".lock"));
+    }
 
-    public static Memory? Load(Options options)
+    public string NewRun() => Path.Combine(this.folder, Guid.NewGuid().ToString("n"));
+
+    public Memory? Load()
     {
         try
         {
-            return File.Exists(PathOf(options)) ? JsonSerializer.Deserialize<Memory>(File.ReadAllBytes(PathOf(options))) : null;
+            var memory = JsonSerializer.Deserialize<Memory>(File.ReadAllBytes(this.Place));
+            return Directory.Exists(memory?.Run) ? memory with { Scope = memory.Scope.Restored() } : null;
         }
-        catch (JsonException)
+        catch (Exception e) when (e is IOException or JsonException)
         {
             return null;
         }
     }
 
-    public void Save(Options options)
+    public void Save(Memory memory)
     {
-        var path = PathOf(options);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var draft = $"{path}.{Environment.ProcessId}";
-        File.WriteAllBytes(draft, JsonSerializer.SerializeToUtf8Bytes(this));
-        File.Move(draft, path, overwrite: true);
+        var draft = this.Place + ".new";
+        File.WriteAllBytes(draft, JsonSerializer.SerializeToUtf8Bytes(memory));
+        File.Move(draft, this.Place, overwrite: true);
+        foreach (var old in Directory.EnumerateDirectories(this.folder).Where(d => d != memory.Run)) Directory.Delete(old, recursive: true);
     }
 
-    public static Dictionary<string, string> Snapshot(string root)
+    public void Dispose() => this.turn.Dispose();
+
+    private string Place => Path.Combine(this.folder, "memory.json");
+
+    private static FileStream Wait(string path)
     {
-        var files = new Dictionary<string, string>(StringComparer.Ordinal);
-        var pending = new Stack<DirectoryInfo>([new DirectoryInfo(root)]);
-        while (pending.TryPop(out var folder))
+        for (var waited = false; ; waited = true)
         {
-            foreach (var entry in folder.EnumerateFileSystemInfos())
+            try
             {
-                if (entry is DirectoryInfo child)
-                {
-                    if (!SkippedFolders.Contains(child.Name) && (!child.Name.StartsWith('.') || child.Name == ".config") && child.LinkTarget is null) pending.Push(child);
-                }
-                else if (entry is FileInfo { Exists: true } file && !SkippedFiles.Contains(file.Extension))
-                    files[Path.GetRelativePath(root, file.FullName)] = $"{file.Length}:{file.LastWriteTimeUtc.Ticks}";
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                if (!waited) Console.Error.WriteLine("⏳ Another dncheck is working on this folder.");
+                Thread.Sleep(100);
             }
         }
-        return files;
     }
 
-    /// <summary>The C# files edited since then, or null when anything else changed (a file came or went, a project or a setting moved).</summary>
-    public List<string>? EditedSources(Dictionary<string, string> now)
-    {
-        if (now.Count != this.Files.Count) return null;
-        var edited = new List<string>();
-        foreach (var (file, stamp) in now)
-        {
-            if (!this.Files.TryGetValue(file, out var before)) return null;
-            if (before == stamp) continue;
-            if (!file.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) return null;
-            edited.Add(file);
-        }
-        return edited;
-    }
+    private static string Name(string key) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..32];
 
-    private static string PathOf(Options options)
-    {
-        var home = Environment.GetEnvironmentVariable("XDG_CACHE_HOME") is { Length: > 0 } cache
-            ? cache
-            : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create);
-        return Path.Combine(home, "dncheck", Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(KeyOf(options))))[..32] + ".json");
-    }
-
-    private static string SdkPath()
+    private static string Dotnet()
     {
         var name = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
         var found = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)

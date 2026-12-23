@@ -14,10 +14,16 @@ internal static class DeadCode
         "PublicAPIAttribute", "MeansImplicitUseAttribute", "JsonConstructorAttribute", "DiagnosticAnalyzerAttribute", "GeneratorAttribute",
         "ExportCodeFixProviderAttribute", "ApiControllerAttribute", "HttpGetAttribute", "HttpPostAttribute", "HttpPutAttribute",
         "HttpDeleteAttribute", "HttpPatchAttribute", "UnmanagedCallersOnlyAttribute", "JSInvokableAttribute", "BenchmarkAttribute",
-        "DbContextAttribute", "MigrationAttribute", "CollectionBuilderAttribute", "InterpolatedStringHandlerAttribute",
+        "DbContextAttribute", "MigrationAttribute", "CollectionBuilderAttribute", InterpolatedStringHandler,
+        // MSTest and NUnit. Attributes derived from these count as well.
+        "TestMethodAttribute", "TestInitializeAttribute", "TestCleanupAttribute", "ClassInitializeAttribute", "ClassCleanupAttribute",
+        "AssemblyInitializeAttribute", "AssemblyCleanupAttribute", "TestAttribute", "TestCaseAttribute", "TestCaseSourceAttribute",
+        "SetUpAttribute", "TearDownAttribute", "OneTimeSetUpAttribute", "OneTimeTearDownAttribute",
     };
 
-    public static List<Finding> Report(string root, List<LoadedProject> projects, Usage usage, bool productionOnly)
+    private const string InterpolatedStringHandler = "InterpolatedStringHandlerAttribute";
+
+    public static List<Finding> Report(string root, List<LoadedProject> projects, Usage usage, Scope scope, bool productionOnly)
     {
         var pass = productionOnly ? "dead-code/production" : "dead-code/all";
         var chosen = productionOnly ? projects.Where(p => !p.IsTest).ToList() : projects;
@@ -39,30 +45,33 @@ internal static class DeadCode
 
         void Add(string rule, ISymbol symbol, string message)
         {
-            if (symbol.Locations.FirstOrDefault(l => l.IsInSource && !Workspace.IsGenerated(l.SourceTree!.FilePath)) is not { } place) return;
+            if (symbol.Locations.FirstOrDefault(l => l.IsInSource && !Workspace.IsGenerated(l.SourceTree!.FilePath, scope)) is not { } place) return;
             var line = place.GetLineSpan().StartLinePosition.Line;
             if (Suppressed(place.SourceTree!, line, rule)) return;
             findings.Add(new Finding(pass, rule, Path.GetRelativePath(root, place.SourceTree!.FilePath).Replace('\\', '/'), line + 1, message));
         }
     }
 
-    // Honours the comments the old tool honours: `// ReSharper disable [once] Rule`, file-wide or for the next line.
+    // Honours the comments the old tool honours: `// ReSharper disable [once] Rule`, for the next line or until `// ReSharper restore Rule`.
     private static bool Suppressed(SyntaxTree tree, int line, string rule)
     {
         var text = tree.GetText();
+        var off = false;
         for (var i = 0; i <= line; i++)
         {
             var current = text.Lines[i].ToString();
-            var at = current.IndexOf("// ReSharper disable ", StringComparison.Ordinal);
+            var at = current.IndexOf(Comment, StringComparison.Ordinal);
             if (at < 0) continue;
-            var rest = current[(at + 21)..].Trim();
-            var once = rest.StartsWith("once ", StringComparison.Ordinal);
-            if (once && i < line - 1) continue;
-            var names = (once ? rest[5..] : rest).Split([',', ' '], StringSplitOptions.RemoveEmptyEntries);
-            if (names.Contains("All") || names.Contains(rule)) return true;
+            var words = current[(at + Comment.Length)..].Split([',', ' '], StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length < 2 || !(words.Contains("All") || words.Contains(rule))) continue;
+            if (words[0] == "restore") off = false;
+            else if (words[0] == "disable" && words[1] != "once") off = true;
+            else if (words[0] == "disable" && i >= line - 1) return true;
         }
-        return false;
+        return off;
     }
+
+    private const string Comment = "// ReSharper ";
 
     private static IEnumerable<INamedTypeSymbol> Types(INamespaceOrTypeSymbol container)
     {
@@ -184,6 +193,11 @@ internal static class DeadCode
 
         public IEnumerable<(string Rule, ISymbol Symbol, string Message)> Check(INamedTypeSymbol type)
         {
+            // An extension block has no name and no use of its own, only its members do.
+            if (type.IsExtension)
+            {
+                foreach (var finding in type.GetMembers().Where(m => !m.IsImplicitlyDeclared).SelectMany(m => this.CheckMember(type, m, []))) yield return finding;
+            }
             if (type.IsImplicitlyDeclared || type.Name.Length == 0) yield break;
             var isFramework = Implicit(type);
             var scope = Scope(type);
@@ -228,7 +242,8 @@ internal static class DeadCode
                         if (used == Use.None && !type.IsRecord && !type.GetMembers().Any(Implicit)
                             && type.InstanceConstructors.Any(c => this.Of(c) != Use.None))
                             yield return ($"UnusedMember.{scope}", method, $"Constructor '{type.Name}' is never used");
-                        if (!type.IsRecord)
+                        // The compiler dictates what a string handler's constructor takes.
+                        if (!type.IsRecord && !type.GetAttributes().Any(a => a.AttributeClass?.Name == InterpolatedStringHandler))
                         {
                             foreach (var finding in this.CheckParameters(method, "Local")) yield return finding;
                         }
@@ -313,7 +328,7 @@ internal static class DeadCode
         {
             for (var type = a.AttributeClass; type is not null; type = type.BaseType)
             {
-                if (ImplicitUse.Contains(type.Name)) return true;
+                if (ImplicitUse.Contains(type.Name) || type.GetAttributes().Any(m => m.AttributeClass?.Name == "MeansImplicitUseAttribute")) return true;
             }
             return false;
         });

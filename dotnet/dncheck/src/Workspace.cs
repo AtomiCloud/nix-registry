@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Reflection;
 using System.Runtime.Loader;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -9,23 +10,25 @@ using Microsoft.CodeAnalysis.Text;
 
 namespace DnCheck;
 
-internal sealed record LoadedProject(ProjectRecord Record, CSharpCompilation Compilation, bool IsTest);
+internal sealed record LoadedProject(CSharpCompilation Compilation, bool IsTest);
 
 /// <summary>Rebuilds every project's compilation from its recorded compiler arguments, without MSBuild.</summary>
 internal static class Workspace
 {
-    public static bool IsGenerated(string path) =>
-        path.Contains("/obj/", StringComparison.Ordinal) || path.Contains("\\obj\\", StringComparison.Ordinal)
-        || path.EndsWith(".g.cs", StringComparison.Ordinal) || path.EndsWith(".Designer.cs", StringComparison.Ordinal);
+    /// <summary>A generator's own output has no place on disk.</summary>
+    public static bool IsGenerated(string path, Scope scope) => !Path.IsPathRooted(path) || scope.IsOwn(path) || path.EndsWith(".g.cs", StringComparison.Ordinal)
+        || path.EndsWith(".Designer.cs", StringComparison.Ordinal);
 
-    public static List<LoadedProject> Load(List<ProjectRecord> records, Func<ProjectRecord, bool> isTest)
+    public static List<LoadedProject> Load(List<Project> projects, Func<Project, bool> isTest)
     {
-        var parsed = records.AsParallel().AsOrdered().Select(Parse).ToList();
-        var byOutput = new Dictionary<string, Parsed>(StringComparer.Ordinal);
+        var parsed = projects.AsParallel().AsOrdered().Select(Parse).ToList();
+        var byOutput = new Dictionary<string, Parsed>(Paths.Comparer);
         foreach (var p in parsed)
         {
             foreach (var output in p.Outputs) byOutput[output] = p;
         }
+        // A copy of one of our assemblies, wherever it was put, is still that project.
+        var byName = parsed.GroupBy(p => p.Project.Assembly, Paths.Comparer).ToDictionary(g => g.Key, g => g.First(), Paths.Comparer);
 
         var metadata = new ConcurrentDictionary<string, PortableExecutableReference>(StringComparer.Ordinal);
         var done = new Dictionary<Parsed, CSharpCompilation>();
@@ -36,22 +39,22 @@ internal static class Workspace
             foreach (var reference in p.Arguments.MetadataReferences)
             {
                 var path = Path.GetFullPath(reference.Reference, p.Directory);
-                references.Add(byOutput.TryGetValue(path, out var project) && project != p
+                references.Add((byOutput.TryGetValue(path, out var project) || byName.TryGetValue(Path.GetFileName(path), out project)) && project != p
                     ? Build(project).ToMetadataReference(reference.Properties.Aliases, reference.Properties.EmbedInteropTypes)
                     : metadata.GetOrAdd(path, file => MetadataReference.CreateFromFile(file)).WithProperties(reference.Properties));
             }
             var compilation = CSharpCompilation.Create(
-                p.Arguments.CompilationName ?? p.Record.Name, p.Trees, references, p.Arguments.CompilationOptions);
+                p.Arguments.CompilationName ?? p.Project.Name, p.Trees, references, p.Arguments.CompilationOptions);
             return done[p] = Generate(p, compilation);
         }
-        return [.. parsed.Select(p => new LoadedProject(p.Record, Build(p), isTest(p.Record)))];
+        return [.. parsed.Select(p => new LoadedProject(Build(p), isTest(p.Project)))];
     }
 
     private static CSharpCompilation Generate(Parsed p, CSharpCompilation compilation)
     {
         var generators = p.Arguments.AnalyzerReferences
             .Select(a => new AnalyzerFileReference(Path.GetFullPath(a.FilePath, p.Directory), Loader.Instance))
-            .SelectMany(a => a.GetGenerators(LanguageNames.CSharp))
+            .SelectMany(a => Generators(a))
             .ToImmutableArray();
         if (generators.IsEmpty) return compilation;
         var texts = p.Arguments.AdditionalFiles.Select(f => (AdditionalText)new FileText(Path.GetFullPath(f.Path, p.Directory))).ToImmutableArray();
@@ -61,46 +64,55 @@ internal static class Workspace
             .RunGeneratorsAndUpdateCompilation(compilation, out var updated, out var diagnostics);
         // CS8784 and CS8785: a generator crashed, so code is missing and "unused" would be a guess.
         if (diagnostics.FirstOrDefault(d => d.Id is "CS8784" or "CS8785") is { } crash)
-            throw new InvalidOperationException($"{p.Record.Name}: {crash.GetMessage()}");
+            throw new InvalidOperationException($"{p.Project.Name}: {crash.GetMessage()}");
         return (CSharpCompilation)updated;
     }
 
-    private static Parsed Parse(ProjectRecord record)
+    private static ImmutableArray<ISourceGenerator> Generators(AnalyzerFileReference reference)
     {
-        var directory = Path.GetDirectoryName(record.Path)!;
-        var arguments = CSharpCommandLineParser.Default.Parse(record.Arguments, directory, sdkDirectory: null);
+        AnalyzerLoadFailureEventArgs? failure = null;
+        reference.AnalyzerLoadFailed += (_, e) => failure = e.ErrorCode == AnalyzerLoadFailureEventArgs.FailureErrorCode.NoAnalyzers ? failure : e;
+        var generators = reference.GetGenerators(LanguageNames.CSharp);
+        return failure is null ? generators : throw new InvalidOperationException($"{reference.FullPath} did not load, so the code it generates is missing: {failure.Message}");
+    }
+
+    private static Parsed Parse(Project project)
+    {
+        var directory = project.Folder;
+        var arguments = project.Parsed;
         var options = arguments.ParseOptions.WithDocumentationMode(DocumentationMode.None);
         var trees = arguments.SourceFiles.AsParallel().AsOrdered().Select(file =>
         {
             using var stream = File.OpenRead(file.Path);
             return CSharpSyntaxTree.ParseText(SourceText.From(stream, Encoding.UTF8), options, file.Path);
         }).ToList();
-        var outputs = new List<string>();
-        if (arguments.OutputFileName is { } name) outputs.Add(Path.GetFullPath(Path.Combine(arguments.OutputDirectory, name)));
-        if (arguments.OutputRefFilePath is { } reference)
-        {
-            // The compiler writes refint/X.dll; MSBuild copies it to ref/X.dll, which is what other projects reference.
-            var full = Path.GetFullPath(reference, directory);
-            outputs.Add(full);
-            var folder = Path.GetDirectoryName(full)!;
-            if (Path.GetFileName(folder) == "refint") outputs.Add(Path.Combine(Path.GetDirectoryName(folder)!, "ref", Path.GetFileName(full)));
-        }
-        return new Parsed(record, directory, arguments, trees, outputs);
+        return new Parsed(project, directory, arguments, trees, [.. new[] { project.Reference, project.Output }.OfType<string>()]);
     }
 
-    private sealed record Parsed(ProjectRecord Record, string Directory, CSharpCommandLineArguments Arguments, List<SyntaxTree> Trees, List<string> Outputs);
+    private sealed record Parsed(Project Project, string Directory, CSharpCommandLineArguments Arguments, List<SyntaxTree> Trees, List<string> Outputs);
 
+    // One context per folder, as the compiler does it: two projects may use two versions of one generator.
     private sealed class Loader : IAnalyzerAssemblyLoader
     {
         public static readonly Loader Instance = new();
         private readonly ConcurrentDictionary<string, string> known = new();
-
-        private Loader() => AssemblyLoadContext.Default.Resolving += (context, name) =>
-            name.Name is { } n && this.known.TryGetValue(n, out var path) ? context.LoadFromAssemblyPath(path) : null;
+        private readonly ConcurrentDictionary<string, AssemblyLoadContext> folders = new();
 
         public void AddDependencyLocation(string fullPath) => this.known.TryAdd(Path.GetFileNameWithoutExtension(fullPath), fullPath);
 
-        public System.Reflection.Assembly LoadFromPath(string fullPath) => AssemblyLoadContext.Default.LoadFromAssemblyPath(fullPath);
+        public Assembly LoadFromPath(string fullPath) =>
+            this.folders.GetOrAdd(Path.GetDirectoryName(fullPath)!, folder => new Folder(folder, this.known)).LoadFromAssemblyPath(fullPath);
+
+        private sealed class Folder(string folder, ConcurrentDictionary<string, string> known) : AssemblyLoadContext
+        {
+            protected override Assembly? Load(AssemblyName name)
+            {
+                // The compiler's own assemblies must be the ones already running.
+                if (File.Exists(Path.Combine(Path.GetDirectoryName(typeof(CSharpCompilation).Assembly.Location)!, name.Name + ".dll"))) return null;
+                var beside = Path.Combine(folder, name.Name + ".dll");
+                return File.Exists(beside) ? this.LoadFromAssemblyPath(beside) : known.TryGetValue(name.Name!, out var path) ? this.LoadFromAssemblyPath(path) : null;
+            }
+        }
     }
 
     private sealed class FileText(string path) : AdditionalText

@@ -38,6 +38,7 @@ let
     passthru.tests = nixpkgs.runCommand "dncheck-tests" { nativeBuildInputs = [ dotnetPackage ]; } ''
       ${quiet}
       bash ${./tests}/run.sh ${dncheck}/bin/dncheck | tee $out
+      bash ${./tests}/cases.sh ${dncheck}/bin/dncheck | tee -a $out
     '';
     meta.mainProgram = "dncheck";
   };

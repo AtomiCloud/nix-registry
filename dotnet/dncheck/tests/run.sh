@@ -51,4 +51,4 @@ echo '// changed' >>"$work/Lib/Dead.cs"
 check "$@" "$work" --no-build
 [ "$code" -eq 2 ] || { echo "❌ an outdated build must be refused, got exit $code" && cat "$work.out" && exit 1; }
 
-echo "✅ dncheck: $(wc -l <"$here/expected.txt" | tr -d ' ') planted problems found, healthy code left alone, old builds refused"
+echo "✅ dncheck: $(wc -l <"$here/expected.txt" | tr -d ' ') findings, exactly the planted ones; healthy code left alone, old builds refused"

@@ -5,13 +5,13 @@ namespace DnCheck;
 /// <summary>Reads what the build's own analyzers already found, down to suggestion level.</summary>
 internal static class LintLog
 {
-    public static IEnumerable<Finding> Read(string root, List<ProjectRecord> records)
+    public static IEnumerable<Finding> Read(string root, List<Project> projects, Scope scope)
     {
-        foreach (var record in records)
+        foreach (var project in projects)
         {
-            var path = Path.Combine(record.RecordDir, "dncheck.sarif");
-            if (!File.Exists(path)) throw new InvalidOperationException($"No analyzer log for {record.Name}; rebuild it.");
-            using var log = JsonDocument.Parse(File.ReadAllBytes(path));
+            if (project.Parsed.SkipAnalyzers || !project.Analyzers.Any(a => Path.GetFileName(a) == "Microsoft.CodeAnalysis.CSharp.CodeStyle.dll"))
+                throw new InvalidOperationException($"{project.Name} was compiled without the style analyzers, so its lint log says nothing. Is RunAnalyzers or EnforceCodeStyleInBuild set on the command line or in Directory.Build.rsp?");
+            using var log = JsonDocument.Parse(File.ReadAllBytes(project.LintLog!));
             foreach (var run in log.RootElement.GetProperty("runs").EnumerateArray())
             {
                 foreach (var result in run.GetProperty("results").EnumerateArray())
@@ -22,11 +22,11 @@ internal static class LintLog
                     if (!result.TryGetProperty("locations", out var locations) || locations.GetArrayLength() == 0) continue;
                     var place = locations[0].GetProperty("physicalLocation");
                     var file = new Uri(place.GetProperty("artifactLocation").GetProperty("uri").GetString()!).LocalPath;
-                    if (Workspace.IsGenerated(file)) continue;
+                    if (Workspace.IsGenerated(file, scope)) continue;
                     yield return new Finding(
                         "lint",
                         id,
-                        Path.GetRelativePath(root, file).Replace('\\', '/'),
+                        Paths.Shown(root, file),
                         place.GetProperty("region").GetProperty("startLine").GetInt32(),
                         result.GetProperty("message").GetProperty("text").GetString()!);
                 }

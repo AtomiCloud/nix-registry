@@ -34,3 +34,5 @@ jobs:
         run: dotnet build dotnet/dncheck/dncheck.csproj -c Release
       - name: Test
         run: dotnet/dncheck/tests/run.sh dotnet dotnet/dncheck/bin/Release/net10.0/dncheck.dll
+      - name: Cases
+        run: dotnet/dncheck/tests/cases.sh dotnet "$PWD/dotnet/dncheck/bin/Release/net10.0/dncheck.dll"
