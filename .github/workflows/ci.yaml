@@ -3,6 +3,14 @@ name: CI-CD
 on:
   push:
 
+# A newer push to the same branch replaces the run still going: its result would
+# be thrown away. GitHub keeps only ONE waiting run per group, so main and tags
+# (every release run must happen) and manual runs get a group of their own per run and are never
+# replaced or cancelled.
+concurrency:
+  group: ci-${{ (github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' }}
+
 jobs:
   precommit:
     name: Pre-Commit
