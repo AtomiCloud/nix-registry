@@ -979,11 +979,18 @@ unusable_memory() {
   generator Two true && lib 'Made.Two()'
   export XDG_CACHE_HOME="$work/${FUNCNAME[0]}.cache"
   green
+  local sheet damaged=""
   for sheet in "$XDG_CACHE_HOME"/dncheck/*/sheets/*.sheet; do
-    if grep -qa 'App\.csproj' "$sheet"; then : >"$sheet" && damaged=1; fi
+    if grep -qa 'App\.csproj' "$sheet"; then : >"$sheet" && damaged="$sheet"; fi
   done
-  [ -n "${damaged:-}" ] || fail 'found nothing to damage'
-  # The generator runs again for this one, and then the sheet of App is asked for.
+  [ -n "$damaged" ] || fail 'found nothing to damage'
+  # The generator runs again for this one, and then the sheet of App is asked for. It is made again, and nothing else is forgotten.
+  echo '// edited' >>src/Lib/Calc.cs
+  no_msbuild .
+  [ -s "$damaged" ] || fail 'the sheet is still empty'
+  # Now it cannot even be written. Windows calls that a matter of rights, and there dncheck says so and stops.
+  case "$(uname -s)" in MINGW* | MSYS*) return 0 ;; esac
+  rm "$damaged" && mkdir "$damaged"
   echo '// edited' >>src/Lib/Calc.cs
   want 0 'starts again' .
   want 0 '!starts again' .
