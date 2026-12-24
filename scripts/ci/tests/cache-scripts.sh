@@ -626,6 +626,8 @@ mac_waits() { [[ " $(job_needs "$1" cache-release-macos)" == *" build-macos "* ]
 if mac_waits "$wf"; then ok "the macOS release cache starts after the macOS build"; else bad "the macOS release cache does not wait for build-macos: both compile everything"; fi
 grep -v '^      - build-macos$' "$wf" >"$tmp/ci-mut.yaml"
 if mac_waits "$tmp/ci-mut.yaml"; then bad "planted fault: a macOS release cache that does not wait is not caught"; else ok "planted fault: a macOS release cache that does not wait is caught"; fi
+mac_if() { awk '/^  [a-z0-9-]+:$/ { j = $1 } j == "cache-release-macos:" && /^    if:/' "$1"; }
+if [[ "$(mac_if "$wf")" == *"!cancelled()"* && "$(mac_if "$wf")" != *"always()"* ]]; then ok "a cancelled run does not start the macOS release cache"; else bad "the macOS release cache can start in a cancelled run: $(mac_if "$wf")"; fi
 for job in release cache-release; do
   needs=$(job_needs "$wf" "$job")
   if [ -n "$needs" ] && [[ " $needs" != *" build-macos "* ]]; then ok "$job does not wait for macOS"; else bad "$job needs: '$needs'"; fi
