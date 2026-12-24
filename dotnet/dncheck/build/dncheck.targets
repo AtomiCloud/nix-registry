@@ -1,0 +1,62 @@
+<Project>
+  <!-- Writes down what the compiler is given. dncheck does the compiling itself, so a build only has to get that far. -->
+  <PropertyGroup>
+    <ProvideCommandLineArgs>true</ProvideCommandLineArgs>
+    <DnCheckId>$([MSBuild]::StableStringHash('$(MSBuildProjectFullPath)|$(IntermediateOutputPath)', 'Sha256'))</DnCheckId>
+  </PropertyGroup>
+  <!-- A repository can place obj itself, and then a normal build shares it. That one must find that its inputs differ, because this one ran no analyzers. -->
+  <ItemGroup Condition="'$(DnCheckFull)' == 'true'">
+    <CoreCompileCache Include="dncheck" />
+  </ItemGroup>
+  <!-- What `Build` does up to the compiler. Project references run this too: see ProjectReferenceBuildTargets in Build.cs. -->
+  <PropertyGroup>
+    <DnCheckSteps>BeforeBuild;BuildOnlySettings;PrepareForBuild;PreBuildEvent;ResolveReferences;PrepareResources;ResolveKeySource;Compile;DnCheckCopies;GetTargetPath</DnCheckSteps>
+    <!-- A project of Microsoft.Build.Traversal compiles nothing. It stands for the projects it names. -->
+    <DnCheckTraversal Condition="'$(TraversalProjectNames)' != '' and '$(Language)' == ''">true</DnCheckTraversal>
+    <DnCheckSteps Condition="'$(DnCheckTraversal)' == 'true'">BeforeBuild</DnCheckSteps>
+    <DnCheckSteps Condition="'$(DnCheckTraversal)' == 'true' and '$(TraversalSkipUnsupportedProjects)' == 'true'">BeforeBuild;SkipProjects</DnCheckSteps>
+  </PropertyGroup>
+  <Target Name="DnCheck" DependsOnTargets="$(DnCheckSteps)" Returns="@(TargetPathWithTargetPlatformMoniker)">
+    <MSBuild Projects="@(ProjectReference)" Targets="DnCheck" BuildInParallel="true" Properties="%(ProjectReference.SetConfiguration);%(ProjectReference.SetPlatform);%(ProjectReference.SetTargetFramework)" Condition="'$(DnCheckTraversal)' == 'true' and '%(ProjectReference.Build)' != 'false'" />
+  </Target>
+  <!-- What `Build` does after the compiler and dncheck can tell at once: whether each file is there that goes beside the assembly, and the .runtimeconfig.json. -->
+  <Target Name="DnCheckCopies" DependsOnTargets="GetCopyToOutputDirectoryItems;GenerateBuildRuntimeConfigurationFiles">
+    <WriteLinesToFile File="$(DnCheckRun)/$(DnCheckId).copies" Lines="@(AllItemsFullPathWithTargetPath->'%(FullPath)');@(ReferenceCopyLocalPaths->'%(FullPath)');@(AppConfigWithTargetPath->'%(FullPath)')" Overwrite="true" />
+  </Target>
+  <!-- Everything below lives inside targets, so packing and publishing never see it. -->
+  <Target Name="DnCheckPrepare" BeforeTargets="CoreCompile">
+    <!-- One of the compiler's outputs, so without it MSBuild cannot skip the step that writes it. -->
+    <ItemGroup>
+      <CustomAdditionalCompileOutputs Include="$(DnCheckRun)/$(DnCheckId).args" />
+    </ItemGroup>
+  </Target>
+  <Target Name="DnCheckRecord" AfterTargets="CoreCompile">
+    <WriteLinesToFile File="$(DnCheckRun)/$(DnCheckId).args" Lines="@(CscCommandLineArgs)" Overwrite="true" Condition="'@(CscCommandLineArgs)' != ''" />
+    <PropertyGroup>
+      <DnCheckDefaults Condition="'$(EnableDefaultItems)' == 'true' and '$(EnableDefaultCompileItems)' == 'true'">true</DnCheckDefaults>
+    </PropertyGroup>
+    <ItemGroup>
+      <DnCheckCompiled Include="@(Compile);@(EditorConfigFiles);@(AdditionalFiles);@(Analyzer);@(ReferencePathWithRefAssemblies)" />
+      <DnCheckRead Include="@(EmbeddedResource);@(EmbeddedFiles);@(LinkResource);$(ResolvedCodeAnalysisRuleSet);$(KeyOriginatorFile);$(ApplicationIcon);$(Win32Resource);$(Win32Manifest)" />
+      <DnCheckOwn Include="$(BaseIntermediateOutputPath);$(BaseOutputPath);$(IntermediateOutputPath);$(OutDir)" />
+      <DnCheckLine Include="project=$([MSBuild]::Escape('$(MSBuildProjectFullPath)'))" />
+      <DnCheckLine Include="language=$([MSBuild]::Escape('$(Language)'))" />
+      <DnCheckLine Include="framework=$(TargetFramework)" />
+      <DnCheckLine Include="configuration=$([MSBuild]::Escape('$(Configuration)'))" />
+      <DnCheckLine Include="roslyn=$([MSBuild]::Escape('$(RoslynTargetsPath)'))" />
+      <DnCheckLine Include="sdk=$([MSBuild]::Escape('$(MSBuildToolsPath)'))" />
+      <DnCheckLine Include="test=$(IsTestProject)" />
+      <DnCheckLine Include="output=$([MSBuild]::Escape('$(TargetPath)'))" />
+      <DnCheckLine Include="reference=$([MSBuild]::Escape('$(TargetRefPath)'))" />
+      <DnCheckLine Include="@(IntermediateAssembly->'built=%(FullPath)')" />
+      <DnCheckLine Include="packages=$([MSBuild]::Escape('$(NuGetPackageRoot)'))" />
+      <DnCheckLine Include="restored=$([MSBuild]::Escape('$(ProjectAssetsFile)'))" />
+      <DnCheckLine Include="defaults=$(DnCheckDefaults)" />
+      <DnCheckLine Include="excludes=$([MSBuild]::Escape('$(DefaultItemExcludes);$(DefaultExcludesInProjectFolder)'))" />
+      <DnCheckLine Include="@(DnCheckOwn->'own=%(FullPath)')" />
+      <DnCheckLine Include="@(DnCheckCompiled->'compiled=%(FullPath)')" />
+      <DnCheckLine Include="@(DnCheckRead->'read=%(FullPath)')" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(DnCheckRun)/$(DnCheckId).project" Lines="@(DnCheckLine)" Overwrite="true" />
+  </Target>
+</Project>

@@ -57,6 +57,8 @@ REGISTRY_PACKAGES=(
   dotnet-pin-contract
   dotnetlint
   dn-inspect
+  dncheck
+  dncheck-tests
   helmlint
   helm-schema
   attic
@@ -90,7 +92,7 @@ REGISTRY_PACKAGES=(
 # Packages the registry exports that nix-build.sh does NOT put on the smoke-test
 # PATH, but that are built and pushed all the same.
 #
-# These six were never listed anywhere, so no push ever uploaded them and every
+# The other six were never listed anywhere, so no push ever uploaded them and every
 # consumer built them cold. `go` is the costly one: it is the registry's own Go
 # toolchain built from source, a plain dev-shell entry in every Go template (R14),
 # and a BUILD-time input of gorelease, kubectl-validate, problemgen, ul and obs, so
@@ -100,7 +102,12 @@ REGISTRY_PACKAGES=(
 # commands run under would change what those commands resolve. nix-build.sh builds
 # them, so a package that stops building is still a red PR; cache-build.sh pushes
 # them.
+#
+# The two dncheck entries are its offline tests on the SDKs of the .NET 8 and 9
+# products; `dncheck-tests` above covers SDK 10.
 REGISTRY_UNSMOKED_PACKAGES=(
+  dncheck-tests-8
+  dncheck-tests-9
   go
   go-validator
   gorelease

@@ -1,0 +1,6 @@
+<Project>
+  <!-- Two projects of one name must not share an output folder. -->
+  <PropertyGroup>
+    <ArtifactsProjectName>$(MSBuildProjectName)-$([MSBuild]::StableStringHash('$(MSBuildProjectFullPath)'))</ArtifactsProjectName>
+  </PropertyGroup>
+</Project>

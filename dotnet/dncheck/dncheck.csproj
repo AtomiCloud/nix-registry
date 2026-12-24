@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Made for the SDK that builds it: that SDK's runtime and compiler. -->
+    <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
+    <RootNamespace>DnCheck</RootNamespace>
+    <Version>0.1.0</Version>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <TieredPGO>false</TieredPGO>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!-- Collecting garbage on one core stopped all others for a third of the time. .NET makes no more heaps than there are cores. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <UseAppHost>false</UseAppHost>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="src/**/*.cs" />
+    <RuntimeHostConfigurationOption Include="System.GC.HeapCount" Value="2" />
+    <!-- Or every dncheck on a machine would collect on the same first cores. -->
+    <RuntimeHostConfigurationOption Include="System.GC.NoAffinitize" Value="true" />
+    <!-- The SDK's own compiler, at compile time and at run time: no package to restore, and never behind the language version. -->
+    <Reference Include="Microsoft.CodeAnalysis" HintPath="$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.dll" Private="false" />
+    <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll" Private="false" />
+    <Reference Include="Microsoft.CodeAnalysis.Workspaces" HintPath="$(MSBuildToolsPath)/DotnetTools/dotnet-format/Microsoft.CodeAnalysis.Workspaces.dll" Private="false" />
+    <Reference Include="System.Composition.Runtime" HintPath="$(MSBuildToolsPath)/DotnetTools/dotnet-format/System.Composition.Runtime.dll" Private="false" />
+    <Reference Include="Microsoft.Build" HintPath="$(MSBuildToolsPath)/Microsoft.Build.dll" Private="false" />
+    <Reference Include="Microsoft.Build.Framework" HintPath="$(MSBuildToolsPath)/Microsoft.Build.Framework.dll" Private="false" />
+    <AssemblyMetadata Include="Sdk" Value="$(NETCoreSdkVersion)" />
+    <None Include="build/*" LinkBase="build" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="OldSdk" BeforeTargets="CoreCompile" Condition="$([MSBuild]::VersionLessThan('$(NETCoreSdkVersion)', '8.0.400'))">
+    <Error Text="dncheck needs .NET SDK 8.0.400 or newer, and this is $(NETCoreSdkVersion)." />
+  </Target>
+</Project>

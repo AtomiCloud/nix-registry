@@ -1,0 +1,6 @@
+<Project>
+  <!-- A project with several target frameworks: each is a build of its own. -->
+  <Target Name="DnCheck" DependsOnTargets="_ComputeTargetFrameworkItems">
+    <MSBuild Projects="@(_InnerBuildProjects)" Targets="DnCheck" BuildInParallel="$(BuildInParallel)" />
+  </Target>
+</Project>
