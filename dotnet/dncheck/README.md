@@ -74,6 +74,9 @@ It does check that every file with `CopyToOutputDirectory` is there (MSB3030) an
 `Debug` costs one more MSBuild pass only when something outside the SDK asks which configuration it is: a project file, a file it imports, a package or the solution.
 Otherwise dncheck knows the `Debug` build from the `Release` one. A project that is the same code in both is checked once.
 
+`dncheck.csproj` sets `System.GC.HeapCount` to 2: .NET then collects garbage on two cores, which took the least processor time.
+With 3, a first run over 272,000 lines on 4 cores and 8 GB once passed 2.5 GB; `DOTNET_gcServer=0` uses one core and the least memory.
+
 ## What counts as a change
 
 Contents are compared, not times, and links are followed. The memory lives in the user cache folder.
