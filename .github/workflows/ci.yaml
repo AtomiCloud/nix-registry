@@ -268,14 +268,14 @@ jobs:
         run: rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/attic" "$HOME/Library/Application Support/attic"
 
   # The same check for macOS, after the macOS build. Only this job waits for it: not the release, not
-  # Linux. A macOS build that FAILED skips the check: the run is red already, and building the same
-  # packages again would only fail again. A cancelled run does not start it.
+  # Linux. It needs `build-macos` for the order only: after a FAILED macOS build it still runs, to build
+  # and push what is missing. A cancelled run does not start it.
   cache-release-macos:
     name: Cache the release (MacOS aarch64)
     needs:
       - release
       - build-macos
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.release.result == 'success' && needs.release.outputs.cut == 'true' && needs.build-macos.result != 'failure' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.release.result == 'success' && needs.release.outputs.cut == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 90
     permissions:
