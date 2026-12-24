@@ -18,7 +18,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="src/**/*.cs" />
-    <RuntimeHostConfigurationOption Include="System.GC.HeapCount" Value="3" />
+    <RuntimeHostConfigurationOption Include="System.GC.HeapCount" Value="2" />
     <!-- Or every dncheck on a machine would collect on the same first cores. -->
     <RuntimeHostConfigurationOption Include="System.GC.NoAffinitize" Value="true" />
     <!-- The SDK's own compiler, at compile time and at run time: no package to restore, and never behind the language version. -->
