@@ -9,18 +9,22 @@
 # Complexity is hoisted to the registry so a consuming template can keep a plain
 # `go` entry.
 #
-# CVE protection for GO-2026-5856, GO-2026-5972, GO-2026-6090, GO-2026-6607 and
-# GO-2026-6809 is therefore this version plus `govulncheck` evidence, NOT a
-# per-template override.
+# CVE protection for GO-2026-5856, GO-2026-5972, GO-2026-6090, GO-2026-6607,
+# GO-2026-6809, GO-2026-6859, GO-2026-7037, GO-2026-7039, GO-2026-7049,
+# GO-2026-7051 and GO-2026-7052 is therefore this version plus `govulncheck`
+# evidence, NOT a per-template override.
+#
+# To drop this file: once the pinned nixpkgs carries Go >= 1.26.12, write
+# `go = nixpkgs.go_1_26;` in default.nix. Consumers keep the same `go` entry.
 let
-  version = "1.26.10";
+  version = "1.26.12";
 in
 (nixpkgs.go.overrideAttrs (
   finalAttrs: _previousAttrs: {
     inherit version;
     src = nixpkgs.fetchurl {
       url = "https://go.dev/dl/go${finalAttrs.version}.src.tar.gz";
-      hash = "sha256-/WPog7ovK/ypPBZGsx6+9j4rHk0rMXyXidl2po2B828=";
+      hash = "sha256-e6hJwtfQxIXHm+RGcKNpMQbmwWrbNz2NUPkvW9EAPAE=";
     };
   }
 )).overrideAttrs

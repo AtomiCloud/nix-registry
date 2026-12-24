@@ -36,7 +36,7 @@
     # obs links VictoriaLogs v1.54.0, whose go.mod needs Go 1.27.4; no other nixpkgs this registry
     # pins carries Go 1.27, and overriding the 26.05 Go to 1.27 fails (the 1.26 patch set does not
     # apply). This input is deliberately narrow: only golang/obs/go.nix reads it, so the registry
-    # `go` (1.26.10) and every other package stay on their own pins. nixos-unstable, `go_1_27` =
+    # `go` (1.26.12) and every other package stay on their own pins. nixos-unstable, `go_1_27` =
     # 1.27.3 (overridden to 1.27.4 there). Drop it when the main nixpkgs pin has Go >= 1.27.4.
     nixpkgs-go127.url = "github:NixOS/nixpkgs/d5cc6833999746cffdfe0598f7bc801a57b887a9";
   };

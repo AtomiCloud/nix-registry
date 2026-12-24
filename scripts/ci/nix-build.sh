@@ -21,6 +21,15 @@ echo "🔨 Building and smoke-testing all registry packages..."
 # shellcheck disable=SC1091 # packages.sh is read at run time, not followed by the hook
 source "$(dirname "$0")/packages.sh"
 
+# Every package the flake exports must be on one of the two lists, or CI would neither build nor
+# push it (that is how six packages went unpushed). This only adds a check; none was removed.
+assert_package_lists_complete
+
+# The packages that are built and pushed but not smoke-tested (see packages.sh): build them here
+# so a package that stops building is a red PR, not a surprise on main.
+echo "🔨 Building ${#REGISTRY_UNSMOKED_PACKAGES[@]} packages that have no smoke test..."
+nix build --max-jobs 1 --cores 2 --no-link "${REGISTRY_UNSMOKED_PACKAGES[@]/#/.#}"
+
 nix shell --max-jobs 1 --cores 2 nixpkgs#bash \
   "${REGISTRY_PACKAGES[@]/#/.#}" \
   -c bash -c '

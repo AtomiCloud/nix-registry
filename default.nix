@@ -30,7 +30,7 @@ let
     mmoney-cli = import ./python/mmoney-cli/default.nix { inherit nixpkgs; };
   };
 
-  # Go 1.27.4 for obs only (not exported); the registry `go` stays 1.26.10.
+  # Go 1.27.4 for obs only (not exported); the registry `go` stays 1.26.12.
   obsGo = import ./golang/obs/go.nix { inherit nixpkgs-go127; };
 
   # Go
@@ -54,7 +54,7 @@ let
     # Offline end-to-end test of ul: a build, so no network by construction.
     ul-tests = ul.passthru.tests;
     # obs: observability query checks (MetricsQL + LogsQL, embedded VictoriaMetrics + VictoriaLogs).
-    # Built with its own Go 1.27.4 (golang/obs/go.nix); the exported `go` above stays 1.26.10.
+    # Built with its own Go 1.27.4 (golang/obs/go.nix); the exported `go` above stays 1.26.12.
     obs = import ./golang/obs/default.nix { inherit nixpkgs; go = obsGo; };
     # Offline end-to-end test of obs: a build, so no network by construction.
     obs-tests = obs.passthru.tests;
