@@ -85,6 +85,8 @@ REGISTRY_PACKAGES=(
   releaser
   resolver-smoke
   bun-cli-fixture
+  dh
+  doccheck
 )
 
 # Packages the registry exports that nix-build.sh does NOT put on the smoke-test
