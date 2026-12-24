@@ -21,6 +21,7 @@ public sealed class BuildLog : ILogger
     private readonly Dictionary<int, HashSet<string>> imports = [];
     private readonly Dictionary<string, List<(string Text, Globs.Look Kind)>> looks = [];
     private FileStream? busy;
+    private bool isRestored;
 
     public LoggerVerbosity Verbosity { get; set; } = LoggerVerbosity.Diagnostic;
 
@@ -47,6 +48,11 @@ public sealed class BuildLog : ILogger
                 case ProjectEvaluationFinishedEventArgs { ProjectFile: { } project, Properties: { } properties } evaluation:
                     this.lines.Add($"evaluated\t{project}");
                     this.Look(project, this.ImportsOf(evaluation.BuildEventContext?.EvaluationId ?? -1), properties);
+                    break;
+                // The first one. Whatever comes later belongs to the build.
+                case TargetFinishedEventArgs { TargetName: "Restore" } when !this.isRestored:
+                    this.isRestored = true;
+                    this.lines.Add($"restored\t{e.Timestamp.ToUniversalTime().Ticks}");
                     break;
                 default: break;
             }

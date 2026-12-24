@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace DnCheck;
@@ -89,6 +90,9 @@ internal static class Build
 
     /// <summary>A project file that reads a file which dncheck cannot name.</summary>
     public static string? Reader(string run) => Log(run, "step").Select(l => $"'{l[2]}' in {l[1]}").FirstOrDefault();
+
+    /// <summary>When NuGet had put all packages in place, or the beginning of time.</summary>
+    public static DateTime Restored(string run) => Log(run, "restored").Select(l => new DateTime(long.Parse(l[1], CultureInfo.InvariantCulture), DateTimeKind.Utc)).DefaultIfEmpty().Min();
 
     private static IEnumerable<string[]> Log(string run, string kind) =>
         Directory.EnumerateFiles(run, "*.log").SelectMany(File.ReadLines).Select(l => l.Split('\t')).Where(l => l[0] == kind);

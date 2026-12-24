@@ -92,7 +92,10 @@ internal sealed record Scope(
         || Path.GetExtension(path).ToLowerInvariant() is ".props" or ".targets" or ".rsp" or ".sln" or ".slnx" or ".slnf";
 
     /// <summary>Whether a file that is written while dncheck runs can make its answer wrong. The log it writes itself cannot. The next run asks MSBuild about every file.</summary>
-    public bool CanMatter(string path) => this.Step is not null || this.Unclear.Count > 0 || this.Inputs.Contains(path) || this.IsShared(path) || Path.GetExtension(path) is not { Length: > 1 } ending || this.Endings.Contains(ending)
+    public bool CanMatter(string path) => Path.GetExtension(path).Length < 2 || this.IsAskedFor(path);
+
+    /// <summary>Whether a build asks for this file by name or by a pattern, or could do so without dncheck knowing.</summary>
+    public bool IsAskedFor(string path) => this.Step is not null || this.Unclear.Count > 0 || this.Inputs.Contains(path) || this.IsShared(path) || this.Endings.Contains(Path.GetExtension(path))
         || this.Patterns.Exists(p => Globs.Matches(p, Path.GetPathRoot(path)!, path));
 
     /// <summary>A build looks whether this file is there, and for no more.</summary>
@@ -118,20 +121,17 @@ internal static class Stamps
 {
     public const string Absent = "-";
 
-    // Nobody can look into this folder by any way, so what a build sees of it stays the same too.
-    private const string Closed = "closed";
+    /// <summary>A link that leads to nothing. A pattern still finds its name.</summary>
+    public const string Nowhere = "nowhere";
 
     private const char Mystery = '?';
 
-    // The length of a content's name. What the file system said of the file may follow.
+    /// <summary>The length of a content's name.</summary>
     public const int Length = 24;
 
     private static string Unknown() => Mystery + Guid.NewGuid().ToString("n");
 
     public static bool IsUnknown(string? stamp) => stamp?.StartsWith(Mystery) == true;
-
-    /// <summary>The part that says what is in it.</summary>
-    public static string Content(string stamp) => stamp.Length > Length && stamp[Length] == '@' && !stamp.StartsWith(Link, StringComparison.Ordinal) ? stamp[..Length] : stamp;
 
     /// <summary>What the stamp of a folder starts with that is reached under another name already. That name's real path follows.</summary>
     public const string Link = "link:";
@@ -148,8 +148,7 @@ internal static class Stamps
     // NuGet and MSBuild look at these without a project file that says so.
     private static readonly string[] Tools = ["NUGET_", "MSBUILD", "DOTNET_MSBUILD_"];
 
-    /// <param name="last">An older state, which saves reading what the file system says has not changed.</param>
-    public static Dictionary<string, string> Take(string root, Scope scope, Dictionary<string, string>? last)
+    public static Dictionary<string, string> Take(string root, Scope scope)
     {
         var files = new HashSet<string>(scope.Inputs, Paths.Comparer);
         var stamps = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -172,7 +171,7 @@ internal static class Stamps
             for (var folder = start; folder is not null && parents.Add(folder); folder = Path.GetDirectoryName(folder)) files.UnionWith(Inherited.Select(n => Path.Combine(folder, n)));
         }
 
-        foreach (var (path, stamp) in files.AsParallel().Select(f => (f, Of(f, scope.IsImmutable(f), last?.GetValueOrDefault(f))))) stamps[path] = stamp;
+        foreach (var (path, stamp) in files.AsParallel().Select(f => (f, Of(f)))) stamps[path] = stamp;
         foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
         {
             var name = (string)variable.Key;
@@ -180,7 +179,7 @@ internal static class Stamps
         }
         if (scope.Sdk is { } sdk)
         {
-            stamps["sdk:version"] = Of(Path.Combine(sdk, ".version"), isImmutable: false);
+            stamps["sdk:version"] = Of(Path.Combine(sdk, ".version"));
             foreach (var home in Homes(root).Append(Path.GetDirectoryName(sdk)!).Distinct(Paths.Comparer))
                 stamps["sdk:installed:" + home] = Directory.Exists(home) ? string.Join(' ', Directory.EnumerateDirectories(home).Select(Path.GetFileName).Order(StringComparer.Ordinal)) : Absent;
         }
@@ -211,8 +210,8 @@ internal static class Stamps
                     // A project's own patterns look everywhere below it. Elsewhere a package folder says nothing about the code, and a link only to a step that may read anything.
                     if (!inProject && (child.Name == "node_modules" || (child.LinkTarget is not null && scope.Step is null))) continue;
                     var target = child.LinkTarget is null ? Path.Combine(real, child.Name) : Paths.Real(child.FullName);
-                    // What a Nix build left behind, as `result` does. Nothing there ever changes, so where it leads to says it all.
-                    if (!inProject && child.LinkTarget is not null && target.StartsWith("/nix/store/", StringComparison.Ordinal)) stamps[child.FullName] = Link + target;
+                    // That step may read all there is, and it can be anything, up to the whole disk.
+                    if (!inProject && child.LinkTarget is not null && !scope.Folders.Append(root).Any(f => Paths.IsUnder(target, Paths.Real(f)))) stamps[child.FullName] = Unknown();
                     else Walk(child, target, inProject);
                 }
                 else files.Add(entry.FullName);
@@ -227,8 +226,7 @@ internal static class Stamps
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                // Whoever knows the name of a file in it may still be able to open that.
-                stamps[folder.FullName] = ChangeTime.LookAt(folder.FullName + "/.").Thing == Thing.Unknown ? Closed : Unknown();
+                stamps[folder.FullName] = Unknown();
                 return [];
             }
         }
@@ -262,32 +260,30 @@ internal static class Stamps
     /// <summary>What differs, named as in the stamps. A clean of bin and obj is no difference, and neither is a file that nobody could read before nor now, and that no build asks for.</summary>
     public static List<string> Changes(Dictionary<string, string> before, Dictionary<string, string> now, Scope scope) =>
         [.. before.Keys.Union(now.Keys, StringComparer.Ordinal).Where(k => (before.GetValueOrDefault(k, Absent), now.GetValueOrDefault(k, Absent)) is var (a, b)
-            && Content(a) != Content(b) && !(b == Absent && scope.IsOwn(k)) && !(IsUnknown(a) && IsUnknown(b) && !Matters(k, scope)))];
+            && a != b && !(b == Absent && scope.IsOwn(k)) && !(IsUnknown(a) && IsUnknown(b) && !scope.IsAskedFor(k)))];
 
     /// <summary>What nobody can say the state of, and could matter.</summary>
-    public static IEnumerable<string> Mysteries(Dictionary<string, string> stamps, Scope scope) => stamps.Where(s => IsUnknown(s.Value) && Matters(s.Key, scope)).Select(s => s.Key).Order(StringComparer.Ordinal);
-
-    // Of a folder nobody knows what is in it.
-    private static bool Matters(string path, Scope scope) => scope.CanMatter(path) || Directory.Exists(path);
+    public static IEnumerable<string> Mysteries(Dictionary<string, string> stamps, Scope scope) => stamps.Where(s => IsUnknown(s.Value) && scope.IsAskedFor(s.Key)).Select(s => s.Key).Order(StringComparer.Ordinal);
 
     // Contents, not times: moving a file, or restoring one with its old time, must count, and touching one must not.
-    public static string Of(string path, bool isImmutable, string? last = null)
+    public static string Of(string path)
     {
         try
         {
             var look = ChangeTime.LookAt(path);
             // Project files can ask whether a folder exists, too.
-            if (look.Thing != Thing.File) return look.Thing == Thing.Absent ? Absent : look.Thing == Thing.Folder ? "folder" : Unknown();
-            var facts = isImmutable ? $"@{look.Size}:{look.Written}:{look.Changed}" : "";
-            if (isImmutable && last?.EndsWith(facts, StringComparison.Ordinal) == true) return last;
+            if (look != Thing.File) return look == Thing.Absent ? (new FileInfo(path).LinkTarget is null ? Absent : Nowhere) : look == Thing.Folder ? "folder" : Unknown();
             using var content = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return Name(SHA256.HashData(content)) + facts;
+            return Name(SHA256.HashData(content));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return Unknown();
         }
     }
+
+    /// <summary>The content of an ordinary file. Anything else could make dncheck wait forever.</summary>
+    public static byte[] Read(string path) => ChangeTime.LookAt(path) == Thing.File ? File.ReadAllBytes(path) : throw new IOException($"{path} is no ordinary file");
 
     public static string Hash(byte[] bytes) => Name(SHA256.HashData(bytes));
 

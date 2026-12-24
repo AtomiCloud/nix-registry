@@ -8,7 +8,20 @@ namespace DnCheck;
 
 internal static class Paths
 {
-    public static readonly StringComparer Comparer = OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+    private static StringComparer? comparer;
+
+    /// <summary>How names compare where the code lies. The build's own processes start there.</summary>
+    public static StringComparer Comparer => comparer ??= For(Environment.CurrentDirectory);
+
+    public static void Use(string root) => comparer = For(root);
+
+    // Macs and Windows have disks and folders of both kinds, so one of the names there is asked for in the other case.
+    private static StringComparer For(string folder)
+    {
+        var names = Directory.EnumerateFileSystemEntries(folder).Select(e => Path.GetFileName(e)!).ToHashSet(StringComparer.Ordinal);
+        var other = names.Select(n => string.Concat(n.Select(c => char.IsAsciiLetterUpper(c) ? char.ToLowerInvariant(c) : char.ToUpperInvariant(c)))).FirstOrDefault(n => !names.Contains(n));
+        return (other is null ? OperatingSystem.IsLinux() : !Path.Exists(Path.Combine(folder, other))) ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+    }
 
     public static bool IsUnder(string path, string folder) => path.Length > folder.Length && path[folder.Length] == Path.DirectorySeparatorChar
         && Comparer.Equals(path[..folder.Length], folder);
@@ -167,7 +180,7 @@ internal sealed class Project
     {
         "define", "d", "nowarn", "warnaserror", "warnaserror+", "warnaserror-", "warn", "w", "langversion", "features", "target", "t", "platform", "nullable", "main", "m",
         "filealign", "codepage", "checksumalgorithm", "debug", "pathmap", "baseaddress", "subsystemversion", "preferreduilang", "moduleassemblyname", "modulename", "runtimemetadataversion",
-        "out", "refout", "pdb", "doc", "generatedfilesout", "errorlog", "touchedfiles",
+        "out", "refout", "pdb", "doc", "generatedfilesout", "errorlog", "touchedfiles", "errorreport",
     };
 
     private static readonly HashSet<string> Elsewhere = new(StringComparer.OrdinalIgnoreCase) { "reference", "r", "link", "l", "analyzer", "a", "analyzerconfig", "additionalfile" };

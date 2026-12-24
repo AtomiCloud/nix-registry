@@ -228,7 +228,7 @@ internal sealed class Compiler(List<Project> projects, Scope scope, Dictionary<s
 
     // What the store holds is named after its content.
     private string StampOf(Project project, string file) =>
-        store.Holds(file) ? file : project.CopyOf(file) is { } copy ? Stamps.Hash(File.ReadAllBytes(copy)) : Stamps.Content(stamps.GetValueOrDefault(file) ?? Stamps.Of(file, scope.IsImmutable(file)));
+        store.Holds(file) ? file : project.CopyOf(file) is { } copy ? Stamps.Hash(File.ReadAllBytes(copy)) : stamps.GetValueOrDefault(file) ?? Stamps.Of(file);
 
     private sealed record Inputs(List<SyntaxTree> Trees, List<FileText> Texts, Severities Severities, List<AnalyzerFileReference> Analyzers);
 
@@ -255,7 +255,7 @@ internal sealed class Compiler(List<Project> projects, Scope scope, Dictionary<s
         {
             throw new Changed(file);
         }
-        if (copy is null && stamps.TryGetValue(file, out var stamp) && Stamps.Content(stamp) != Stamps.Hash(bytes)) throw new Changed(file);
+        if (copy is null && stamps.TryGetValue(file, out var stamp) && stamp != Stamps.Hash(bytes)) throw new Changed(file);
         return SourceText.From(new MemoryStream(bytes), Encoding.UTF8, project.Parsed.ChecksumAlgorithm);
     }
 

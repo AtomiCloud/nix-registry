@@ -28,14 +28,15 @@ public static class Program
         if (options.Json is not null) File.Delete(options.Json);
         try
         {
+            Paths.Use(options.Root);
             using (var store = new Store(options))
             {
-                if (Environment.GetEnvironmentVariable(Again) is not null) store.Clear();
+                if (!options.Memory || Environment.GetEnvironmentVariable(Again) is not null) store.Clear();
                 try
                 {
                     return Check(options, store);
                 }
-                catch (Exception e) when (options.Build && store.WasUsed && Environment.GetEnvironmentVariable(Again) is null && All(e).All(i => i is not (Refused or UnauthorizedAccessException)))
+                catch (Exception e) when (options.Build && options.Memory && store.WasUsed && Environment.GetEnvironmentVariable(Again) is null && All(e).All(i => i is not (Refused or UnauthorizedAccessException)))
                 {
                     Console.Error.WriteLine($"⚠️ This does not fit what dncheck remembers, so it forgets that and starts again: {Say(e)}");
                 }
@@ -81,6 +82,8 @@ public static class Program
             foreach (var file in moved) Console.Error.WriteLine($"⚠️ {Named(options, file)} changed while this ran.{(left > 1 ? " Checking again." : "")}");
             if (moved.Count == 0) return code;
             if (left == 1) throw new Refused("the code keeps changing while this runs");
+            // Not even what this run itself remembers.
+            if (!options.Memory) store.Restart();
         }
     }
 
@@ -94,7 +97,7 @@ public static class Program
 
         var start = DateTime.UtcNow;
         var memory = store.Load();
-        var before = Take(options, memory?.Scope ?? Scope.Unknown, memory?.Files);
+        var before = Take(options, memory?.Scope ?? Scope.Unknown);
         var changes = memory is null ? null : Stamps.Changes(memory.Files, before, memory.Scope);
         Mark("changes");
         if (changes is { Count: 0 } && memory!.Scope.Unclear.Count > 0 && options.Build) changes = memory.Scope.Unclear;
@@ -140,8 +143,8 @@ public static class Program
             UseCompilerOf(projects);
             Mark(way == How.Alone ? "arguments" : "msbuild");
 
-            var state = way == How.Alone ? before : Take(options, scope!, before);
-            foreach (var mystery in Stamps.Mysteries(state, scope!).Where(Seen.Add)) Console.Error.WriteLine($"⚠️ dncheck cannot read {Named(options, mystery)}, so every run starts MSBuild.");
+            var state = way == How.Alone ? before : Take(options, scope!);
+            foreach (var mystery in Stamps.Mysteries(state, scope!).Where(Seen.Add)) Console.Error.WriteLine($"⚠️ dncheck cannot tell what is in {Named(options, mystery)}, so every run starts MSBuild.");
             var (findings, warnings, used, problem, changed, opened) = Analyze(options, projects, scope!, state, store, way);
             // Files that only the code names. From now on they count as well.
             foreach (var (file, stamp) in opened)
@@ -154,8 +157,8 @@ public static class Program
             // A build may need what an earlier step of it has built.
             if (problem is { IsSure: false } && (way == How.Quick || (way == How.Alone && problem.IsOld))) continue;
 
-            var moved = Moved(before, Take(options, memory?.Scope ?? Scope.Unknown, state), scope!).Concat(Moved(state, Take(options, scope!, state), scope!)).Concat(changed)
-                .Concat(Written(state, scope!, options.Root, start)).Concat(Lost(before, state, scope!, start)).ToHashSet(Paths.Comparer).ToList();
+            var moved = Moved(before, Take(options, memory?.Scope ?? Scope.Unknown), scope!).Concat(Moved(state, Take(options, scope!), scope!)).Concat(changed)
+                .Concat(Written(before, state, scope!, options.Root, start, Build.Restored(run!))).Concat(Lost(before, state, scope!, start, Build.Restored(run!))).ToHashSet(Paths.Comparer).ToList();
             if (problem is not null && moved.Count == 0)
             {
                 if (problem is { IsSure: false } && way == How.Full) throw new InvalidOperationException($"the build passed, but not when dncheck compiles the same code:\n{problem.Text}");
@@ -187,9 +190,9 @@ public static class Program
     }
 
     // The answer itself is no input.
-    private static Dictionary<string, string> Take(Options options, Scope scope, Dictionary<string, string>? last)
+    private static Dictionary<string, string> Take(Options options, Scope scope)
     {
-        var stamps = Stamps.Take(options.Root, scope, last);
+        var stamps = Stamps.Take(options.Root, scope);
         if (options.Json is not null) stamps.Remove(options.Json);
         return stamps;
     }
@@ -240,8 +243,9 @@ public static class Program
         [.. Stamps.Changes(before, after, scope).Where(p => Path.IsPathRooted(p) && !scope.IsOwn(p) && scope.CanMatter(p) && !(Stamps.IsUnknown(before.GetValueOrDefault(p)) && Stamps.IsUnknown(after.GetValueOrDefault(p))))];
 
     // What this build asked for for the first time and is not there. If something came or went in that folder meanwhile, the build may have seen it.
-    private static List<string> Lost(Dictionary<string, string> before, Dictionary<string, string> state, Scope scope, DateTime start) =>
-        [.. state.Where(s => s.Value == Stamps.Absent && !before.ContainsKey(s.Key) && scope.Inputs.Contains(s.Key) && !scope.IsOwn(s.Key)).Select(s => s.Key).AsParallel().Where(p => ChangeTime.Of(Nearest(p)) >= start - ChangeTime.Step)];
+    private static List<string> Lost(Dictionary<string, string> before, Dictionary<string, string> state, Scope scope, DateTime start, DateTime restored) =>
+        [.. state.Where(s => s.Value == Stamps.Absent && !before.ContainsKey(s.Key) && scope.Inputs.Contains(s.Key) && !scope.IsOwn(s.Key)).Select(s => s.Key).AsParallel()
+            .Where(p => ChangeTime.Of(Nearest(p)) is var at && at >= start - ChangeTime.Step && !(scope.IsImmutable(p) && at <= restored))];
 
     private static string Nearest(string path)
     {
@@ -250,10 +254,10 @@ public static class Program
     }
 
     // Also what was changed and put back, or came with an old date: MSBuild may have read what is no longer there.
-    private static IEnumerable<string> Written(Dictionary<string, string> state, Scope scope, string root, DateTime start)
+    private static IEnumerable<string> Written(Dictionary<string, string> before, Dictionary<string, string> state, Scope scope, string root, DateTime start, DateTime restored)
     {
         var since = start - ChangeTime.Step;
-        var files = state.Where(s => !s.Value.StartsWith(Stamps.Link, StringComparison.Ordinal)).Select(s => s.Key).Where(p => Path.IsPathRooted(p) && !scope.IsOwn(p) && !scope.IsImmutable(p)).ToList();
+        var files = state.Where(s => !s.Value.StartsWith(Stamps.Link, StringComparison.Ordinal)).Select(s => s.Key).Where(p => Path.IsPathRooted(p) && !scope.IsOwn(p) && !IsJustRestored(p)).ToList();
         // A folder that was away for a moment took its files along, and they do not show it. Its own list of files is as old as before.
         var folders = new HashSet<string>(Paths.Comparer);
         foreach (var file in files)
@@ -263,10 +267,16 @@ public static class Program
             }
         }
         var away = folders.AsParallel().Where(f => Directory.Exists(f) && Directory.GetLastWriteTimeUtc(f) < since && ChangeTime.Of(f) >= since);
-        return files.AsParallel().Where(p => ChangeTime.Of(p) >= since && scope.CanMatter(p) && !(scope.IsOnlyListed(p) && IsOnlyNamed(p, since))).Concat(away);
+        return files.AsParallel().Where(p => ChangeTime.Of(p) >= since && scope.CanMatter(p) && !((scope.IsOnlyListed(p) || scope.IsImmutable(p)) && IsOnlyNamed(p, since))).Concat(away);
+
+        // On a new machine NuGet unpacks the packages, and writes the settings it starts with, before the build itself begins to read.
+        bool IsJustRestored(string file) => before.GetValueOrDefault(file, Stamps.Absent) == Stamps.Absent && ChangeTime.Of(file) <= restored && (scope.IsImmutable(file)
+            || (Path.GetFileName(file).Equals("NuGet.Config", StringComparison.OrdinalIgnoreCase) && File.Exists(file) && string.Concat(File.ReadAllText(file).Where(c => !char.IsWhiteSpace(c))) == FirstSettings));
     }
 
-    // bun and pnpm link one file into many folders, and each link that comes or goes counts as a change of the file.
+    private const string FirstSettings = @"<?xmlversion=""1.0""encoding=""utf-8""?><configuration><packageSources><addkey=""nuget.org""value=""https://api.nuget.org/v3/index.json""protocolVersion=""3""/></packageSources></configuration>";
+
+    // bun, pnpm and the Nix store link one file into many folders, and each link that comes or goes counts as a change of the file.
     // Had it been away from this folder, or been another file for a moment, the folder would show it.
     private static bool IsOnlyNamed(string file, DateTime since)
     {
@@ -323,7 +333,7 @@ public static class Program
         if (scope.Step is not null) return false;
         var direct = projects.SelectMany(p => p.Sources.Concat(p.Settings)).ToHashSet(Paths.Comparer);
         var other = projects.SelectMany(p => p.Read).Concat(scope.Imports).Concat(Build.Files(run, "content")).ToHashSet(Paths.Comparer);
-        return changes.TrueForAll(c => Path.IsPathRooted(c) && !other.Contains(c) && !scope.IsOwn(c) && !scope.IsImmutable(c) && ((direct.Contains(c) && File.Exists(c)) || IsOnlySource(c)));
+        return changes.TrueForAll(c => Path.IsPathRooted(c) && now.GetValueOrDefault(c) != Stamps.Nowhere && !Stamps.IsUnknown(now.GetValueOrDefault(c)) && !other.Contains(c) && !scope.IsOwn(c) && !scope.IsImmutable(c) && ((direct.Contains(c) && File.Exists(c)) || IsOnlySource(c)));
 
         // In a folder with two names it belongs to whoever looks there by either.
         bool IsOnlySource(string file) => Path.GetExtension(file) == ".cs" && !Stamps.HasTwoNames(file, now) && !projects.Any(p => p.Settings.Contains(file, Paths.Comparer))
@@ -368,8 +378,8 @@ public static class Program
         bool IsTest(Project project) => options.Production.Count > 0 ? !options.Production.Any(glob => Matches(glob, project)) : project.IsTest;
 
         // A full build has copied them itself.
-        if (way != How.Full && projects.SelectMany(p => p.Copied).Distinct(Paths.Comparer).AsParallel().Where(f => !scope.IsOwn(f) && !File.Exists(f) && !IsBuilt(f)).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } gone)
-            return ([], [], [], new Problem(string.Join('\n', gone.Select(f => $"error MSB3030: Could not copy the file \"{f}\" because it was not found.")), IsSure: false, IsOld: true), [], []);
+        if (way != How.Full && projects.SelectMany(p => p.Copied).Distinct(Paths.Comparer).AsParallel().Where(f => !scope.IsOwn(f)).Select(f => (File: f, Trouble: Trouble(f))).Where(f => f.Trouble is not null && !IsBuilt(f.File)).OrderBy(f => f.File, StringComparer.Ordinal).ToList() is { Count: > 0 } stuck)
+            return ([], [], [], new Problem(string.Join('\n', stuck.Select(f => $"error {f.Trouble}")), IsSure: false, IsOld: true), [], []);
 
         var ours = projects.SelectMany(p => new[] { p.Reference, p.Output, p.Built }).OfType<string>().ToHashSet(Paths.Comparer);
         foreach (var project in projects) project.CopyOwn(scope, ours);
@@ -398,6 +408,27 @@ public static class Program
             .OrderBy(f => f.Pass, StringComparer.Ordinal).ThenBy(f => f.File, StringComparer.Ordinal).ThenBy(f => f.Line).ThenBy(f => f.Rule, StringComparer.Ordinal).ThenBy(f => f.Message, StringComparer.Ordinal);
         return ([.. shown], [.. made.SelectMany(m => m.Sheet.Warnings).Distinct().Order(StringComparer.Ordinal)], [.. made.SelectMany(m => new[] { store.Sheet(m.Name), store.Assembly(m.Sheet.Reference) })], null, [], [.. made.SelectMany(m => m.Sheet.Opened)]);
 
+        // Why a build could not copy this file.
+        static string? Trouble(string file)
+        {
+            switch (ChangeTime.LookAt(file))
+            {
+                case Thing.Absent: return $"MSB3030: Could not copy the file \"{file}\" because it was not found.";
+                case Thing.Folder: return $"MSB3025: The source file \"{file}\" is actually a directory.";
+                case Thing.File:
+                    try
+                    {
+                        using var content = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        return null;
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                    {
+                        return $"MSB3021: Unable to copy file \"{file}\". {e.Message}";
+                    }
+                default: return $"MSB3021: Unable to copy file \"{file}\". It cannot be read.";
+            }
+        }
+
         // In the bin or obj of a normal build, where dncheck puts nothing.
         bool IsBuilt(string file) => projects.Exists(p => Paths.IsUnder(file, Path.Combine(p.Folder, "bin")) || Paths.IsUnder(file, Path.Combine(p.Folder, "obj")));
 
@@ -406,9 +437,9 @@ public static class Program
     }
 }
 
-public sealed record Options(string Root, string? Solution, List<string> Configurations, bool Build, bool Lint, bool DeadCode, bool Timing, string? Json, List<string> Production)
+public sealed record Options(string Root, string? Solution, List<string> Configurations, bool Build, bool Lint, bool DeadCode, bool Timing, string? Json, List<string> Production, bool Memory)
 {
-    public const string Usage = "usage: dncheck [folder or solution] [--no-build] [--lint] [--dead-code] [--production 'App*/*.csproj']... [-c Release]... [--json file] [--timing]";
+    public const string Usage = "usage: dncheck [folder or solution] [--memory] [--no-build] [--lint] [--dead-code] [--production 'App*/*.csproj']... [-c Release]... [--json file] [--timing]";
 
     /// <summary>The options that change the findings.</summary>
     public string Question => string.Join('|', this.Lint, this.DeadCode, string.Join(',', this.Production));
@@ -417,14 +448,17 @@ public sealed record Options(string Root, string? Solution, List<string> Configu
     {
         var root = Directory.GetCurrentDirectory();
         var configurations = new List<string>();
-        bool build = true, lint = false, dead = false, timing = false;
+        bool build = true, lint = false, dead = false, timing = false, memory = false;
         string? json = null, solution = null;
         var production = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
-                case "--no-build": build = false; break;
+                // Nothing else can answer without a build.
+                case "--no-build": build = false; memory = true; break;
+                case "--memory": memory = true; break;
+                case "--no-memory": memory = false; break;
                 case "--lint": lint = true; break;
                 case "--dead-code": dead = true; break;
                 case "--timing": timing = true; break;
@@ -441,12 +475,17 @@ public sealed record Options(string Root, string? Solution, List<string> Configu
                     return null;
             }
         }
+        if (!memory && !build)
+        {
+            Console.Error.WriteLine("❌ --no-build answers from what dncheck remembers, so it does not go with --no-memory");
+            return null;
+        }
         if (!lint && !dead) lint = dead = true;
         // Code between `#if DEBUG` counts, and so does code between `#if !DEBUG`.
         if (configurations.Count == 0) configurations.AddRange(["Release", "Debug"]);
         // The compiler reports real paths, so a root behind a link (macOS's /tmp and /var) must be one too.
         root = Paths.Real(root);
         if (solution is not null) solution = Path.Combine(root, Path.GetFileName(solution));
-        return new Options(root, solution, configurations, build, lint, dead, timing, json, production);
+        return new Options(root, solution, configurations, build, lint, dead, timing, json, production, memory);
     }
 }

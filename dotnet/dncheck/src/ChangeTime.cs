@@ -19,9 +19,6 @@ internal enum Thing
     Folder,
 }
 
-/// <param name="Changed">Nobody can set this one back.</param>
-internal readonly record struct Look(Thing Thing, long Size = 0, long Written = 0, long Changed = 0);
-
 /// <summary>When a file or folder last changed in any way. Unlike the write time, `cp -p`, `git stash pop` or `touch` cannot set it to an older one.</summary>
 internal static class ChangeTime
 {
@@ -29,19 +26,18 @@ internal static class ChangeTime
     public static readonly TimeSpan Step = TimeSpan.FromMilliseconds(20);
 
     /// <summary>What there is under this name, links followed by the system itself. What it does not say is unknown, and that is not the same as nothing being there.</summary>
-    public static Look LookAt(string path)
+    public static Thing LookAt(string path)
     {
         if (OperatingSystem.IsWindows())
         {
             using var file = CreateFile(LongName(path), 0x80, FileShare.ReadWrite | FileShare.Delete, 0, FileMode.Open, 0x02000000, 0);
             // No such file, no such folder, no such drive, or no name that a file can have.
-            if (file.IsInvalid) return new(Marshal.GetLastPInvokeError() is 2 or 3 or 15 or 123 ? Thing.Absent : Thing.Unknown);
-            return GetFileInformationByHandleEx(file, 1, out Standard standard, Marshal.SizeOf<Standard>()) && GetFileInformationByHandleEx(file, 0, out Basic basic, Marshal.SizeOf<Basic>())
-                ? new(standard.IsFolder != 0 ? Thing.Folder : Thing.File, standard.Size, basic.Write, basic.Change) : new(Thing.Unknown);
+            if (file.IsInvalid) return Marshal.GetLastPInvokeError() is 2 or 3 or 15 or 123 ? Thing.Absent : Thing.Unknown;
+            return !GetFileInformationByHandleEx(file, 1, out Standard standard, Marshal.SizeOf<Standard>()) ? Thing.Unknown : standard.IsFolder != 0 ? Thing.Folder : Thing.File;
         }
         // Not there, or below something that is no folder.
-        if (Stat(path, out var status) != 0) return new(Marshal.GetLastPInvokeError() is 2 or 20 ? Thing.Absent : Thing.Unknown);
-        return new((status.Mode & 0xF000) switch { 0x8000 => Thing.File, 0x4000 => Thing.Folder, _ => Thing.Unknown }, status.Size, (status.Write * 1_000_000_000) + status.WriteNanoseconds, (status.Change * 1_000_000_000) + status.ChangeNanoseconds);
+        if (Stat(path, out var status) != 0) return Marshal.GetLastPInvokeError() is 2 or 20 ? Thing.Absent : Thing.Unknown;
+        return (status.Mode & 0xF000) switch { 0x8000 => Thing.File, 0x4000 => Thing.Folder, _ => Thing.Unknown };
     }
 
     /// <summary>Whether this same file also lies elsewhere, by a hard link. No, where dncheck cannot tell.</summary>
@@ -130,9 +126,6 @@ internal static class ChangeTime
     [StructLayout(LayoutKind.Explicit, Size = 24)]
     private struct Standard
     {
-        [FieldOffset(8)]
-        public long Size;
-
         [FieldOffset(16)]
         public uint Names;
 
@@ -146,14 +139,8 @@ internal static class ChangeTime
         [FieldOffset(4)]
         public int Mode;
 
-        [FieldOffset(16)]
-        public long Size;
-
         [FieldOffset(40)]
         public long Write;
-
-        [FieldOffset(48)]
-        public long WriteNanoseconds;
 
         [FieldOffset(56)]
         public long Change;

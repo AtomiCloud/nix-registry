@@ -37,7 +37,8 @@ internal sealed class Store : IDisposable
         Directory.CreateDirectory(this.Sheets);
         this.owner = [options.Root, Self];
         this.turn = Wait(Path.Combine(home, Name(options.Root) + ".lock"));
-        // A dncheck that was killed can leave its build running, or about to run. That one sees by this that it is no longer wanted.
+        // A dncheck that was killed can leave its build running, or about to run, for another configuration too. That one sees by this that it is no longer wanted.
+        this.Busy = Path.Combine(home, Name(options.Root) + ".busy");
         File.WriteAllText(this.Busy + BuildLog.Turn, this.Turn);
         Wait(this.Busy).Dispose();
         if (File.Exists(this.Unfinished)) this.Forget();
@@ -62,8 +63,8 @@ internal sealed class Store : IDisposable
     /// <summary>There while a build, and all that follows it, is not done.</summary>
     public string Unfinished => Path.Combine(this.folder, "unfinished");
 
-    /// <summary>Held by a running build.</summary>
-    public string Busy => Path.Combine(this.folder, "busy");
+    /// <summary>Held by a running build of this solution.</summary>
+    public string Busy { get; }
 
     /// <summary>A name for this run alone.</summary>
     public string Turn { get; } = Guid.NewGuid().ToString("n");
@@ -74,10 +75,17 @@ internal sealed class Store : IDisposable
         if (Directory.Exists(this.Output)) Directory.Delete(this.Output, recursive: true);
     }
 
+    /// <summary>Makes the next check start from nothing. The sheets of this run stay: their names say what they were made from.</summary>
+    public void Restart()
+    {
+        File.Delete(this.Place);
+        this.Forget();
+    }
+
     /// <summary>Forgets everything about this solution.</summary>
     public void Clear()
     {
-        foreach (var file in Directory.EnumerateFiles(this.folder).Where(f => f != this.Busy + BuildLog.Turn)) File.Delete(file);
+        foreach (var file in Directory.EnumerateFiles(this.folder)) File.Delete(file);
         foreach (var other in Directory.EnumerateDirectories(this.folder).Where(d => d != this.Sheets)) Directory.Delete(other, recursive: true);
         foreach (var file in Directory.EnumerateFiles(this.Sheets)) File.Delete(file);
         foreach (var tool in Directory.EnumerateDirectories(this.Sheets))
@@ -102,7 +110,7 @@ internal sealed class Store : IDisposable
     public string Assembly(string name) => Path.Combine(this.Sheets, name);
 
     /// <summary>Whether it is there, and still what its name says.</summary>
-    public bool Has(string name) => File.Exists(this.Assembly(name)) && name.StartsWith(Stamps.Hash(File.ReadAllBytes(this.Assembly(name))) + ".", StringComparison.Ordinal);
+    public bool Has(string name) => File.Exists(this.Assembly(name)) && name.StartsWith(Stamps.Hash(Stamps.Read(this.Assembly(name))) + ".", StringComparison.Ordinal);
 
     /// <summary>A generator of this solution. In a folder of its own, because it is loaded from there.</summary>
     public string Tool(string name, string assembly) => Path.Combine(this.Sheets, name, assembly);
@@ -124,7 +132,7 @@ internal sealed class Store : IDisposable
     }
 
     /// <summary>Whether it is there as it was written.</summary>
-    public static bool IsWhole(string path) => File.Exists(path) && File.Exists(path + Sum) && File.ReadAllText(path + Sum) == Stamps.Hash(File.ReadAllBytes(path));
+    public static bool IsWhole(string path) => File.Exists(path) && File.Exists(path + Sum) && Encoding.ASCII.GetString(Stamps.Read(path + Sum)) == Stamps.Hash(Stamps.Read(path));
 
     private const string Sum = ".sum";
 
@@ -144,11 +152,11 @@ internal sealed class Store : IDisposable
         try
         {
             // The first line is the sum of the rest.
-            var text = File.ReadAllBytes(this.Place);
+            var text = Stamps.Read(this.Place);
             var end = Array.IndexOf(text, (byte)'\n') + 1;
-            if (end > 0 && Encoding.ASCII.GetString(text, 0, end - 1) == Stamps.Hash(text[end..]) && JsonSerializer.Deserialize<Memory>(text.AsSpan(end)) is { } memory && Records(memory.Run) == memory.Records)
+            if (end > 0 && Encoding.ASCII.GetString(text, 0, end - 1) == Stamps.Hash(text[end..]) && JsonSerializer.Deserialize<Memory>(text.AsSpan(end)) is { } memory && SumOf(memory.Run) == memory.Records)
             {
-                if (Built(this.Output) != memory.Built) this.Forget();
+                if (SumOf(this.Output) != memory.Built) this.Forget();
                 return memory with { Scope = memory.Scope.Restored() };
             }
         }
@@ -162,13 +170,8 @@ internal sealed class Store : IDisposable
     }
 
     // A crash or a full disk can cut any file short, and a clean-up can take some away.
-    private static string Records(string run) => Summed(run, f => Stamps.Hash(File.ReadAllBytes(f.FullName)));
-
-    // Too much to read each time. MSBuild goes by these two as well.
-    private static string Built(string output) => Summed(output, f => $"{f.Length}:{f.LastWriteTimeUtc.Ticks}");
-
-    private static string Summed(string folder, Func<FileInfo, string> say) => !Directory.Exists(folder) ? "" : Stamps.Hash(Encoding.UTF8.GetBytes(string.Join('\n',
-        new DirectoryInfo(folder).EnumerateFiles("*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, RecurseSubdirectories = true }).AsParallel().Select(f => $"{Path.GetRelativePath(folder, f.FullName)}={say(f)}").Order(StringComparer.Ordinal))));
+    private static string SumOf(string folder) => !Directory.Exists(folder) ? "" : Stamps.Hash(Encoding.UTF8.GetBytes(string.Join('\n',
+        Directory.EnumerateFiles(folder, "*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, RecurseSubdirectories = true }).AsParallel().Select(f => $"{Path.GetRelativePath(folder, f)}={Stamps.Of(f)}").Order(StringComparer.Ordinal))));
 
     /// <param name="used">What this answer was made from.</param>
     /// <param name="projects">How many projects there are.</param>
@@ -184,7 +187,7 @@ internal sealed class Store : IDisposable
             }
         }
         var draft = this.Place + ".new";
-        var text = JsonSerializer.SerializeToUtf8Bytes(memory with { Records = Records(memory.Run), Built = Built(this.Output) });
+        var text = JsonSerializer.SerializeToUtf8Bytes(memory with { Records = SumOf(memory.Run), Built = SumOf(this.Output) });
         File.WriteAllBytes(draft, [.. Encoding.ASCII.GetBytes(Stamps.Hash(text) + "\n"), .. text]);
         File.Move(draft, this.Place, overwrite: true);
         File.Delete(this.Unfinished);

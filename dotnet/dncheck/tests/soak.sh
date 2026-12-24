@@ -68,7 +68,7 @@ done
 printf 'namespace App;\n\npublic static class Program\n{\n    public static int Main() => Lib.C0.M0();\n}\n' >src/App/Program.cs
 solution all src/{Core,Util,Lib,App,Tests,Gen}/*.csproj
 
-run() { XDG_CACHE_HOME="$work/cache" "${dncheck[@]}" "all.$sln" "$@"; }
+run() { XDG_CACHE_HOME="$work/cache" "${dncheck[@]}" "all.$sln" --memory "$@"; }
 aged() { if is 3; then touch -t 202001010000 "$1"; fi; }
 source_file() { pick "${names[@]}" && p="$one" && pick C0 C1 X && c="$one" && file="src/$p/$c.cs"; }
 shelve() { mkdir -p "$work/shelf/$(dirname "$1")" && cp -p "$1" "$work/shelf/$1"; }
@@ -158,7 +158,7 @@ part() {
   pick --lint --dead-code -cDebug --no-build && file="$one"
   case "$one" in -cDebug) run -c Debug ;; *) run "$one" ;; esac >/dev/null 2>&1 || true
 }
-start() { XDG_CACHE_HOME="$work/cache" "${dncheck[@]}" "all.$sln" >/dev/null 2>&1 & }
+start() { XDG_CACHE_HOME="$work/cache" "${dncheck[@]}" "all.$sln" --memory >/dev/null 2>&1 & }
 kill_one() {
   start
   local running=$!
@@ -187,7 +187,9 @@ mend() {
 # Of a failed build only the errors: MSBuild also names the project, and the time it took.
 answer() {
   local code=0
-  (cd "$1" && XDG_CACHE_HOME="$2" "${dncheck[@]}" "all.$sln") >"$3.raw" 2>&1 || code=$?
+  local memory=(--memory)
+  [ "$2" = "$work/cache" ] || memory=()
+  (cd "$1" && XDG_CACHE_HOME="$2" "${dncheck[@]}" "all.$sln" ${memory[@]+"${memory[@]}"}) >"$3.raw" 2>&1 || code=$?
   {
     echo "exit $code"
     sed "s#$1#ROOT#g; s#$2#CACHE#g; /Another dncheck is working/d" "$3.raw" | tr -d '\r' |

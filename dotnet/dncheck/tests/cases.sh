@@ -5,7 +5,9 @@
 set -euo pipefail
 work="$(cd "$(mktemp -d)" && pwd -P)"
 export XDG_CACHE_HOME="$work/cache" MSBUILDDISABLENODEREUSE=1
-dncheck=("$@")
+# The default starts from nothing and has a case of its own. All others are about the memory.
+dncheck=("$@" --memory)
+plain=("$@")
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
 source "$here/setup.sh"
@@ -830,6 +832,13 @@ copied_files() {
   green
   mv "$work/outside.$$/far.txt" kept && want 3 MSB3030 . && mv kept "$work/outside.$$/far.txt"
   green
+  # There, but nothing that a build could copy. Without a memory too.
+  if ! no_locks "${FUNCNAME[0]}"; then
+    chmod 000 src/Lib/note.md && want 3 MSB3021 . && want 3 MSB3021 . --no-memory && chmod 644 src/Lib/note.md
+    green
+  fi
+  mv src/Lib/note.md kept && mkdir src/Lib/note.md && want 3 MSB3025 . --no-memory && rmdir src/Lib/note.md && mv kept src/Lib/note.md
+  green
   project src/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../Lib/Lib.csproj" /><None Include="../Lib/bin/Release/made.txt" CopyToOutputDirectory="Always" />'
   green
   echo '{' >src/App/runtimeconfig.template.json
@@ -974,6 +983,28 @@ switch_of_sdk() {
 }
 
 # What dncheck remembers must never be what stops it.
+# Without --memory an old answer counts for nothing, not even one that looks whole.
+no_memory_by_default() {
+  export XDG_CACHE_HOME="$work/${FUNCNAME[0]}.cache"
+  dead src/Lib/Zed.cs Lib Zed
+  want 1 "'Zed' is never used" .
+  # Never written by dncheck: the answer is taken out, and the sum fits again.
+  local file sum
+  file="$(echo "$XDG_CACHE_HOME"/dncheck/*/memory.json)"
+  tail -n +2 "$file" | sed 's/"Answers":{\("[^"]*"\):\[[^]]*\]}/"Answers":{\1:[]}/' >"$work/${FUNCNAME[0]}.lie"
+  sum="$( (sha256sum "$work/${FUNCNAME[0]}.lie" 2>/dev/null || shasum -a 256 "$work/${FUNCNAME[0]}.lie") | cut -c1-24 | tr a-f A-F)"
+  { echo "$sum" && cat "$work/${FUNCNAME[0]}.lie"; } >"$file"
+  green
+  dncheck=("${plain[@]}")
+  want 1 "'Zed' is never used" .
+  want 1 'msbuild:' . --timing
+  # What it leaves behind is there for whoever asks for it.
+  want 1 '!msbuild:' . --timing --memory
+  rm src/Lib/Zed.cs
+  green
+  want 2 'does not go with' . --no-build --no-memory
+}
+
 unusable_memory() {
   # With a generator, which Windows does not let go of while it is loaded.
   generator Two true && lib 'Made.Two()'
@@ -1189,14 +1220,47 @@ linked_code() {
   want 3 'build failed' .
 }
 
+# Editors leave such links as a mark: C# to every pattern, and no file behind them.
+link_to_nothing() {
+  no_links "${FUNCNAME[0]}" && return 0
+  green
+  ln -s kirin@nowhere src/Lib/.#Calc.cs
+  want 2 'Calc.cs' .
+  want 2 'Calc.cs' .
+  rm src/Lib/.#Calc.cs
+  green
+  ln -s kirin@nowhere src/Lib/.#Calc.cs
+  want 2 'Calc.cs' .
+  echo '// here' >src/Lib/kirin@nowhere
+  green
+}
+
 package_files() {
-  export NUGET_PACKAGES="$work/${FUNCNAME[0]}.packages"
+  export NUGET_PACKAGES="$work/${FUNCNAME[0]}.packages" XDG_CACHE_HOME="$work/${FUNCNAME[0]}.cache"
   local file="$NUGET_PACKAGES/team/team.props"
   mkdir -p "$NUGET_PACKAGES/team" && strict false "$file" && warned && imports "$(native "$file")"
   green
   touch -r "$file" "$work/${FUNCNAME[0]}.date" && strict 'true ' "$file" && touch -r "$work/${FUNCNAME[0]}.date" "$file"
   want 3 'build failed' .
   strict false "$file"
+  green
+  # The same name leads to another file, just as old and as long.
+  if ! no_links "${FUNCNAME[0]}"; then
+    mv "$file" "$work/${FUNCNAME[0]}.a" && strict 'true ' "$work/${FUNCNAME[0]}.b" && old "$work/${FUNCNAME[0]}".[ab]
+    ln -s "$work/${FUNCNAME[0]}.a" "$file"
+    green
+    ln -sfn "$work/${FUNCNAME[0]}.b" "$file"
+    want 3 'build failed' .
+    rm "$file" && strict false "$file"
+    green
+  fi
+  # The build itself changes it, after it was read.
+  strict 'true ' "$work/${FUNCNAME[0]}.next"
+  project src/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../Lib/Lib.csproj" /></ItemGroup><Target Name="Swap" BeforeTargets="CoreCompile"><Exec Command="cp &quot;'"$(native "$work/${FUNCNAME[0]}.next")"'&quot; &quot;'"$(native "$file")"'&quot;" /></Target><ItemGroup>'
+  rm -rf "$XDG_CACHE_HOME"
+  want 3 'team.props changed while this ran' .
+  want 3 'build failed' .
+  strict false "$file" && project src/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../Lib/Lib.csproj" />'
   green
   no_locks "${FUNCNAME[0]}" && return 0
   chmod 000 "$file"
@@ -1205,7 +1269,29 @@ package_files() {
   green
 }
 
-# A step may read what dncheck cannot list, or what lies behind a link.
+# On a new machine the packages are unpacked while this runs, and that is no reason to start over.
+new_packages() {
+  mkdir -p feed && (cd feed && printf '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>%s</TargetFramework><PackageId>Team.Pack</PackageId></PropertyGroup></Project>' "$net" >Team.Pack.csproj && echo 'namespace Team; public static class Pack { public static int One() => 1; }' >Pack.cs && dotnet pack -c Release -o . -v quiet) >/dev/null
+  mkdir -p "$work/${FUNCNAME[0]}.feed" && mv feed/*.nupkg "$work/${FUNCNAME[0]}.feed/" && rm -rf feed
+  printf '<configuration><packageSources><clear /><add key="here" value="%s" /></packageSources></configuration>' "$(native "$work/${FUNCNAME[0]}.feed")" >nuget.config
+  project src/Lib/Lib.csproj '' '<PackageReference Include="Team.Pack" Version="1.0.0" />' && lib 'Team.Pack.One()'
+  export NUGET_PACKAGES="$work/${FUNCNAME[0]}.packages"
+  want 0 '!Checking again' .
+  [ -d "$NUGET_PACKAGES/team.pack" ] || fail 'nothing was unpacked'
+  no_msbuild .
+}
+
+# A step may read what dncheck cannot list, or what lies behind a link, even when it hides behind other names.
+steps_by_other_names() {
+  no_links "${FUNCNAME[0]}" && return 0
+  mkdir "$work/${FUNCNAME[0]}.out" && echo 0 >"$work/${FUNCNAME[0]}.out/a.txt" && ln -s "$work/${FUNCNAME[0]}.out" gate
+  # shellcheck disable=SC2016 # MSBuild reads the variables
+  project src/Lib/Lib.csproj '<HostToRun>_CreateAppHost</HostToRun>' '</ItemGroup><Target Name="_CreateAppHost" /><Target Name="Early" BeforeTargets="CoreCompile" DependsOnTargets="$(HostToRun)" /><Target Name="Look" BeforeTargets="_CreateAppHost"><Copy SourceFiles="../../gate/a.txt" DestinationFolder="$(IntermediateOutputPath)" /></Target><ItemGroup>'
+  want 0 'cannot tell what is in gate, so every run starts MSBuild' .
+  rm "$work/${FUNCNAME[0]}.out/a.txt"
+  want 3 'build failed' .
+}
+
 folders_for_a_step() {
   mkdir docs "$work/${FUNCNAME[0]}.out" && echo 0 >docs/a.txt
   # shellcheck disable=SC2016 # MSBuild reads the variables
@@ -1216,6 +1302,14 @@ folders_for_a_step() {
     echo 5 >docs/a.txt
     want 3 'told to stop' .
     chmod 755 docs
+    # Nobody can enter this one, and everybody can see its date.
+    # shellcheck disable=SC2016 # MSBuild reads the variables
+    echo '<Project><Target Name="Look" BeforeTargets="CoreCompile"><Error Text="told to stop" Condition="'"\$([System.IO.Directory]::GetLastWriteTime('\$(MSBuildThisFileDirectory)closed').Year) == 2000"'" /><Exec Command="exit 0" /></Target></Project>' >"$work/${FUNCNAME[0]}.targets"
+    mkdir closed && touch -t 200101010000 closed && chmod 000 closed && cp Directory.Build.targets "$work/${FUNCNAME[0]}.first" && cat "$work/${FUNCNAME[0]}.targets" >Directory.Build.targets
+    green
+    touch -t 200006010000 closed
+    want 3 'told to stop' .
+    rmdir closed && cat "$work/${FUNCNAME[0]}.first" >Directory.Build.targets
   fi
   no_links "${FUNCNAME[0]}" && return 0
   rm -r docs && ln -s "$work/${FUNCNAME[0]}.out" docs && echo 0 >docs/a.txt
@@ -1237,7 +1331,8 @@ sources_of_the_user() {
   case "$(uname -s)" in MINGW* | MSYS*) return 0 ;; esac
   export HOME="$work/${FUNCNAME[0]}.home" DOTNET_CLI_HOME="$work/${FUNCNAME[0]}.home"
   mkdir -p "$HOME"
-  green
+  # NuGet writes its settings while this runs, and that is no reason to start over.
+  want 0 '!Checking again' .
   local file
   file="$(find "$HOME" -iname nuget.config | head -n 1)"
   [ -n "$file" ] || fail 'NuGet wrote no settings of its own'
@@ -1276,13 +1371,14 @@ environment_names_another_file() {
 # Nobody can read this one, and the build only asks whether it is there. dncheck says so, for that costs time. What no build asks for costs none.
 unreadable_files() {
   no_locks "${FUNCNAME[0]}" && return 0
-  mkfifo src/Lib/pipe.zzz && echo x >src/Lib/secret.zzz && chmod 000 src/Lib/secret.zzz
-  green
+  mkfifo src/Lib/pipe.zzz run && echo x >src/Lib/secret.zzz && cp src/Lib/secret.zzz src/Lib/id_rsa && chmod 000 src/Lib/secret.zzz src/Lib/id_rsa
+  mkdir -m 711 data && mkdir -m 000 locked && ln -s loop loop
+  want 0 '!cannot tell' .
   no_msbuild .
   project src/Lib/Lib.csproj "</PropertyGroup><PropertyGroup Condition=\"Exists('secret.zzz')\"><Mine>1</Mine>"
-  want 0 'cannot read .*secret.zzz, so every run starts MSBuild' .
-  want 0 'cannot read .*secret.zzz, so every run starts MSBuild' . --timing
-  [ "$(grep -c 'cannot read' "$out")" -eq 1 ] || fail 'wanted it once'
+  want 0 'cannot tell what is in .*secret.zzz, so every run starts MSBuild' .
+  want 0 'cannot tell what is in .*secret.zzz, so every run starts MSBuild' . --timing
+  [ "$(grep -c 'cannot tell' "$out")" -eq 1 ] || fail 'wanted it once'
   grep -q 'msbuild:' "$out" || fail 'wanted MSBuild'
   chmod 644 src/Lib/secret.zzz
   green
@@ -1314,6 +1410,25 @@ damaged_memory() {
     case "$kind" in assembly | sheet) ;; *) grep -q 'damaged, so it starts from nothing' "$out" || fail "said nothing: $kind" ;; esac
     want 1 '!damaged' .
   done
+  # Reading a pipe would wait forever.
+  case "$(uname -s)" in MINGW* | MSYS*) return 0 ;; esac
+  file="$(echo "$XDG_CACHE_HOME"/dncheck/*/memory.json)" && rm "$file" && mkfifo "$file"
+  want 1 'damaged, so it starts from nothing' .
+}
+
+# The next one is for another configuration, and still waits for what the killed one left behind.
+killed_with_another_configuration() {
+  local log="$work/${FUNCNAME[0]}.txt"
+  : >"$log"
+  # shellcheck disable=SC2016 # MSBuild reads the variables
+  project src/Lib/Lib.csproj '' '</ItemGroup><Target Name="Slow" BeforeTargets="CoreCompile"><WriteLinesToFile File="'"$(native "$log")"'" Lines="start" /><Exec Command="sleep 6" /><WriteLinesToFile File="'"$(native "$log")"'" Lines="end" /></Target><ItemGroup>'
+  "${dncheck[@]}" . -c Release >"$out.killed" 2>&1 &
+  local left=300
+  until [ -s "$log" ] || [ "$((left -= 1))" -eq 0 ]; do sleep 0.1; done
+  kill -9 $! && ! wait $!
+  want 0 'no issues' . -c Debug
+  [ "$(wc -l <"$log")" -ge 4 ] || fail 'wanted two builds'
+  [ -z "$(uniq -d "$log")" ] || fail 'two builds at once'
 }
 
 killed_and_again() {
@@ -1328,24 +1443,24 @@ killed_and_again() {
   done
 }
 
-# What nixpkgs adds to its SDKs on a Mac, but for the tool's path. It signs what was built, so no code comes from it.
+# What nixpkgs adds to its SDKs on a Mac. It signs what was built, so no code comes from it.
 host_is_signed() {
   cat >"$work/${FUNCNAME[0]}.proj" <<'XML'
 <Project>
   <Target Name="SignAppHost" AfterTargets="_CreateAppHost"
           Condition="'$(AppHostIntermediatePath)' != ''
                      and ($(RuntimeIdentifier.StartsWith('osx')) or $(AppHostRuntimeIdentifier.StartsWith('osx')))">
-    <Exec Command='codesign -f -s - "$(AppHostIntermediatePath)" 2>&amp;1'/>
+    <Exec Command='/nix/store/7z1a-sigtool-0.1.3/bin/codesign -f -s - "$(AppHostIntermediatePath)" 2>&amp;1'/>
   </Target>
   <Target Name="UnsignBundle" BeforeTargets="GenerateSingleFileBundle"
           Condition="'$(PublishedSingleFileName)' != ''
                      and ($(RuntimeIdentifier.StartsWith('osx')) or $(AppHostRuntimeIdentifier.StartsWith('osx')))">
-    <Exec Command='codesign --remove-signature "@(FilesToBundle)" 2>&amp;1' Condition="'%(FilesToBundle.RelativePath)' == '$(PublishedSingleFileName)'"/>
+    <Exec Command='/nix/store/7z1a-sigtool-0.1.3/bin/codesign --remove-signature "@(FilesToBundle)" 2>&amp;1' Condition="'%(FilesToBundle.RelativePath)' == '$(PublishedSingleFileName)'"/>
   </Target>
   <Target Name="SignBundle" AfterTargets="GenerateSingleFileBundle"
           Condition="'$(PublishedSingleFilePath)' != ''
                      and ($(RuntimeIdentifier.StartsWith('osx')) or $(AppHostRuntimeIdentifier.StartsWith('osx')))">
-    <Exec Command='codesign -f -s - "$(PublishedSingleFilePath)" 2>&amp;1'/>
+    <Exec Command='/nix/store/7z1a-sigtool-0.1.3/bin/codesign -f -s - "$(PublishedSingleFilePath)" 2>&amp;1'/>
   </Target>
 </Project>
 XML
@@ -1389,8 +1504,8 @@ style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending log_beside_the_code own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
 file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_needs_no_build internals edited_while_running two_at_once another_is_writing other_name_comes_and_goes away_for_a_moment used_code
-switch_of_sdk unusable_memory folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
-linked_settings linked_code package_files folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_memory killed_and_again host_is_signed outside_project_file"
+switch_of_sdk no_memory_by_default unusable_memory folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
+linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_memory killed_with_another_configuration killed_and_again host_is_signed outside_project_file"
 failed=0
 batch=()
 finish() {

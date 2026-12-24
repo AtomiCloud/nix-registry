@@ -112,7 +112,9 @@ memory() {
 }
 answer() { # <cache> <file>
   local code=0
-  (cd repo && XDG_CACHE_HOME="$work/$1" timeout 200 "${dncheck[@]}" "all.$sln" -c Release) >"$2.raw" 2>&1 || code=$?
+  local memory=(--memory)
+  [ "$1" = warm ] || memory=()
+  (cd repo && XDG_CACHE_HOME="$work/$1" timeout 200 "${dncheck[@]}" "all.$sln" -c Release ${memory[@]+"${memory[@]}"}) >"$2.raw" 2>&1 || code=$?
   { echo "exit $code" && sed "s#$work/$1#CACHE#g" "$2.raw" | if [ $code -eq 3 ]; then sed -n '/error /{ s/ \[[^]]*\]$//; p; }'; else grep -v '^⚠️\|^⏳'; fi | LC_ALL=C sort -u; } >"$2"
 }
 

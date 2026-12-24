@@ -216,7 +216,7 @@ internal sealed record Sheet(string Reference, HashSet<string> Symbols, List<Fin
     /// <summary>Nothing, if it is not as it was written.</summary>
     public static Sheet? Load(string path)
     {
-        var bytes = File.ReadAllBytes(path);
+        var bytes = Stamps.Read(path);
         if (bytes.Length < Stamps.Length || Encoding.ASCII.GetString(bytes[^Stamps.Length..]) != Stamps.Hash(bytes[..^Stamps.Length])) return null;
         using var from = new BinaryReader(new MemoryStream(bytes));
         var texts = new string[from.ReadInt32()];

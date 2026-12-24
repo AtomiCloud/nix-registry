@@ -8,6 +8,7 @@ work="$real.link"
 ln -s "$real" "$work"
 XDG_CACHE_HOME="$(mktemp -d)"
 export XDG_CACHE_HOME
+set -- "$@" --memory
 TestFramework="net$(dotnet --version | cut -d. -f1-2)"
 export TestFramework
 cp -R "$here/fixture/." "$work"

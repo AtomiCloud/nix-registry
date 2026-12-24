@@ -63,12 +63,13 @@ internal static class Globs
     private static readonly HashSet<string> Known =
         ["Message", "Warning", "Error", "PropertyGroup", "ItemGroup", "OnError", "CallTarget", "MSBuild", "MakeDir", "RemoveDir", "Delete", "Touch", "WriteLinesToFile", "CreateItem", "CreateProperty", "AssignTargetPath", "ConvertToAbsolutePath", "FindUnderPath", "RemoveDuplicates"];
 
-    // These ask for the compiler themselves, so what runs right before one of them comes after it too. nixpkgs signs the host of an app there, on a Mac.
-    private static readonly string[] Last = ["_CreateAppHost", "GenerateSingleFileBundle"];
+    // nixpkgs adds this to its SDKs for the Mac: it signs the host of an app. No code comes from it, whenever it runs, as long as the host is the SDK's own.
+    private static readonly Regex Signing = new(@"^/nix/store/[^/\s""]+/bin/codesign (?:-f -s -|--remove-signature) ""(?:\$\(AppHostIntermediatePath\)|@\(FilesToBundle\)|\$\(PublishedSingleFilePath\))"" 2>&1$");
+    private static readonly string[] Signed = ["AppHostIntermediatePath", "FilesToBundle", "PublishedSingleFilePath"];
 
     // Whoever waits for these comes after the compiler.
     private static readonly HashSet<string> Late = new(
-        ["Build", "AfterBuild", "CoreBuild", "PostBuildEvent", "PrepareForRun", "CopyFilesToOutputDirectory", "AfterCompile", "CoreCompile", "Publish", "AfterPublish", "Pack", "VSTest", "Clean", "AfterClean", "Rebuild", "AfterRebuild", .. Last], StringComparer.OrdinalIgnoreCase);
+        ["Build", "AfterBuild", "CoreBuild", "PostBuildEvent", "PrepareForRun", "CopyFilesToOutputDirectory", "AfterCompile", "CoreCompile", "Publish", "AfterPublish", "Pack", "VSTest", "Clean", "AfterClean", "Rebuild", "AfterRebuild"], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The name of a step that may turn any file into something the compiler reads. Then only MSBuild can say what a change means.</summary>
     /// <param name="isPackage">It knows only the files that it is told of, so it counts when that is code.</param>
@@ -78,14 +79,11 @@ internal static class Globs
         foreach (var element in Read(file))
         {
             if (element.Name.LocalName == "PreBuildEvent" && element.Value.Trim().Length > 0) return "PreBuildEvent";
-            // Whoever asks for one of these by name may want it before the compiler.
-            var asked = element.Attribute("DependsOnTargets")?.Value + ';' + element.Attribute("Targets")?.Value + ';' + (element.Name.LocalName.EndsWith("DependsOn", StringComparison.OrdinalIgnoreCase) ? element.Value : "");
-            if (Last.FirstOrDefault(l => asked.Contains(l, StringComparison.OrdinalIgnoreCase)) is { } early) return early;
-            if (element.Name.LocalName != "Target") continue;
+            if (Signed.Contains(element.Name.LocalName, StringComparer.OrdinalIgnoreCase)) return element.Name.LocalName;
+            if (element.Name.LocalName != "Target" || (element.HasElements && element.Elements().All(e => e.Name.LocalName == "Exec" && !e.HasElements && Signing.IsMatch(e.Attribute("Command")?.Value ?? "")))) continue;
             var name = element.Attribute("Name")?.Value ?? "";
-            var before = Parts(element.Attribute("BeforeTargets")?.Value).ToList();
             var after = Parts(element.Attribute("AfterTargets")?.Value).ToList();
-            if (before.TrueForAll(b => Last.Contains(b, StringComparer.OrdinalIgnoreCase)) && after.TrueForAll(Late.Contains) && (before.Count + after.Count > 0 || Late.Contains(name))) continue;
+            if (element.Attribute("BeforeTargets") is null && (after.Count > 0 ? after.TrueForAll(Late.Contains) : Late.Contains(name))) continue;
             if (!isPackage && Contents.IsMatch(string.Join('\n', element.Descendants().SelectMany(e => e.Attributes().Select(a => a.Value).Append(e.Value))))) return name;
             if (element.Elements().Any(e => !Known.Contains(e.Name.LocalName) && (!isPackage || Code.IsMatch(e.ToString())))) return name;
         }

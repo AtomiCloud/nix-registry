@@ -5,8 +5,12 @@ Lint and dead code for .NET, in one run.
 ```sh
 dncheck                      # check the solution here
 dncheck App.slnx --lint      # lint only
+dncheck --memory             # the quick answer after an edit: only what changed since the last run
 dncheck --no-build           # answer from the last dncheck run; refused when anything changed since
 ```
+
+**Use it without `--memory` for a commit, in CI and before a merge.** It then starts from nothing, so no old answer can hide a problem.
+`--memory` is for the time in between. It is made to give the same answer, and [this](#what-counts-as-a-change) is what it goes by.
 
 Exit code 0: clean. 1: findings. 2: could not check, and the message says why. 3: the build failed.
 
@@ -62,9 +66,11 @@ It stops where the compiler is done. It does not run what comes after that, so k
 - satellite assemblies. The `.resx` files they are made from are read, and a broken one fails;
 - the `.deps.json`, the program's own `.exe` starter, static web assets, trimming and AOT, packing and publishing.
 
-It does check that every file with `CopyToOutputDirectory` is there (MSB3030) and that `runtimeconfig.template.json` can be read. A missing file in a project's `bin` or `obj` is no error: a build may make it.
+It does check that every file with `CopyToOutputDirectory` is there and can be read (MSB3030, MSB3021) and that `runtimeconfig.template.json` can be read. A missing file in a project's `bin` or `obj` is no error: a build may make it.
 
 ## Speed
+
+This is about runs with `--memory`. Without it every run is a first run. It still leaves its results behind, so the next run with `--memory` is quick.
 
 - **Nothing changed since the last run:** the last answer is printed again.
 - **C# files or `.editorconfig` files were edited:** only those projects are checked again, and the projects that use them only when their public face changed. No MSBuild.
@@ -79,7 +85,7 @@ With 3, a first run over 272,000 lines on 4 cores and 8 GB once passed 2.5 GB; `
 
 ## What counts as a change
 
-Contents are compared, not times, and links are followed, one after the other. The memory lives in the user cache folder. Each part of it has a sum, so a part that a crash or a full disk has cut short is noticed and made again.
+This is about runs with `--memory`. Contents are compared, not times, and links are followed, one after the other. The memory lives in the user cache folder. Each part of it has a sum, so a part that a crash or a full disk has cut short is noticed and made again.
 
 - Every file MSBuild says it read, inside the folder or not: sources, project files and their imports, response files and the ones they name,
   analyzers, settings, resources, references, and each `NuGet.Config` that NuGet used, also the one in your home folder. There, MSBuild's own settings for you as well.
@@ -87,7 +93,8 @@ Contents are compared, not times, and links are followed, one after the other. T
   response files. A switch that dncheck does not know is taken to name a file.
 - Every file that a build would copy to the output folder, and what `<include file="...">` in a doc comment or `[assembly: AssemblyKeyFile("...")]` names.
 - What dncheck cannot look at is never "as before": a file it may not read, something that is no file, a folder it cannot list, a file that is gone by the end of the build that read it.
-  When a build could use it, dncheck names it and starts MSBuild every time. Give it back its rights and the runs are fast again.
+  The same goes for a linked folder that leads out of the repository when a build step of your own could read it.
+  When a build could use such a thing, dncheck names it and starts MSBuild from nothing every time. Give it back its rights, or take it away, and the runs are fast again.
 - Every other file below the root and the project folders, whatever its name, except each project's own `bin` and `obj`, dot folders and
   `node_modules` outside projects. Where a pattern in your project files reaches into one of these, what it finds there counts.
 - `Directory.Build.*`, `Directory.Packages.props`, `global.json`, `NuGet.config` and `.editorconfig` in every folder above, also when they appear.
@@ -99,15 +106,15 @@ Another SDK, by `global.json` or by what is installed, means MSBuild too, and ev
 
 When dncheck cannot tell what a change means, it asks MSBuild. That is so for every file but C# files, `.editorconfig` files and `AdditionalFiles`, and for these too when a build step of your own could read them.
 
-Packages and the SDK's own files are read again only when their size, their date or the time of their last change differs. Nobody can set that last one back.
-Folders outside a project that are links are followed when a build step of your own could read them.
+Packages and the SDK's own files are read every time, like all others.
 
-**A file that changes while dncheck runs** makes it check again, also when the change was undone or has an old date. After three times it gives up with exit code 2.
+**A file that changes while dncheck runs** makes it check again, also when the change was undone or has an old date. It goes by the time of the last change, which nobody can set back on Linux and macOS. On Windows a program can, if it means to. After three times it gives up with exit code 2.
 A file that no project file names or has a pattern for, such as the log you send dncheck's own output to, does not stop the run. The next run asks MSBuild about it.
 
 **Not seen**, so change a project file after one of these:
 
-- something a build step of your own reads that is none of the above, such as a web address, or an environment variable used only inside a script;
+- something a build step of your own reads that is none of the above, such as a web address, the date of a file, or an environment variable used only inside a script;
+- a link in the middle of a chain of links, when it was changed and put back while dncheck ran;
 - a file that a rule or a generator opens by itself, and not as one of the `AdditionalFiles`: the compiler cannot say which;
 - a file outside the solution that only a package's own build step reads, or an edit of a C# file that such a step reads without being given `@(Compile)`;
 - a NuGet settings file outside the folders above the solution that was not there before;
