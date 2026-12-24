@@ -79,13 +79,15 @@ With 3, a first run over 272,000 lines on 4 cores and 8 GB once passed 2.5 GB; `
 
 ## What counts as a change
 
-Contents are compared, not times, and links are followed. The memory lives in the user cache folder.
+Contents are compared, not times, and links are followed, one after the other. The memory lives in the user cache folder. Each part of it has a sum, so a part that a crash or a full disk has cut short is noticed and made again.
 
-- Every file MSBuild says it read, inside the folder or not: sources, project files and their imports, response files,
-  analyzers, settings, resources, references.
+- Every file MSBuild says it read, inside the folder or not: sources, project files and their imports, response files and the ones they name,
+  analyzers, settings, resources, references, and each `NuGet.Config` that NuGet used, also the one in your home folder. There, MSBuild's own settings for you as well.
 - Every file that the compiler's command line names, there or not: resources, linked resources, keys, rule sets and the ones they include, icons, manifests, source links, embedded texts,
   response files. A switch that dncheck does not know is taken to name a file.
 - Every file that a build would copy to the output folder, and what `<include file="...">` in a doc comment or `[assembly: AssemblyKeyFile("...")]` names.
+- What dncheck cannot look at is never "as before": a file it may not read, something that is no file, a folder it cannot list, a file that is gone by the end of the build that read it.
+  When a build could use it, dncheck names it and starts MSBuild every time. Give it back its rights and the runs are fast again.
 - Every other file below the root and the project folders, whatever its name, except each project's own `bin` and `obj`, dot folders and
   `node_modules` outside projects. Where a pattern in your project files reaches into one of these, what it finds there counts.
 - `Directory.Build.*`, `Directory.Packages.props`, `global.json`, `NuGet.config` and `.editorconfig` in every folder above, also when they appear.
@@ -97,7 +99,8 @@ Another SDK, by `global.json` or by what is installed, means MSBuild too, and ev
 
 When dncheck cannot tell what a change means, it asks MSBuild. That is so for every file but C# files, `.editorconfig` files and `AdditionalFiles`, and for these too when a build step of your own could read them.
 
-Packages and the SDK's own files are compared by size and time.
+Packages and the SDK's own files are read again only when their size, their date or the time of their last change differs. Nobody can set that last one back.
+Folders outside a project that are links are followed when a build step of your own could read them.
 
 **A file that changes while dncheck runs** makes it check again, also when the change was undone or has an old date. After three times it gives up with exit code 2.
 A file that no project file names or has a pattern for, such as the log you send dncheck's own output to, does not stop the run. The next run asks MSBuild about it.
@@ -107,8 +110,7 @@ A file that no project file names or has a pattern for, such as the log you send
 - something a build step of your own reads that is none of the above, such as a web address, or an environment variable used only inside a script;
 - a file that a rule or a generator opens by itself, and not as one of the `AdditionalFiles`: the compiler cannot say which;
 - a file outside the solution that only a package's own build step reads, or an edit of a C# file that such a step reads without being given `@(Compile)`;
-- your user's own MSBuild files and `NuGet.Config`, in your home folder;
-- a package folder or an SDK that was changed by hand, with sizes and times as before;
+- a NuGet settings file outside the folders above the solution that was not there before;
 - a file outside the solution that a project file reaches through an item's own text, as in `lib/%(Tool.Path)` where the path climbs out with `..`;
 - a newer package behind a floating version, until the next restore;
 - a new security advisory for a package (`NU1901` to `NU1904`). NuGet asks for these only when it restores, so with warnings as errors a fresh clone can fail where a remembered answer does not.
@@ -175,4 +177,6 @@ analyzers do not have it. The same goes for `IDE0001`, `IDE0002`,
 a framework uses, and compares the answer with `tests/expected.txt`.
 `tests/cases.sh <command>` tries the ways an old answer could be repeated, a problem lost, or used code reported.
 `tests/soak.sh <seed> <steps> <command>` changes a solution at random: edits, moves, branches, project files, a generator, every other kind of file the compiler gets, killed runs, two at once.
-After every step the answer must be, word for word, that of a fresh copy without a memory. The Nix build runs a few steps; run a few hundred after a change to how dncheck remembers.
+After every step the answer must be, word for word, that of a fresh copy without a memory.
+`tests/locks.sh <seed> <steps> <command>` does the same with files that are removed, locked, linked or replaced by something that is no file, and with a damaged memory.
+The Nix build runs a few steps of both; run a few hundred after a change to how dncheck remembers.

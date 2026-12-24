@@ -37,14 +37,14 @@ public static class Program
                 }
                 catch (Exception e) when (options.Build && store.WasUsed && Environment.GetEnvironmentVariable(Again) is null && All(e).All(i => i is not (Refused or UnauthorizedAccessException)))
                 {
-                    Console.Error.WriteLine($"⚠️ This does not fit what dncheck remembers, so it forgets that and starts again: {Told(e)}");
+                    Console.Error.WriteLine($"⚠️ This does not fit what dncheck remembers, so it forgets that and starts again: {Say(e)}");
                 }
             }
             return Afresh(args);
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"❌ Could not check: {Told(e)}");
+            Console.Error.WriteLine($"❌ Could not check: {Say(e)}");
             return Unchecked;
         }
     }
@@ -55,7 +55,10 @@ public static class Program
     // Work that ran side by side wraps what went wrong, and there can be more than one.
     private static IEnumerable<Exception> All(Exception e) => e is AggregateException many ? many.Flatten().InnerExceptions : [e];
 
-    private static string Told(Exception e) => string.Join('\n', All(e).Select(i => i is Refused or InvalidOperationException or IOException or UnauthorizedAccessException ? i.Message : i.ToString()).Distinct());
+    // Once is enough.
+    private static readonly HashSet<string> Seen = [];
+
+    private static string Say(Exception e) => string.Join('\n', All(e).Select(i => i is Refused or InvalidOperationException or IOException or UnauthorizedAccessException ? i.Message : i.ToString()).Distinct().Order(StringComparer.Ordinal));
 
     // A compiler stays loaded for as long as a process lives.
     private static int Afresh(string[] args)
@@ -91,7 +94,7 @@ public static class Program
 
         var start = DateTime.UtcNow;
         var memory = store.Load();
-        var before = Take(options, memory?.Scope ?? Scope.Unknown);
+        var before = Take(options, memory?.Scope ?? Scope.Unknown, memory?.Files);
         var changes = memory is null ? null : Stamps.Changes(memory.Files, before, memory.Scope);
         Mark("changes");
         if (changes is { Count: 0 } && memory!.Scope.Unclear.Count > 0 && options.Build) changes = memory.Scope.Unclear;
@@ -137,7 +140,8 @@ public static class Program
             UseCompilerOf(projects);
             Mark(way == How.Alone ? "arguments" : "msbuild");
 
-            var state = way == How.Alone ? before : Take(options, scope!);
+            var state = way == How.Alone ? before : Take(options, scope!, before);
+            foreach (var mystery in Stamps.Mysteries(state, scope!).Where(Seen.Add)) Console.Error.WriteLine($"⚠️ dncheck cannot read {Named(options, mystery)}, so every run starts MSBuild.");
             var (findings, warnings, used, problem, changed, opened) = Analyze(options, projects, scope!, state, store, way);
             // Files that only the code names. From now on they count as well.
             foreach (var (file, stamp) in opened)
@@ -150,8 +154,8 @@ public static class Program
             // A build may need what an earlier step of it has built.
             if (problem is { IsSure: false } && (way == How.Quick || (way == How.Alone && problem.IsOld))) continue;
 
-            var moved = Moved(before, Take(options, memory?.Scope ?? Scope.Unknown), scope!).Concat(Moved(state, Take(options, scope!), scope!)).Concat(changed)
-                .Concat(Written(state, scope!, options.Root, start)).ToHashSet(Paths.Comparer).ToList();
+            var moved = Moved(before, Take(options, memory?.Scope ?? Scope.Unknown, state), scope!).Concat(Moved(state, Take(options, scope!, state), scope!)).Concat(changed)
+                .Concat(Written(state, scope!, options.Root, start)).Concat(Lost(before, state, scope!, start)).ToHashSet(Paths.Comparer).ToList();
             if (problem is not null && moved.Count == 0)
             {
                 if (problem is { IsSure: false } && way == How.Full) throw new InvalidOperationException($"the build passed, but not when dncheck compiles the same code:\n{problem.Text}");
@@ -183,9 +187,9 @@ public static class Program
     }
 
     // The answer itself is no input.
-    private static Dictionary<string, string> Take(Options options, Scope scope)
+    private static Dictionary<string, string> Take(Options options, Scope scope, Dictionary<string, string>? last)
     {
-        var stamps = Stamps.Take(options.Root, scope);
+        var stamps = Stamps.Take(options.Root, scope, last);
         if (options.Json is not null) stamps.Remove(options.Json);
         return stamps;
     }
@@ -227,13 +231,23 @@ public static class Program
     private static string? OnlySolution(string root) =>
         Directory.EnumerateFiles(root).FirstOrDefault(f => Path.GetExtension(f).ToLowerInvariant() is ".sln" or ".slnx");
 
-    // MSBuild goes by file times. A file that is gone, or that arrived with an old time, is news it cannot see.
+    // MSBuild goes by file times. A file that is gone, or that arrived with an old time, is news it cannot see. NuGet goes by what its own settings were when it last chose.
     private static bool IsInvisible(string change, Dictionary<string, string> before, Memory memory) =>
-        Path.IsPathRooted(change) && (memory.Scope.Step is not null || !change.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) && !memory.Scope.IsOwn(change)
-        && (!before.ContainsKey(change) || !File.Exists(change) || File.GetLastWriteTimeUtc(change) < memory.Taken);
+        Path.GetFileName(change).Equals("NuGet.config", StringComparison.OrdinalIgnoreCase) || (Path.IsPathRooted(change) && (memory.Scope.Step is not null || !change.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) && !memory.Scope.IsOwn(change)
+        && (!before.ContainsKey(change) || !File.Exists(change) || File.GetLastWriteTimeUtc(change) < memory.Taken));
 
     private static List<string> Moved(Dictionary<string, string> before, Dictionary<string, string> after, Scope scope) =>
-        [.. Stamps.Changes(before, after, scope).Where(p => Path.IsPathRooted(p) && !scope.IsOwn(p) && scope.CanMatter(p))];
+        [.. Stamps.Changes(before, after, scope).Where(p => Path.IsPathRooted(p) && !scope.IsOwn(p) && scope.CanMatter(p) && !(Stamps.IsUnknown(before.GetValueOrDefault(p)) && Stamps.IsUnknown(after.GetValueOrDefault(p))))];
+
+    // What this build asked for for the first time and is not there. If something came or went in that folder meanwhile, the build may have seen it.
+    private static List<string> Lost(Dictionary<string, string> before, Dictionary<string, string> state, Scope scope, DateTime start) =>
+        [.. state.Where(s => s.Value == Stamps.Absent && !before.ContainsKey(s.Key) && scope.Inputs.Contains(s.Key) && !scope.IsOwn(s.Key)).Select(s => s.Key).AsParallel().Where(p => ChangeTime.Of(Nearest(p)) >= start - ChangeTime.Step)];
+
+    private static string Nearest(string path)
+    {
+        while (Path.GetDirectoryName(path) is { } folder && !Directory.Exists(path)) path = folder;
+        return path;
+    }
 
     // Also what was changed and put back, or came with an old date: MSBuild may have read what is no longer there.
     private static IEnumerable<string> Written(Dictionary<string, string> state, Scope scope, string root, DateTime start)
@@ -257,7 +271,7 @@ public static class Program
     private static bool IsOnlyNamed(string file, DateTime since)
     {
         // What lies in .bin is a link to such a file.
-        var real = new FileInfo(file).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? file;
+        var real = Paths.Real(file);
         return ChangeTime.HasOtherNames(real) && File.GetLastWriteTimeUtc(real) < since && ChangeTime.Of(Path.GetDirectoryName(real)!) < since && ChangeTime.Of(Path.GetDirectoryName(file)!) < since;
     }
 

@@ -14,6 +14,9 @@ public sealed class BuildLog : ILogger
     /// <summary>The environment variable that names a file to hold for as long as the build runs. A build can outlive the dncheck that started it.</summary>
     public const string Busy = "DNCHECK_BUSY";
 
+    /// <summary>The environment variable that names the run this build is for, and the ending of the file that says whose turn it is.</summary>
+    public const string ForTurn = "DNCHECK_TURN", Turn = ".turn";
+
     private readonly HashSet<string> lines = new(StringComparer.Ordinal);
     private readonly Dictionary<int, HashSet<string>> imports = [];
     private readonly Dictionary<string, List<(string Text, Globs.Look Kind)>> looks = [];
@@ -26,7 +29,12 @@ public sealed class BuildLog : ILogger
 
     public void Initialize(IEventSource eventSource)
     {
-        if (Environment.GetEnvironmentVariable(Busy) is { } file) this.busy = new FileStream(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        if (Environment.GetEnvironmentVariable(Busy) is { } file)
+        {
+            this.busy = Hold(file);
+            // The dncheck that started this one was killed before it came this far, and another works in the same folder now.
+            if (File.ReadAllText(file + Turn) != Environment.GetEnvironmentVariable(ForTurn)) throw new LoggerException("another dncheck has taken over");
+        }
         (eventSource as IEventSource4)?.IncludeEvaluationPropertiesAndItems();
         eventSource.AnyEventRaised += (_, e) =>
         {
@@ -49,6 +57,22 @@ public sealed class BuildLog : ILogger
     {
         File.WriteAllLines(this.Parameters!, this.lines);
         this.busy?.Dispose();
+    }
+
+    // Such a build that is no longer wanted can have it for a moment.
+    private static FileStream Hold(string file)
+    {
+        for (var left = 600; ; left--)
+        {
+            try
+            {
+                return new FileStream(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (left > 0)
+            {
+                Thread.Sleep(50);
+            }
+        }
     }
 
     private HashSet<string> ImportsOf(int evaluation) => this.imports.TryGetValue(evaluation, out var files) ? files : this.imports[evaluation] = [];

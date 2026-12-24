@@ -150,10 +150,9 @@ internal sealed class Compiler(List<Project> projects, Scope scope, Dictionary<s
 
         var name = this.NameOf(project, references.Select(r => r.Path).Concat(analyzers));
         var place = store.Sheet(name);
-        if (File.Exists(place))
+        if (File.Exists(place) && DnCheck.Sheet.Load(place) is { } sheet)
         {
-            var sheet = DnCheck.Sheet.Load(place);
-            if (File.Exists(store.Assembly(sheet.Reference)) && sheet.Opened.All(o => this.StampOf(project, o.Key) == o.Value)) return new Made(name, store.Assembly(sheet.Reference), Task.FromResult(sheet));
+            if (store.Has(sheet.Reference) && sheet.Opened.All(o => this.StampOf(project, o.Key) == o.Value)) return new Made(name, store.Assembly(sheet.Reference), Task.FromResult(sheet));
         }
 
         await this.turns.WaitAsync();
@@ -203,14 +202,14 @@ internal sealed class Compiler(List<Project> projects, Scope scope, Dictionary<s
         var made = await this.Make(p);
         var place = store.Tool(made.Name, p.Assembly);
         Loader.Instance.Stands(place, p.Output ?? place);
-        if (File.Exists(place)) return place;
+        if (Store.IsWhole(place)) return place;
         var references = await Task.WhenAll(p.Parsed.MetadataReferences.Select(async r => this.Ours(p.Full(r.Reference), p) is { } other ? (await this.Make(other)).Reference : p.Full(r.Reference)));
         var inputs = this.Read(p, [.. p.Analyzers]);
         var compilation = this.Compile(p, inputs, references.Zip(p.Parsed.MetadataReferences, (path, r) => MetadataReference.CreateFromFile(path).WithProperties(r.Properties)), [], []);
         using var code = new MemoryStream();
         var emitted = compilation.Emit(code, options: p.Parsed.EmitOptions, manifestResources: p.Parsed.ManifestResources);
         if (!emitted.Success) throw new BrokenCode(emitted.Diagnostics, isSure: false);
-        Store.Write(place, code);
+        Store.WriteSummed(place, code);
         return place;
     }))).Value;
 
@@ -229,7 +228,7 @@ internal sealed class Compiler(List<Project> projects, Scope scope, Dictionary<s
 
     // What the store holds is named after its content.
     private string StampOf(Project project, string file) =>
-        store.Holds(file) ? file : project.CopyOf(file) is { } copy ? Stamps.Hash(File.ReadAllBytes(copy)) : stamps.GetValueOrDefault(file) ?? Stamps.Of(file, scope.IsImmutable(file));
+        store.Holds(file) ? file : project.CopyOf(file) is { } copy ? Stamps.Hash(File.ReadAllBytes(copy)) : Stamps.Content(stamps.GetValueOrDefault(file) ?? Stamps.Of(file, scope.IsImmutable(file)));
 
     private sealed record Inputs(List<SyntaxTree> Trees, List<FileText> Texts, Severities Severities, List<AnalyzerFileReference> Analyzers);
 
@@ -256,7 +255,7 @@ internal sealed class Compiler(List<Project> projects, Scope scope, Dictionary<s
         {
             throw new Changed(file);
         }
-        if (copy is null && stamps.TryGetValue(file, out var stamp) && !scope.IsImmutable(file) && stamp != Stamps.Hash(bytes)) throw new Changed(file);
+        if (copy is null && stamps.TryGetValue(file, out var stamp) && Stamps.Content(stamp) != Stamps.Hash(bytes)) throw new Changed(file);
         return SourceText.From(new MemoryStream(bytes), Encoding.UTF8, project.Parsed.ChecksumAlgorithm);
     }
 

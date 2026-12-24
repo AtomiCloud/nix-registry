@@ -16,6 +16,7 @@ internal static class Build
         // A process this short never earns back what the runtime learns about it.
         start.Environment["DOTNET_TieredPGO"] = "0";
         start.Environment[BuildLog.Busy] = store.Busy;
+        start.Environment[BuildLog.ForTurn] = store.Turn;
         if (options.Solution is { } solution) start.ArgumentList.Add(solution);
         string[] arguments =
         [
@@ -58,7 +59,7 @@ internal static class Build
         var installed = Path.GetDirectoryName(Path.GetDirectoryName(sdk))!;
         return Files(run, "import").Concat(Files(run, "evaluated").Where(f => f.EndsWith("proj", StringComparison.OrdinalIgnoreCase) && File.Exists(f))).Concat(Directory.EnumerateFiles(run, "*.project").Select(p => File.ReadLines(p).First(l => l.StartsWith("project=", StringComparison.Ordinal))["project=".Length..]))
             .Concat(Scope.Responses(root)).Distinct(Paths.Comparer).Where(f => !Paths.IsUnder(f, installed) && !Paths.IsUnder(f, Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)))
-            .AsParallel().All(f => !Regex.IsMatch(Regex.Replace(File.ReadAllText(f), ForDebuggers, "", RegexOptions.IgnoreCase), Asks, RegexOptions.IgnoreCase));
+            .AsParallel().All(f => File.Exists(f) && !Regex.IsMatch(Regex.Replace(File.ReadAllText(f), ForDebuggers, "", RegexOptions.IgnoreCase), Asks, RegexOptions.IgnoreCase));
 
         static HashSet<string> Lines(string text, string configuration) => [.. text.Split('\n').Select(l => l.Trim()).Where(l => l.Contains(configuration, StringComparison.OrdinalIgnoreCase))];
     }

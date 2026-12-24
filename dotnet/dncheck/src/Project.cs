@@ -16,10 +16,25 @@ internal static class Paths
     /// <summary>The same place with every link on the way followed.</summary>
     public static string Real(string path)
     {
-        if (Path.GetDirectoryName(path) is not { } parent) return path;
-        var here = Path.Combine(Real(parent), Path.GetFileName(path));
-        // .NET cannot resolve a folder that is gone.
-        return new DirectoryInfo(here) is { LinkTarget: not null } link && link.ResolveLinkTarget(returnFinalTarget: true) is { } target ? Real(target.FullName) : here;
+        // One link at a time: where a link leads to depends on where it really lies, and .NET goes by how the path is written.
+        var real = Path.GetPathRoot(path)!;
+        var left = new Stack<string>(Parts(path));
+        for (var links = 0; left.TryPop(out var part);)
+        {
+            if (part is "." or "") continue;
+            var here = part == ".." ? Path.GetDirectoryName(real) ?? real : Path.Combine(real, part);
+            // As many as the system follows. After that it is a circle.
+            if (part == ".." || new FileInfo(here).LinkTarget is not { } target || ++links > 40)
+            {
+                real = here;
+                continue;
+            }
+            if (Path.IsPathRooted(target)) real = Path.GetPathRoot(Path.GetFullPath(target))!;
+            foreach (var next in Parts(target)) left.Push(next);
+        }
+        return real;
+
+        static IEnumerable<string> Parts(string path) => path[(Path.GetPathRoot(path)?.Length ?? 0)..].Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Reverse();
     }
 
     public static string Shown(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');

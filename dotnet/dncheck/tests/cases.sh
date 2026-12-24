@@ -33,6 +33,11 @@ style() { printf 'namespace Lib;\n\npublic static class Calc\n{\n    private sta
 # Git Bash copies instead of linking, unless Windows lets it.
 no_links() { ! ln -s . "$work/link.$1" 2>/dev/null || [ ! -L "$work/link.$1" ]; }
 old() { touch -t 202001010000 "$@"; }
+# Not where a locked file can be read all the same: on Windows, and as root.
+no_locks() { echo x >"$work/lock.$1" && chmod 000 "$work/lock.$1" && cat "$work/lock.$1" >/dev/null 2>&1; }
+warned() { printf 'namespace Lib;\n\npublic static class Calc\n{\n#warning later\n    public static int One() => 1;\n}\n' >src/Lib/Calc.cs; }
+strict() { echo "<Project><PropertyGroup><TreatWarningsAsErrors>$1</TreatWarningsAsErrors></PropertyGroup></Project>" >"$2"; }
+imports() { project src/Lib/Lib.csproj '' "</ItemGroup><Import Project=\"$1\" />${2:-}<ItemGroup>"; }
 
 skipped_folder() {
   mkdir src/Lib/reports && lib 'reports.R.X()'
@@ -1152,6 +1157,221 @@ run() {
   "$1"
 }
 
+# What dncheck could not look at is never "as before". In a linked folder each file is a relative link, and one leads to the next.
+linked_settings() {
+  no_links "${FUNCNAME[0]}" && return 0
+  local away="$work/${FUNCNAME[0]}.out"
+  mkdir -p "$away/real" "$away/view" && warned && strict false "$away/real/c.props"
+  ln -s ../real/c.props "$away/view/c.props" && ln -s "$away/view" src/cfg && ln -s cfg/c.props src/two.props
+  imports ../two.props
+  green
+  strict 'true ' "$away/real/c.props"
+  want 3 'build failed' .
+}
+
+linked_code() {
+  no_links "${FUNCNAME[0]}" && return 0
+  local away="$work/${FUNCNAME[0]}.out"
+  mkdir -p "$away/real" "$away/view" && ln -s "$away/view" src/Lib/linked && lib 'linked.L.X()'
+  printf 'namespace Lib.linked;\n\npublic static class L\n{\n    public static int X() => 1;\n}\n' >"$away/real/L.cs"
+  printf '[*.cs]\ndotnet_diagnostic.CA2211.severity = none\n' >"$away/real/.editorconfig"
+  ln -s ../real/L.cs "$away/view/L.cs" && ln -s ../real/.editorconfig "$away/view/.editorconfig"
+  green
+  no_msbuild .
+  echo broken >>"$away/real/L.cs"
+  want 3 'build failed' .
+}
+
+package_files() {
+  export NUGET_PACKAGES="$work/${FUNCNAME[0]}.packages"
+  local file="$NUGET_PACKAGES/team/team.props"
+  mkdir -p "$NUGET_PACKAGES/team" && strict false "$file" && warned && imports "$(native "$file")"
+  green
+  touch -r "$file" "$work/${FUNCNAME[0]}.date" && strict 'true ' "$file" && touch -r "$work/${FUNCNAME[0]}.date" "$file"
+  want 3 'build failed' .
+  strict false "$file"
+  green
+  no_locks "${FUNCNAME[0]}" && return 0
+  chmod 000 "$file"
+  want 3 'build failed' .
+  chmod 644 "$file"
+  green
+}
+
+# A step may read what dncheck cannot list, or what lies behind a link.
+folders_for_a_step() {
+  mkdir docs "$work/${FUNCNAME[0]}.out" && echo 0 >docs/a.txt
+  # shellcheck disable=SC2016 # MSBuild reads the variables
+  echo '<Project><Target Name="Look" BeforeTargets="CoreCompile"><Error Text="told to stop" Condition="'"\$([System.IO.File]::ReadAllText('\$(MSBuildThisFileDirectory)docs/a.txt').Trim()) == 5"'" /></Target></Project>' >Directory.Build.targets
+  if ! no_locks "${FUNCNAME[0]}"; then
+    chmod 311 docs
+    green
+    echo 5 >docs/a.txt
+    want 3 'told to stop' .
+    chmod 755 docs
+  fi
+  no_links "${FUNCNAME[0]}" && return 0
+  rm -r docs && ln -s "$work/${FUNCNAME[0]}.out" docs && echo 0 >docs/a.txt
+  green
+  echo 5 >docs/a.txt
+  want 3 'told to stop' .
+}
+
+gone_while_it_builds() {
+  local file
+  file="$(native "$work/${FUNCNAME[0]}.props")"
+  strict false "$file" && warned
+  imports "$file" "<Target Name=\"Gone\" BeforeTargets=\"CoreCompile\"><Delete Files=\"$file\" /></Target>"
+  want 3 'build failed' .
+  want 3 'build failed' .
+}
+
+sources_of_the_user() {
+  case "$(uname -s)" in MINGW* | MSYS*) return 0 ;; esac
+  export HOME="$work/${FUNCNAME[0]}.home" DOTNET_CLI_HOME="$work/${FUNCNAME[0]}.home"
+  mkdir -p "$HOME"
+  green
+  local file
+  file="$(find "$HOME" -iname nuget.config | head -n 1)"
+  [ -n "$file" ] || fail 'NuGet wrote no settings of its own'
+  # MSBuild has a folder there too.
+  local settings="$HOME/.local/share"
+  [ "$(uname -s)" != Darwin ] || settings="$HOME/Library/Application Support"
+  settings+=/Microsoft/MSBuild/Current/Imports/Microsoft.Common.props/ImportBefore && warned
+  green
+  mkdir -p "$settings" && strict true "$settings/mine.props"
+  want 3 'build failed' .
+  rm "$settings/mine.props"
+  green
+  echo '<configuration><broken' >"$file"
+  want 3 'build failed' .
+}
+
+response_file_in_another() {
+  local away="$work/${FUNCNAME[0]}.out"
+  mkdir "$away" && warned && away="$(native "$away")"
+  echo "@$away/a.rsp" >Directory.Build.rsp && echo "@$away/b.rsp" >"$away/a.rsp" && echo '-p:Other=1' >"$away/b.rsp"
+  green
+  echo '-p:TreatWarningsAsErrors=true' >"$away/b.rsp"
+  want 3 'build failed' .
+}
+
+# Both files are older than anything that was built.
+environment_names_another_file() {
+  warned && strict false one.props && strict true two.props && old one.props two.props
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  imports '$(TEAM_PROPS)'
+  TEAM_PROPS="$(native "$PWD/one.props")" want 0 'no issues' .
+  TEAM_PROPS="$(native "$PWD/two.props")" want 3 'build failed' .
+  TEAM_PROPS="$(native "$PWD/one.props")" want 0 'no issues' .
+}
+
+# Nobody can read this one, and the build only asks whether it is there. dncheck says so, for that costs time. What no build asks for costs none.
+unreadable_files() {
+  no_locks "${FUNCNAME[0]}" && return 0
+  mkfifo src/Lib/pipe.zzz && echo x >src/Lib/secret.zzz && chmod 000 src/Lib/secret.zzz
+  green
+  no_msbuild .
+  project src/Lib/Lib.csproj "</PropertyGroup><PropertyGroup Condition=\"Exists('secret.zzz')\"><Mine>1</Mine>"
+  want 0 'cannot read .*secret.zzz, so every run starts MSBuild' .
+  want 0 'cannot read .*secret.zzz, so every run starts MSBuild' . --timing
+  [ "$(grep -c 'cannot read' "$out")" -eq 1 ] || fail 'wanted it once'
+  grep -q 'msbuild:' "$out" || fail 'wanted MSBuild'
+  chmod 644 src/Lib/secret.zzz
+  green
+  no_msbuild .
+}
+
+# As a full disk or a crash leaves it. The file whose line is lost would be dead code.
+damaged_memory() {
+  export XDG_CACHE_HOME="$work/${FUNCNAME[0]}.cache"
+  local kind file found
+  for kind in line empty half project assembly sheet; do
+    rm -rf "$XDG_CACHE_HOME" src/Lib/Zed.cs && lib 1
+    green
+    dead src/Lib/Zed.cs Lib Zed
+    want 1 "'Zed' is never used" .
+    found=""
+    while read -r file; do
+      case "$kind:$file" in
+      line:*.args) grep -v 'Zed\.cs' "$file" >"$work/$kind.damaged" ;;
+      empty:*.args) : >"$work/$kind.damaged" ;;
+      half:*.args | project:*.project | assembly:*.dll | sheet:*.sheet) head -c $(($(wc -c <"$file") / 2)) "$file" >"$work/$kind.damaged" ;;
+      *) continue ;;
+      esac
+      cat "$work/$kind.damaged" >"$file" && found=yes
+    done < <(find "$XDG_CACHE_HOME" -type f)
+    [ -n "$found" ] || fail "found nothing to damage: $kind"
+    lib 2
+    want 1 "'Zed' is never used" .
+    case "$kind" in assembly | sheet) ;; *) grep -q 'damaged, so it starts from nothing' "$out" || fail "said nothing: $kind" ;; esac
+    want 1 '!damaged' .
+  done
+}
+
+killed_and_again() {
+  green
+  local time number=0
+  for time in 0.3 0.45 0.6 0.8 1.1; do
+    number=$((number + 1)) && echo "<Project><!-- $number --></Project>" >Directory.Build.targets
+    "${dncheck[@]}" . >"$out.killed" 2>&1 &
+    sleep "$time" && { kill -9 $! 2>/dev/null || true; }
+    wait $! || true
+    green
+  done
+}
+
+# What nixpkgs adds to its SDKs on a Mac, but for the tool's path. It signs what was built, so no code comes from it.
+host_is_signed() {
+  cat >"$work/${FUNCNAME[0]}.proj" <<'XML'
+<Project>
+  <Target Name="SignAppHost" AfterTargets="_CreateAppHost"
+          Condition="'$(AppHostIntermediatePath)' != ''
+                     and ($(RuntimeIdentifier.StartsWith('osx')) or $(AppHostRuntimeIdentifier.StartsWith('osx')))">
+    <Exec Command='codesign -f -s - "$(AppHostIntermediatePath)" 2>&amp;1'/>
+  </Target>
+  <Target Name="UnsignBundle" BeforeTargets="GenerateSingleFileBundle"
+          Condition="'$(PublishedSingleFileName)' != ''
+                     and ($(RuntimeIdentifier.StartsWith('osx')) or $(AppHostRuntimeIdentifier.StartsWith('osx')))">
+    <Exec Command='codesign --remove-signature "@(FilesToBundle)" 2>&amp;1' Condition="'%(FilesToBundle.RelativePath)' == '$(PublishedSingleFileName)'"/>
+  </Target>
+  <Target Name="SignBundle" AfterTargets="GenerateSingleFileBundle"
+          Condition="'$(PublishedSingleFilePath)' != ''
+                     and ($(RuntimeIdentifier.StartsWith('osx')) or $(AppHostRuntimeIdentifier.StartsWith('osx')))">
+    <Exec Command='codesign -f -s - "$(PublishedSingleFilePath)" 2>&amp;1'/>
+  </Target>
+</Project>
+XML
+  settings '' "<Import Project=\"$(native "$work/${FUNCNAME[0]}.proj")\" />"
+  green
+  lib 2
+  no_msbuild .
+}
+
+# A project file from outside may never change, as in the Nix store, and still ask for files of this repository.
+outside_project_file() {
+  local away="$work/${FUNCNAME[0]}.out" kind text file content
+  mkdir "$away" src/shared && warned
+  while IFS='~' read -r kind text file content; do
+    echo "== $kind"
+    rm -rf src/shared/* && echo 0 >src/level.txt && echo "<Project>$text</Project>" >"$away/$kind.targets"
+    echo "<Project><Import Project=\"$(native "$away/$kind.targets")\" /></Project>" >Directory.Build.targets
+    green
+    echo "$content" >"$file"
+    want 3 'build failed' .
+  done < <(
+    sed -e "s#READ#<Error Text=\"told to stop\" Condition=\"\$([System.IO.File]::ReadAllText('HERE/level.txt').Trim()) == 5\" />#; s#HERE#\$(MSBuildProjectDirectory)/..#g; s#STRICT#<TreatWarningsAsErrors>true</TreatWarningsAsErrors>#" <<'LIST'
+wildcard~<ItemGroup><Compile Include="HERE/shared/**/*.cs" /></ItemGroup>~src/shared/New.cs~broken
+flag~<PropertyGroup Condition="Exists('HERE/shared/strict.flag')">STRICT</PropertyGroup>~src/shared/strict.flag~
+import~<Import Project="HERE/shared/local.props" Condition="Exists('HERE/shared/local.props')" />~src/shared/local.props~<Project><PropertyGroup>STRICT</PropertyGroup></Project>
+imports~<Import Project="HERE/shared/*.props" />~src/shared/b.props~<Project><PropertyGroup>STRICT</PropertyGroup></Project>
+step~<Target Name="Look" BeforeTargets="CoreCompile">READ</Target>~src/level.txt~5
+two~<Target Name="Look" BeforeTargets="GenerateSingleFileBundle;CoreCompile">READ</Target>~src/level.txt~5
+wanted~<PropertyGroup><CoreCompileDependsOn>Look;$(CoreCompileDependsOn)</CoreCompileDependsOn></PropertyGroup><Target Name="Look">READ</Target>~src/level.txt~5
+LIST
+  )
+}
+
 all="skipped_folder file_outside_root settings_outside_root solution_elsewhere project_left_out project_not_in_solution
 no_reference_assembly generator_edit generator_gives_nothing no_build_sees_a_moved_file no_build_sees_a_deleted_file
 no_build_sees_an_import two_questions failed_compile_keeps_no_log failed_build_keeps_no_log own_error_log analyzers_off links
@@ -1162,7 +1382,8 @@ style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending log_beside_the_code own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
 file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_needs_no_build internals edited_while_running two_at_once another_is_writing other_name_comes_and_goes away_for_a_moment used_code
-switch_of_sdk unusable_memory folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules"
+switch_of_sdk unusable_memory folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
+linked_settings linked_code package_files folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_memory killed_and_again host_is_signed outside_project_file"
 failed=0
 batch=()
 finish() {

@@ -116,12 +116,14 @@ internal sealed record Sheet(string Reference, HashSet<string> Symbols, List<Fin
         using var body = new MemoryStream();
         using (var to = new BinaryWriter(body, Encoding.UTF8, leaveOpen: true)) this.Write(to, texts);
         var draft = $"{path}.{Environment.ProcessId}.{Environment.CurrentManagedThreadId}";
-        using (var file = new BinaryWriter(File.Create(draft)))
+        using var all = new MemoryStream();
+        using (var file = new BinaryWriter(all, Encoding.UTF8, leaveOpen: true))
         {
             file.Write(texts.Count);
             foreach (var text in texts.OrderBy(t => t.Value)) file.Write(text.Key);
             file.Write(body.GetBuffer(), 0, (int)body.Length);
         }
+        File.WriteAllBytes(draft, [.. all.ToArray(), .. Encoding.ASCII.GetBytes(Stamps.Hash(all.ToArray()))]);
         File.Move(draft, path, overwrite: true);
     }
 
@@ -211,9 +213,12 @@ internal sealed record Sheet(string Reference, HashSet<string> Symbols, List<Fin
         All(this.Warnings, Text);
     }
 
-    public static Sheet Load(string path)
+    /// <summary>Nothing, if it is not as it was written.</summary>
+    public static Sheet? Load(string path)
     {
-        using var from = new BinaryReader(new MemoryStream(File.ReadAllBytes(path)));
+        var bytes = File.ReadAllBytes(path);
+        if (bytes.Length < Stamps.Length || Encoding.ASCII.GetString(bytes[^Stamps.Length..]) != Stamps.Hash(bytes[..^Stamps.Length])) return null;
+        using var from = new BinaryReader(new MemoryStream(bytes));
         var texts = new string[from.ReadInt32()];
         for (var i = 0; i < texts.Length; i++) texts[i] = from.ReadString();
 

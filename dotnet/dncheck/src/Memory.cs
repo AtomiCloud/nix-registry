@@ -10,7 +10,9 @@ namespace DnCheck;
 /// <param name="Taken">MSBuild cannot tell that a file with an older time has changed since.</param>
 /// <param name="Answers">One per question: the options that change the findings.</param>
 /// <param name="Warnings">What the compiler warned of, as a build prints it.</param>
-internal sealed record Memory(string Run, DateTime Taken, Scope Scope, Dictionary<string, string> Files, Dictionary<string, List<Finding>> Answers, List<string> Warnings);
+/// <param name="Records">What the files in the run folder said.</param>
+/// <param name="Built">What the build had written.</param>
+internal sealed record Memory(string Run, DateTime Taken, Scope Scope, Dictionary<string, string> Files, Dictionary<string, List<Finding>> Answers, List<string> Warnings, string Records = "", string Built = "");
 
 /// <summary>The user cache folder's part for one solution and configuration. One dncheck at a time may work on a folder tree.</summary>
 internal sealed class Store : IDisposable
@@ -30,12 +32,13 @@ internal sealed class Store : IDisposable
         var home = Path.GetFullPath(Path.Combine(Home(), "dncheck"));
         Directory.CreateDirectory(home);
         home = Path.GetFullPath(home);
-        this.folder = Path.Combine(home, Name(string.Join('|', Self, Sdk.BuiltWith, new FileInfo(Sdk.Dotnet).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? Sdk.Dotnet, options.Root, options.Solution, string.Join(',', options.Configurations))));
+        this.folder = Path.Combine(home, Name(string.Join('|', Self, Sdk.BuiltWith, Paths.Real(Sdk.Dotnet), options.Root, options.Solution, string.Join(',', options.Configurations))));
         this.Root = options.Root;
         Directory.CreateDirectory(this.Sheets);
         this.owner = [options.Root, Self];
         this.turn = Wait(Path.Combine(home, Name(options.Root) + ".lock"));
-        // A dncheck that was killed can leave its build running.
+        // A dncheck that was killed can leave its build running, or about to run. That one sees by this that it is no longer wanted.
+        File.WriteAllText(this.Busy + BuildLog.Turn, this.Turn);
         Wait(this.Busy).Dispose();
         if (File.Exists(this.Unfinished)) this.Forget();
         this.WasUsed = File.Exists(this.Place) || Directory.EnumerateFileSystemEntries(this.Sheets).Any();
@@ -62,6 +65,9 @@ internal sealed class Store : IDisposable
     /// <summary>Held by a running build.</summary>
     public string Busy => Path.Combine(this.folder, "busy");
 
+    /// <summary>A name for this run alone.</summary>
+    public string Turn { get; } = Guid.NewGuid().ToString("n");
+
     /// <summary>Makes the next build start from nothing.</summary>
     public void Forget()
     {
@@ -71,7 +77,7 @@ internal sealed class Store : IDisposable
     /// <summary>Forgets everything about this solution.</summary>
     public void Clear()
     {
-        foreach (var file in Directory.EnumerateFiles(this.folder)) File.Delete(file);
+        foreach (var file in Directory.EnumerateFiles(this.folder).Where(f => f != this.Busy + BuildLog.Turn)) File.Delete(file);
         foreach (var other in Directory.EnumerateDirectories(this.folder).Where(d => d != this.Sheets)) Directory.Delete(other, recursive: true);
         foreach (var file in Directory.EnumerateFiles(this.Sheets)) File.Delete(file);
         foreach (var tool in Directory.EnumerateDirectories(this.Sheets))
@@ -95,6 +101,9 @@ internal sealed class Store : IDisposable
     /// <summary>What other projects see of an assembly, named after its content.</summary>
     public string Assembly(string name) => Path.Combine(this.Sheets, name);
 
+    /// <summary>Whether it is there, and still what its name says.</summary>
+    public bool Has(string name) => File.Exists(this.Assembly(name)) && name.StartsWith(Stamps.Hash(File.ReadAllBytes(this.Assembly(name))) + ".", StringComparison.Ordinal);
+
     /// <summary>A generator of this solution. In a folder of its own, because it is loaded from there.</summary>
     public string Tool(string name, string assembly) => Path.Combine(this.Sheets, name, assembly);
 
@@ -103,9 +112,21 @@ internal sealed class Store : IDisposable
     public string Keep(MemoryStream face, string assembly)
     {
         var name = $"{Stamps.Hash(face.ToArray())}.{assembly}";
-        if (!File.Exists(this.Assembly(name))) Write(this.Assembly(name), face);
+        if (!this.Has(name)) Write(this.Assembly(name), face);
         return name;
     }
+
+    /// <summary>A sum beside a file that is not named after its content.</summary>
+    public static void WriteSummed(string path, MemoryStream content)
+    {
+        Write(path, content);
+        Write(path + Sum, new MemoryStream(Encoding.ASCII.GetBytes(Stamps.Hash(content.ToArray()))));
+    }
+
+    /// <summary>Whether it is there as it was written.</summary>
+    public static bool IsWhole(string path) => File.Exists(path) && File.Exists(path + Sum) && File.ReadAllText(path + Sum) == Stamps.Hash(File.ReadAllBytes(path));
+
+    private const string Sum = ".sum";
 
     public static void Write(string path, MemoryStream content)
     {
@@ -119,16 +140,35 @@ internal sealed class Store : IDisposable
 
     public Memory? Load()
     {
+        if (!File.Exists(this.Place)) return null;
         try
         {
-            var memory = JsonSerializer.Deserialize<Memory>(File.ReadAllBytes(this.Place));
-            return Directory.Exists(memory?.Run) ? memory with { Scope = memory.Scope.Restored() } : null;
+            // The first line is the sum of the rest.
+            var text = File.ReadAllBytes(this.Place);
+            var end = Array.IndexOf(text, (byte)'\n') + 1;
+            if (end > 0 && Encoding.ASCII.GetString(text, 0, end - 1) == Stamps.Hash(text[end..]) && JsonSerializer.Deserialize<Memory>(text.AsSpan(end)) is { } memory && Records(memory.Run) == memory.Records)
+            {
+                if (Built(this.Output) != memory.Built) this.Forget();
+                return memory with { Scope = memory.Scope.Restored() };
+            }
         }
-        catch (Exception e) when (e is IOException or JsonException)
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         {
-            return null;
+            // Then it is as good as wrong.
         }
+        Console.Error.WriteLine("⚠️ What dncheck remembers of this folder is damaged, so it starts from nothing.");
+        this.Clear();
+        return null;
     }
+
+    // A crash or a full disk can cut any file short, and a clean-up can take some away.
+    private static string Records(string run) => Summed(run, f => Stamps.Hash(File.ReadAllBytes(f.FullName)));
+
+    // Too much to read each time. MSBuild goes by these two as well.
+    private static string Built(string output) => Summed(output, f => $"{f.Length}:{f.LastWriteTimeUtc.Ticks}");
+
+    private static string Summed(string folder, Func<FileInfo, string> say) => !Directory.Exists(folder) ? "" : Stamps.Hash(Encoding.UTF8.GetBytes(string.Join('\n',
+        new DirectoryInfo(folder).EnumerateFiles("*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, RecurseSubdirectories = true }).AsParallel().Select(f => $"{Path.GetRelativePath(folder, f.FullName)}={say(f)}").Order(StringComparer.Ordinal))));
 
     /// <param name="used">What this answer was made from.</param>
     /// <param name="projects">How many projects there are.</param>
@@ -144,7 +184,8 @@ internal sealed class Store : IDisposable
             }
         }
         var draft = this.Place + ".new";
-        File.WriteAllBytes(draft, JsonSerializer.SerializeToUtf8Bytes(memory));
+        var text = JsonSerializer.SerializeToUtf8Bytes(memory with { Records = Records(memory.Run), Built = Built(this.Output) });
+        File.WriteAllBytes(draft, [.. Encoding.ASCII.GetBytes(Stamps.Hash(text) + "\n"), .. text]);
         File.Move(draft, this.Place, overwrite: true);
         File.Delete(this.Unfinished);
         foreach (var old in Directory.EnumerateDirectories(this.folder).Where(d => d != memory.Run && d != this.Sheets && d != this.Output)) Directory.Delete(old, recursive: true);

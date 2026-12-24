@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace DnCheck;
@@ -33,14 +34,14 @@ internal sealed record Scope(
         var imports = Build.Files(run, "import");
         var evaluated = Build.Files(run, "evaluated").Where(File.Exists).ToList();
         imports.UnionWith(Responses(root));
-        // Package folders never change once written, nor does an SDK: their size and time say enough.
+        // Package folders do not change once written, nor does an SDK: as long as the file system says so, they are not read again.
         var immutable = projects.Select(p => p.Packages).OfType<string>().Select(Path.TrimEndingDirectorySeparator)
             .Append(Path.GetDirectoryName(Path.GetDirectoryName(sdk))!).ToHashSet(Paths.Comparer);
         var folders = projects.Select(p => p.Folder).Distinct(Paths.Comparer).ToList();
         var own = projects.SelectMany(p => p.Own).Append(output).Where(o => !folders.Any(f => Paths.Comparer.Equals(f, o) || Paths.IsUnder(f, o))).ToHashSet(Paths.Comparer);
         // Of what a build writes itself, only NuGet's choice can bring news.
         var inputs = projects.SelectMany(p => p.Inputs).Concat(imports).Concat(evaluated).Concat(Build.Files(run, "probe")).Concat(Build.Files(run, "content")).Where(i => !own.Any(o => Paths.IsUnder(i, o)))
-            .Concat(projects.Select(p => p.Restored).OfType<string>()).ToHashSet(Paths.Comparer);
+            .Concat(projects.Select(p => p.Restored).OfType<string>()).Concat(projects.Select(p => p.Restored).OfType<string>().Distinct(Paths.Comparer).AsParallel().SelectMany(Sources)).ToHashSet(Paths.Comparer);
         var files = imports.Concat(evaluated).Concat(projects.Select(p => p.File)).Distinct(Paths.Comparer).AsParallel().Where(File.Exists).Select(f => (Path: f, Text: File.ReadAllText(f))).ToList();
         var installed = Path.GetDirectoryName(Path.GetDirectoryName(sdk))!;
         var step = files.Where(f => !Paths.IsUnder(f.Path, installed) && !own.Any(o => Paths.IsUnder(f.Path, o)) && !Paths.IsUnder(f.Path, Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)))
@@ -56,9 +57,29 @@ internal sealed record Scope(
             var file = Path.Combine(folder, Stamps.ResponseFile);
             if (!File.Exists(file)) continue;
             yield return file;
-            foreach (Match other in Regex.Matches(File.ReadAllText(file), @"(?:^|\s)@(\S+)")) yield return Path.GetFullPath(other.Groups[1].Value.Trim('"'), folder);
+            foreach (var other in Named(file, root, [file])) yield return other;
         }
     }
+
+    // Each can name more of them, by a path that starts at the folder the build starts in. The file's own folder is looked at too.
+    private static IEnumerable<string> Named(string file, string root, HashSet<string> seen)
+    {
+        foreach (Match other in Regex.Matches(File.ReadAllText(file), @"(?:^|\s)""?@(?:""([^""]+)""|([^\s""]+))", RegexOptions.Multiline))
+        {
+            var folder = Path.GetDirectoryName(file)!;
+            var name = Environment.ExpandEnvironmentVariables(Regex.Replace(other.Groups[1].Value + other.Groups[2].Value, "%MSBuildThisFileDirectory%", _ => folder + "/", RegexOptions.IgnoreCase));
+            foreach (var path in new[] { root, folder }.Select(f => Path.GetFullPath(name, f)).Where(seen.Add))
+            {
+                yield return path;
+                if (!File.Exists(path)) continue;
+                foreach (var next in Named(path, root, seen)) yield return next;
+            }
+        }
+    }
+
+    // Every file with sources and settings that NuGet has read, those of the user and the machine too.
+    private static IEnumerable<string> Sources(string restored) => !File.Exists(restored) || Regex.Match(File.ReadAllText(restored), @"""configFilePaths""\s*:\s*(\[[^\]]*\])") is not { Success: true } list ? []
+        : JsonSerializer.Deserialize<string[]>(list.Groups[1].Value)!.Select(Path.GetFullPath);
 
     // Any environment variable is a property to MSBuild, so the ones that count are those some project file or response file names.
     private static HashSet<string> Mentioned(IEnumerable<string> texts) => texts.AsParallel()
@@ -88,10 +109,29 @@ internal sealed record Scope(
     public bool IsGenerated(string path) => !Path.IsPathRooted(path) || this.IsOwn(path) || path.EndsWith(".g.cs", StringComparison.Ordinal) || path.EndsWith(".Designer.cs", StringComparison.Ordinal);
 }
 
-/// <summary>The state of everything that can change an answer: one short text per file, listed or absent, plus the SDK and the environment.</summary>
+/// <summary>
+/// The state of everything that can change an answer: one short text per file, listed or absent, plus the SDK and the environment.
+/// A state is known, or it is unknown: a file that cannot be read, something that is no file, a folder that cannot be listed.
+/// No two unknown states are ever the same, so an old answer never rests on one.
+/// </summary>
 internal static class Stamps
 {
-    private const string Absent = "-";
+    public const string Absent = "-";
+
+    // Nobody can look into this folder by any way, so what a build sees of it stays the same too.
+    private const string Closed = "closed";
+
+    private const char Mystery = '?';
+
+    // The length of a content's name. What the file system said of the file may follow.
+    public const int Length = 24;
+
+    private static string Unknown() => Mystery + Guid.NewGuid().ToString("n");
+
+    public static bool IsUnknown(string? stamp) => stamp?.StartsWith(Mystery) == true;
+
+    /// <summary>The part that says what is in it.</summary>
+    public static string Content(string stamp) => stamp.Length > Length && stamp[Length] == '@' && !stamp.StartsWith(Link, StringComparison.Ordinal) ? stamp[..Length] : stamp;
 
     /// <summary>What the stamp of a folder starts with that is reached under another name already. That name's real path follows.</summary>
     public const string Link = "link:";
@@ -108,7 +148,8 @@ internal static class Stamps
     // NuGet and MSBuild look at these without a project file that says so.
     private static readonly string[] Tools = ["NUGET_", "MSBUILD", "DOTNET_MSBUILD_"];
 
-    public static Dictionary<string, string> Take(string root, Scope scope)
+    /// <param name="last">An older state, which saves reading what the file system says has not changed.</param>
+    public static Dictionary<string, string> Take(string root, Scope scope, Dictionary<string, string>? last)
     {
         var files = new HashSet<string>(scope.Inputs, Paths.Comparer);
         var stamps = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -117,9 +158,12 @@ internal static class Stamps
         {
             if (!Directory.Exists(folder)) files.Add(folder);
             else if (isDeep) Walk(new DirectoryInfo(folder), Paths.Real(folder), inProject: true);
-            else files.UnionWith(Directory.EnumerateFiles(folder));
+            else files.UnionWith(List(new DirectoryInfo(folder)).OfType<FileInfo>().Select(f => f.FullName));
         }
         foreach (var start in scope.Folders.Append(root)) Walk(new DirectoryInfo(start), Paths.Real(start), inProject: false);
+        // MSBuild takes the user's own settings from here, for every project.
+        var user = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), "Microsoft", "MSBuild");
+        if (Directory.Exists(user)) Walk(new DirectoryInfo(user), Paths.Real(user), inProject: false);
 
         // Files that would count if they appeared.
         var parents = new HashSet<string>(Paths.Comparer);
@@ -128,7 +172,7 @@ internal static class Stamps
             for (var folder = start; folder is not null && parents.Add(folder); folder = Path.GetDirectoryName(folder)) files.UnionWith(Inherited.Select(n => Path.Combine(folder, n)));
         }
 
-        foreach (var (path, stamp) in files.AsParallel().Select(f => (f, Of(f, scope.IsImmutable(f))))) stamps[path] = stamp;
+        foreach (var (path, stamp) in files.AsParallel().Select(f => (f, Of(f, scope.IsImmutable(f), last?.GetValueOrDefault(f))))) stamps[path] = stamp;
         foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
         {
             var name = (string)variable.Key;
@@ -150,7 +194,7 @@ internal static class Stamps
                 if (!Paths.Comparer.Equals(seen[real], folder.FullName)) stamps[folder.FullName] = Link + real;
                 return;
             }
-            var entries = folder.EnumerateFileSystemInfos("*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = true }).ToList();
+            var entries = List(folder);
             var hasProject = entries.Any(e => e.Extension.EndsWith("proj", StringComparison.OrdinalIgnoreCase));
             inProject |= hasProject;
             foreach (var entry in entries)
@@ -161,15 +205,36 @@ internal static class Stamps
                     if ((child.Name.StartsWith('.') && child.Name != ".config") || (child.Name is "bin" or "obj" && hasProject && !scope.Folders.Contains(folder.FullName, Paths.Comparer)))
                     {
                         // Only what a project file's own pattern finds there counts.
-                        if (scope.Patterns.Exists(p => Reaches(p, child.FullName))) files.UnionWith(child.EnumerateFiles("*", Everywhere).Select(f => f.FullName).Where(f => scope.Patterns.Exists(p => Globs.Matches(p, Path.GetPathRoot(f)!, f))));
+                        if (scope.Patterns.Exists(p => Reaches(p, child.FullName))) files.UnionWith(Below(child, new(Paths.Comparer)).Where(f => scope.Patterns.Exists(p => Globs.Matches(p, Path.GetPathRoot(f)!, f))));
                         continue;
                     }
-                    // A project's own patterns look everywhere below it. Elsewhere a package folder or a link says nothing about the code.
-                    if (inProject || (child.Name != "node_modules" && child.LinkTarget is null)) Walk(child, child.LinkTarget is null ? Path.Combine(real, child.Name) : Paths.Real(child.FullName), inProject);
+                    // A project's own patterns look everywhere below it. Elsewhere a package folder says nothing about the code, and a link only to a step that may read anything.
+                    if (!inProject && (child.Name == "node_modules" || (child.LinkTarget is not null && scope.Step is null))) continue;
+                    var target = child.LinkTarget is null ? Path.Combine(real, child.Name) : Paths.Real(child.FullName);
+                    // What a Nix build left behind, as `result` does. Nothing there ever changes, so where it leads to says it all.
+                    if (!inProject && child.LinkTarget is not null && target.StartsWith("/nix/store/", StringComparison.Ordinal)) stamps[child.FullName] = Link + target;
+                    else Walk(child, target, inProject);
                 }
                 else files.Add(entry.FullName);
             }
         }
+
+        List<FileSystemInfo> List(DirectoryInfo folder)
+        {
+            try
+            {
+                return [.. folder.EnumerateFileSystemInfos("*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false })];
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Whoever knows the name of a file in it may still be able to open that.
+                stamps[folder.FullName] = ChangeTime.LookAt(folder.FullName + "/.").Thing == Thing.Unknown ? Closed : Unknown();
+                return [];
+            }
+        }
+
+        IEnumerable<string> Below(DirectoryInfo folder, HashSet<string> been) => !been.Add(Paths.Real(folder.FullName)) ? []
+            : List(folder).SelectMany(e => e is DirectoryInfo child ? Below(child, been) : [e.FullName]);
 
         static bool Reaches(string pattern, string folder) => pattern.IndexOfAny(['*', '?']) is var end and >= 0 && Path.GetDirectoryName(pattern[..end] + "x") is { } start && (Paths.IsUnder(folder, start) || Paths.IsUnder(start, folder) || Paths.Comparer.Equals(start, folder));
     }
@@ -184,7 +249,7 @@ internal static class Stamps
     // Where `dotnet` looks for SDKs: beside itself, and where global.json tells it to.
     private static IEnumerable<string> Homes(string root)
     {
-        yield return Path.Combine(Path.GetDirectoryName(new FileInfo(Sdk.Dotnet).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? Sdk.Dotnet)!, "sdk");
+        yield return Path.Combine(Path.GetDirectoryName(Paths.Real(Sdk.Dotnet))!, "sdk");
         for (var folder = root; folder is not null; folder = Path.GetDirectoryName(folder))
         {
             var file = Path.Combine(folder, "global.json");
@@ -194,35 +259,37 @@ internal static class Stamps
         }
     }
 
-    private static readonly EnumerationOptions Everywhere = new() { AttributesToSkip = 0, IgnoreInaccessible = true, RecurseSubdirectories = true };
-
-    /// <summary>What differs, named as in the stamps. A clean of bin and obj is no difference.</summary>
+    /// <summary>What differs, named as in the stamps. A clean of bin and obj is no difference, and neither is a file that nobody could read before nor now, and that no build asks for.</summary>
     public static List<string> Changes(Dictionary<string, string> before, Dictionary<string, string> now, Scope scope) =>
-        [.. before.Keys.Union(now.Keys, StringComparer.Ordinal).Where(k => (before.GetValueOrDefault(k, Absent), now.GetValueOrDefault(k, Absent)) is var (a, b) && a != b && !(b == Absent && scope.IsOwn(k)))];
+        [.. before.Keys.Union(now.Keys, StringComparer.Ordinal).Where(k => (before.GetValueOrDefault(k, Absent), now.GetValueOrDefault(k, Absent)) is var (a, b)
+            && Content(a) != Content(b) && !(b == Absent && scope.IsOwn(k)) && !(IsUnknown(a) && IsUnknown(b) && !Matters(k, scope)))];
+
+    /// <summary>What nobody can say the state of, and could matter.</summary>
+    public static IEnumerable<string> Mysteries(Dictionary<string, string> stamps, Scope scope) => stamps.Where(s => IsUnknown(s.Value) && Matters(s.Key, scope)).Select(s => s.Key).Order(StringComparer.Ordinal);
+
+    // Of a folder nobody knows what is in it.
+    private static bool Matters(string path, Scope scope) => scope.CanMatter(path) || Directory.Exists(path);
 
     // Contents, not times: moving a file, or restoring one with its old time, must count, and touching one must not.
-    public static string Of(string path, bool isImmutable)
+    public static string Of(string path, bool isImmutable, string? last = null)
     {
         try
         {
+            var look = ChangeTime.LookAt(path);
             // Project files can ask whether a folder exists, too.
-            if (!File.Exists(path)) return Directory.Exists(path) ? "folder" : Absent;
-            // The attributes of a link are its own, so ask the file behind it.
-            var file = new FileInfo(path);
-            file = file.ResolveLinkTarget(returnFinalTarget: true) as FileInfo ?? file;
-            if (isImmutable) return $"{file.Length}:{file.LastWriteTimeUtc.Ticks}";
-            // A named pipe has no length either, and reading one would wait for ever.
-            if (file.Length == 0) return Hash([]);
+            if (look.Thing != Thing.File) return look.Thing == Thing.Absent ? Absent : look.Thing == Thing.Folder ? "folder" : Unknown();
+            var facts = isImmutable ? $"@{look.Size}:{look.Written}:{look.Changed}" : "";
+            if (isImmutable && last?.EndsWith(facts, StringComparison.Ordinal) == true) return last;
             using var content = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return Name(SHA256.HashData(content));
+            return Name(SHA256.HashData(content)) + facts;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return "unreadable";
+            return Unknown();
         }
     }
 
     public static string Hash(byte[] bytes) => Name(SHA256.HashData(bytes));
 
-    private static string Name(byte[] hash) => Convert.ToHexString(hash.AsSpan(0, 12));
+    private static string Name(byte[] hash) => Convert.ToHexString(hash.AsSpan(0, Length / 2));
 }
