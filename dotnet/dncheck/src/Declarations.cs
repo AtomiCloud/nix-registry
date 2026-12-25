@@ -19,6 +19,8 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
         "TestMethodAttribute", "TestInitializeAttribute", "TestCleanupAttribute", "ClassInitializeAttribute", "ClassCleanupAttribute",
         "AssemblyInitializeAttribute", "AssemblyCleanupAttribute", "TestAttribute", "TestCaseAttribute", "TestCaseSourceAttribute",
         "SetUpAttribute", "TearDownAttribute", "OneTimeSetUpAttribute", "OneTimeTearDownAttribute",
+        // Called by a serializer.
+        "OnSerializingAttribute", "OnSerializedAttribute", "OnDeserializingAttribute", "OnDeserializedAttribute",
     };
 
     private const string InterpolatedStringHandler = "InterpolatedStringHandlerAttribute";
@@ -50,7 +52,8 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
         var contracts = new List<(string, string)>();
         foreach (var contract in type.AllInterfaces.SelectMany(i => i.GetMembers()))
         {
-            if (type.FindImplementationForInterfaceMember(contract) is { } implementation && names.Of(implementation) is { } body) contracts.Add((names.Of(contract) ?? "", body));
+            // An interface can have the code itself.
+            if (type.FindImplementationForInterfaceMember(contract) is { } implementation && names.Of(implementation) is { } body && names.Of(contract) is var asked && asked != body) contracts.Add((asked ?? "", body));
         }
 
         var positional = type.IsRecord ? type.InstanceConstructors.SelectMany(c => c.Parameters).Select(p => p.Locations.FirstOrDefault()).ToHashSet() : [];
@@ -103,7 +106,12 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
                 if (property.GetMethod is not null) about |= Is.Getter;
                 if (property.SetMethod is not null) about |= Is.Setter;
                 if (HasInitializer(property)) about |= Is.Initialized;
-                return new(Kind.Property, id, property.Name, about | Overriding(property.OverriddenProperty), place, this.Name(property.OverriddenProperty), [], []);
+                var accessors = new[] { property.GetMethod, property.SetMethod }.OfType<IMethodSymbol>().Select(a => (Symbol: a, Syntax: a.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax())).ToList();
+                if (accessors.Exists(a => a.Syntax is ArrowExpressionClauseSyntax or AccessorDeclarationSyntax { Body: not null } or AccessorDeclarationSyntax { ExpressionBody: not null })) about |= Is.Body;
+                return new(Kind.Property, id, property.Name, about | Overriding(property.OverriddenProperty), place, this.Name(property.OverriddenProperty), this.Parameters(property.Parameters), [])
+                {
+                    Accessors = [.. accessors.Where(a => !about.HasFlag(Is.Auto) && a.Syntax is AccessorDeclarationSyntax).Select(a => new Member(Kind.Method, "", ((AccessorDeclarationSyntax)a.Syntax!).Keyword.ValueText, this.About(a.Symbol), this.At(a.Symbol), null, [], []))],
+                };
             case IMethodSymbol method:
                 Kind? kind = method.MethodKind switch
                 {
@@ -173,7 +181,7 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
 
     private static bool IsAuto(IPropertySymbol property) =>
         property.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<PropertyDeclarationSyntax>()
-            .Any(p => p.ExpressionBody is null && p.AccessorList is { } list && list.Accessors.All(a => a.Body is null && a.ExpressionBody is null));
+            .Any(p => !property.IsAbstract && p.ExpressionBody is null && p.AccessorList is { } list && list.Accessors.All(a => a.Body is null && a.ExpressionBody is null));
 
     private static bool HasInitializer(ISymbol symbol) => symbol.DeclaringSyntaxReferences.Select(r => r.GetSyntax())
         .Any(s => s is VariableDeclaratorSyntax { Initializer: not null } or PropertyDeclarationSyntax { Initializer: not null });

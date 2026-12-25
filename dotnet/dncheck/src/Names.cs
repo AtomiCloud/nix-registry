@@ -24,7 +24,8 @@ internal sealed class Names(string project, Dictionary<IAssemblySymbol, string> 
             case ILocalSymbol or IMethodSymbol { MethodKind: MethodKind.LocalFunction } or IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } }:
                 return this.Here(symbol);
             case IParameterSymbol parameter:
-                return this.Of(parameter.ContainingSymbol) is { } called ? $"{called}#p{parameter.Ordinal}" : null;
+                // Inside an indexer it belongs to the accessor, and outside to the indexer.
+                return this.Of(parameter.ContainingSymbol is IMethodSymbol { AssociatedSymbol: IPropertySymbol indexer } ? indexer : parameter.ContainingSymbol) is { } called ? $"{called}#p{parameter.Ordinal}" : null;
             case ITypeParameterSymbol type:
                 return this.Of((ISymbol?)type.DeclaringMethod ?? type.DeclaringType!) is { } generic ? $"{generic}#t{type.Ordinal}" : null;
         }

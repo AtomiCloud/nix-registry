@@ -1082,6 +1082,19 @@ used_code() {
   green . --dead-code
 }
 
+# Behind each line stands what JetBrains says about it. Nobody may say more, or less.
+rules_of_jetbrains() {
+  rm src/Lib/Calc.cs && cp "$here"/rules/Lib/*.cs src/Lib/ && cp "$here"/rules/App/*.cs src/App/
+  # Their code asks for C# 14.
+  case "$sdk" in 8.* | 9.*) rm src/Lib/Field.cs src/App/Field.cs ;; esac
+  settings '<AllowUnsafeBlocks>true</AllowUnsafeBlocks>'
+  want 1 'issue(s)' . --dead-code
+  grep 'dead-code/all' "$out" | tr -d '\r' | sed 's/^\([^:]*:[0-9]*\): \[[^]]*\] \([A-Za-z.]*\):.*/\1 \2/' | LC_ALL=C sort >"$out.found"
+  grep -rn ' // ' src --include='*.cs' | tr -d '\r' | sed 's|^\([^:]*:[0-9]*\):.* // |\1 |' | while read -r at rules; do for rule in $rules; do echo "$at $rule"; done; done | LC_ALL=C sort >"$out.planted"
+  [ "$(wc -l <"$out.planted")" -gt 90 ] || fail 'the planted lines were not read'
+  diff "$out.planted" "$out.found" || fail 'other findings than the planted ones'
+}
+
 run() {
   out="$work/$1.answer"
   mkdir -p "$work/$1/src/App" "$work/$1/src/Lib" && cd "$work/$1"
@@ -1644,7 +1657,7 @@ switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file
 warning_that_msbuild_makes_an_error old_setting_that_makes_an_error killed_before_the_build_failed library_of_another_project name_with_an_ampersand
-sdk_step_that_warns_once usual_strict_settings_cost_nothing project_commented_out filter_in_another_folder"
+rules_of_jetbrains sdk_step_that_warns_once usual_strict_settings_cost_nothing project_commented_out filter_in_another_folder"
 failed=0
 batch=()
 finish() {

@@ -65,7 +65,13 @@ The names are JetBrains' own, so filters and `// ReSharper disable` comments kee
 `ClassNeverInstantiated`, `NotAccessedField`, `NotAccessedPositionalProperty`,
 `UnassignedField`, `EventNeverSubscribedTo` and their local variants.
 
-Not covered: `UnusedTupleComponentInReturnValue`.
+Where it differs from JetBrains on purpose:
+
+- What a serializer, a log line or a framework reads counts as used: see below. JetBrains does not know most of it.
+- One place, one finding. A property that is only used through its implementations is named once, and its accessors are not named as well.
+- Not covered: `UnusedTupleComponentInReturnValue` and `UnusedAnonymousMethodSignature`.
+
+As in JetBrains, a method that is given to somebody as a delegate can have unused parameters: the delegate says which there are. And `nameof(x)` is a use of x.
 
 `--production 'App*/*.csproj'` (repeatable) names the production projects. Without it,
 every project that is not a test project counts. A pattern that matches nothing is an error.
@@ -113,6 +119,7 @@ analyzers do not have it. The same goes for `IDE0001`, `IDE0002`,
 
 - `tests/run.sh <command>` plants dead code and style problems next to healthy code that only a framework uses, and compares the answer with `tests/expected.txt`.
 - `tests/cases.sh <command>` tries the ways an old answer could be repeated, a problem lost, or used code reported.
+  For the dead-code rules it takes `tests/rules`: behind each line stands what JetBrains itself says about it.
 - `tests/soak.sh <seed> <steps> <command>` changes a solution at random: edits, old dates, moves, branches, project files, a generator, every other kind of file the compiler gets, killed runs, two at once.
   After every step the answer must be, word for word, that of a fresh copy, and red exactly when a build of that copy is red.
 - `tests/edits` makes C# solutions up and changes them: types, inheritance, interfaces, partial classes, shared files. It is the proof for a look at only what an edit can change, which dncheck does not offer yet.

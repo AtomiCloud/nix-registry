@@ -107,9 +107,12 @@ internal sealed class Usage
                 case LocalFunctionStatementSyntax when declared is IMethodSymbol local:
                     this.usage.Declare(local);
                     break;
-                case VariableDeclaratorSyntax { Parent.Parent: LocalDeclarationStatementSyntax { UsingKeyword.RawKind: 0 } or ForStatementSyntax or UsingStatementSyntax }:
-                case SingleVariableDesignationSyntax:
-                    if (this.model.GetDeclaredSymbol(node) is ILocalSymbol variable) this.usage.Declare(variable);
+                case VariableDeclaratorSyntax { Parent.Parent: LocalDeclarationStatementSyntax { UsingKeyword.RawKind: 0 } or ForStatementSyntax or UsingStatementSyntax or FixedStatementSyntax }:
+                case SingleVariableDesignationSyntax or ForEachStatementSyntax:
+                    if (this.model.GetDeclaredSymbol(node) is not ILocalSymbol variable) break;
+                    this.usage.Declare(variable);
+                    // A loop sets it.
+                    if (node.Parent?.Parent is ForStatementSyntax) this.usage.Add(variable, Use.Write);
                     break;
                 // A lambda that becomes a query expression has its shape dictated by the query API.
                 case ParameterSyntax parameter when Lambda(parameter) is { } owner && this.model.GetTypeInfo(owner).ConvertedType?.Name != "Expression":
@@ -252,6 +255,13 @@ internal sealed class Usage
             base.VisitSimpleBaseType(node);
         }
 
+        // A debugger shows an object as an object of this other class.
+        private void Shown(AttributeSyntax node)
+        {
+            foreach (var member in node.DescendantNodes().OfType<TypeOfExpressionSyntax>().Select(o => this.model.GetTypeInfo(o.Type).Type).OfType<INamedTypeSymbol>().SelectMany(t => t.OriginalDefinition.GetMembers()))
+                this.usage.Add(member, Use.Call | Use.ResultUsed | Use.Read | Use.Write);
+        }
+
         // `[MemberData("Cases")]`: the member of that name, here or in the type given next to it.
         private void NamedMember(AttributeSyntax node)
         {
@@ -314,6 +324,7 @@ internal sealed class Usage
                 this.Record(constructor, Use.Call | Use.ResultUsed);
                 this.Record(constructor.ContainingType, Use.Create | Use.Mention);
                 if (Frameworks.NamesMember(constructor.ContainingType.Name)) this.NamedMember(node);
+                if (constructor.ContainingType.Name == "DebuggerTypeProxyAttribute") this.Shown(node);
                 if (!this.names.IsOurs(constructor)) this.reach.Given(constructor, node.ArgumentList?.Arguments.Select(a => a.Expression) ?? []);
             }
             base.VisitAttribute(node);
@@ -576,13 +587,15 @@ internal sealed class Usage
             var use = Access(node);
             if (info.Symbol is IParameterSymbol parameter && PassedToItself(node, parameter)) use = Use.Mention;
             if (info.Symbol is IPropertySymbol && (use & Use.Write) != 0 && Unwrap(node).Parent is PostfixUnaryExpressionSyntax or PrefixUnaryExpressionSyntax) use |= Use.Read;
-            if (IsNameOf(node)) use = Use.Mention;
+            // What is named here is meant as a whole.
+            if (IsNameOf(node)) use = Use.Mention | Use.Read | (info.Symbol is IPropertySymbol ? Use.Write : info.Symbol is IEventSymbol ? Use.Subscribe : Use.None);
+            else if (info.Symbol is IMethodSymbol && Unwrap(node) is var given && (given.Parent as InvocationExpressionSyntax)?.Expression != given) use |= Use.Subscribe;
             if (info.Symbol is { } symbol) this.Record(symbol, use);
             else foreach (var candidate in info.CandidateSymbols) this.Record(candidate, use | Use.Read | Use.ResultUsed | Use.Create);
         }
 
-        private static LambdaExpressionSyntax? Lambda(ParameterSyntax parameter) =>
-            parameter.Parent as LambdaExpressionSyntax ?? (parameter.Parent as ParameterListSyntax)?.Parent as LambdaExpressionSyntax;
+        private static AnonymousFunctionExpressionSyntax? Lambda(ParameterSyntax parameter) =>
+            parameter.Parent as LambdaExpressionSyntax ?? (parameter.Parent as ParameterListSyntax)?.Parent as AnonymousFunctionExpressionSyntax;
 
         private static bool IsNameOf(SyntaxNode node)
         {
@@ -594,7 +607,7 @@ internal sealed class Usage
         private bool PassedToItself(SimpleNameSyntax node, IParameterSymbol parameter)
         {
             if (parameter.ContainingSymbol is not IMethodSymbol method || node.Parent is not ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax call } list } argument) return false;
-            if (this.model.GetSymbolInfo(call).Symbol is not IMethodSymbol target || target.Name != method.Name || target.Parameters.Length != method.Parameters.Length || !Related(target.ContainingType, method.ContainingType)) return false;
+            if (this.model.GetSymbolInfo(call).Symbol is not IMethodSymbol target || target.Name != method.Name || target.Arity != method.Arity || target.Parameters.Length != method.Parameters.Length || !Related(target.ContainingType, method.ContainingType)) return false;
             var position = argument.NameColon is { } named
                 ? target.Parameters.FirstOrDefault(p => p.Name == named.Name.Identifier.ValueText)?.Ordinal ?? -1
                 : list.Arguments.IndexOf(argument);
@@ -678,10 +691,11 @@ internal sealed class Usage
             switch (whole.Parent)
             {
                 case AssignmentExpressionSyntax assignment when assignment.Left == whole:
-                    if (assignment.IsKind(SyntaxKind.AddAssignmentExpression) || assignment.IsKind(SyntaxKind.SubtractAssignmentExpression))
-                        return Use.Write | Use.Subscribe | (Discarded(assignment) ? Use.None : Use.Read);
                     if (assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression)) return Use.Read | Use.Write;
-                    return Use.Write | (Discarded(assignment) ? Use.None : Use.Read);
+                    return Use.Write | (assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) ? Use.None : Use.Subscribe) | (Discarded(assignment) ? Use.None : Use.Read);
+                // `[A(X = 1)]`. The language demands a getter as well.
+                case NameEqualsSyntax { Parent: AttributeArgumentSyntax }:
+                    return Use.Write | Use.Subscribe;
                 case PostfixUnaryExpressionSyntax or PrefixUnaryExpressionSyntax
                     when whole.Parent.Kind() is SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression or SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression:
                     return Use.Write | (Discarded((ExpressionSyntax)whole.Parent) ? Use.None : Use.Read);

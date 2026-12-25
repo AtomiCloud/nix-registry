@@ -213,16 +213,9 @@ internal sealed class DeadCode
                     if ((used & Use.Read) == 0) this.Found($"NotAccessedPositionalProperty.{scope}", member.Place, $"Positional property '{member.Name}' is never read");
                     return;
                 }
-                if (used == Use.None)
-                {
-                    this.NeverUsed(member, scope, "Property");
-                    return;
-                }
-                if (isBase || !member.Is.HasFlag(Is.Auto)) return;
-                if ((used & Use.Read) == 0 && member.Is.HasFlag(Is.Getter))
-                    this.Found($"UnusedAutoPropertyAccessor.{scope}", member.Place, $"Getter of '{member.Name}' is never used");
-                if ((used & Use.Write) == 0 && member.Is.HasFlag(Is.Setter) && !member.Is.HasFlag(Is.Initialized))
-                    this.Found($"UnusedAutoPropertyAccessor.{scope}", member.Place, $"Setter of '{member.Name}' is never used");
+                if (used == Use.None) this.NeverUsed(member, scope, "Property");
+                else this.CheckAccessors(member, scope);
+                this.CheckParameters(member, scope);
                 break;
 
             case Kind.EnumMember:
@@ -250,8 +243,24 @@ internal sealed class DeadCode
             this.Found($"UnusedMember.{scope}", member.Place, $"{kind} '{member.Name}' is never used");
     }
 
+    // One of the two is used, here or in what overrides it, and the other one nowhere.
+    private void CheckAccessors(Member property, string scope)
+    {
+        bool IsUsed(Use use) => this.Bodies(property.Id).Any(b => this.Has(b, use));
+        if (!IsUsed(Use.Read | Use.Write)) return;
+        if (property.Is.HasFlag(Is.Auto))
+        {
+            if (property.Is.HasFlag(Is.Getter) && !IsUsed(Use.Read)) this.Found($"UnusedAutoPropertyAccessor.{scope}", property.Place, $"Getter of '{property.Name}' is never used");
+            if (property.Is.HasFlag(Is.Setter) && !property.Is.HasFlag(Is.Initialized) && !IsUsed(Use.Write)) this.Found($"UnusedAutoPropertyAccessor.{scope}", property.Place, $"Setter of '{property.Name}' is never used");
+        }
+        foreach (var accessor in property.Accessors.Where(a => !IsUsed(a.Name == "get" ? Use.Read | Use.Subscribe : Use.Write)))
+            this.Found($"UnusedMember.{Scope(accessor)}", accessor.Place, $"Accessor '{property.Name}.{accessor.Name}' is never used");
+    }
+
     private void CheckParameters(Member method, string scope)
     {
+        // Given to somebody as a delegate, and that says which parameters there are.
+        if (this.Bodies(method.Id).Any(b => this.Has(b, Use.Subscribe)) && method.Kind != Kind.Property) return;
         var bodies = this.Bodies(method.Id).Select(b => b == this.Known(method.Id) ? method : this.members.GetValueOrDefault(b)).OfType<Member>().Where(b => b.Is.HasFlag(Is.Body)).ToList();
         if (bodies.Count == 0) return;
         for (var i = 0; i < method.Parameters.Count; i++)
@@ -275,6 +284,7 @@ internal sealed class DeadCode
             }
             if (ReturnIgnored(member, used)) this.Found("UnusedLocalFunctionReturnValue", member.Place, $"Return value of '{member.Name}' is never used");
             this.CheckParameters(member, "Local");
+            this.CheckTypeParameters(member);
             return;
         }
         if (member.Name.Trim('_').Length == 0) return;

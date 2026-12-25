@@ -14,6 +14,8 @@ internal enum Use
     Call = 8,
     ResultUsed = 16,
     Create = 32,
+
+    /// <summary>`x += 1` and the like: an event gets a listener, and a property calls its getter for it. A method becomes a delegate.</summary>
     Subscribe = 64,
     AwaitDiscarded = 128,
     Framework = 256,
@@ -91,7 +93,11 @@ internal readonly record struct Place(string? File, int Line, int Start);
 internal sealed record Parameter(string Id, string Name, Place Place);
 
 /// <summary>One declaration. <paramref name="Overrides"/> is set only when the other member is ours as well.</summary>
-internal sealed record Member(Kind Kind, string Id, string Name, Is Is, Place Place, string? Overrides, List<Parameter> Parameters, List<Parameter> TypeParameters);
+internal sealed record Member(Kind Kind, string Id, string Name, Is Is, Place Place, string? Overrides, List<Parameter> Parameters, List<Parameter> TypeParameters)
+{
+    /// <summary>Of a property that is more than a field: `get`, and `set` or `init`.</summary>
+    public List<Member> Accessors { get; init; } = [];
+}
 
 /// <param name="Constructors">All of them, also those nobody wrote.</param>
 /// <param name="Contracts">Interface members and what implements them. The first is empty when a library declares it.</param>
@@ -169,6 +175,7 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
             Text(m.Overrides);
             All(m.Parameters, OfParameter);
             All(m.TypeParameters, OfParameter);
+            All(m.Accessors, OfMember);
         }
 
         All(this.Read, r =>
@@ -231,7 +238,7 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
         }
         Place At() => new(Maybe(), Number(), Number());
         Parameter OfParameter() => new(Text(), Text(), At());
-        Member OfMember() => new((Kind)from.ReadByte(), Text(), Text(), (Is)Number(), At(), Maybe(), All(OfParameter), All(OfParameter));
+        Member OfMember() => new((Kind)from.ReadByte(), Text(), Text(), (Is)Number(), At(), Maybe(), All(OfParameter), All(OfParameter)) { Accessors = All(OfMember) };
 
         var read = All(() => (Text(), Text(), Text()));
         return new Sheet(
