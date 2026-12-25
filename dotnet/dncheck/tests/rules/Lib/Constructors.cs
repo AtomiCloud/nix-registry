@@ -147,6 +147,19 @@ public class ToJson
     public string Name { get; }
 }
 
+public class ToJsonByType
+{
+    public ToJsonByType() => this.Name = "a";
+
+    public ToJsonByType(int other) => this.Name = $"{other}";
+
+    public ToJsonByType(string name) => this.Name = name;
+
+    internal ToJsonByType(long other) => this.Name = $"{other}";
+
+    public string Name { get; }
+}
+
 public class Nobody
 {
     public Nobody() => this.Name = "a"; // UnusedMember.Global

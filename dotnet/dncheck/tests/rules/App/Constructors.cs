@@ -26,6 +26,8 @@ internal static class UseConstructors
         Console.WriteLine(new Asked("a").Name);
         Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new ToJson("b")));
         Console.WriteLine(new ToJson("a").Name);
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new ToJsonByType("b"), typeof(ToJsonByType)));
+        Console.WriteLine(new ToJsonByType("a").Name);
         Console.WriteLine(1);
         Console.WriteLine(new Nobody("a").Name);
         Console.WriteLine(Make.One<Below>().Name + new Below("a").Name + Make.One<OnlyMade>().Name);

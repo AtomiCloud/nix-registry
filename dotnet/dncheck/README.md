@@ -92,6 +92,7 @@ Code that only a library reaches is not reported where a call in your code hands
 - **it searches one of your assemblies**, as in `RegisterServicesFromAssembly(typeof(Program).Assembly)`: your classes that implement an interface or extend a class of that library count as created, unless the call has a filter.
 
 Of a class with several constructors, those count as called that the library can take. `where T : new()` takes the public one without parameters, and .NET's own marks say it for `Activator.CreateInstance`, `AddSingleton<Service>()` or a `DbSet<Row>`: the public ones, say.
+A .NET method that is marked as using reflection takes any of them, also one that only writes, as in `JsonSerializer.Serialize(row, typeof(Row))`. JetBrains sees it the same way.
 Where nothing says it, the one without parameters is not reported, and the others are judged as if there were no library.
 
 A type argument that goes through a generic method of your own is not followed: there the finding stays, as in JetBrains.

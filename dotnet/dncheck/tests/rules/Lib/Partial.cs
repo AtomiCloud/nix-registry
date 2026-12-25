@@ -69,4 +69,6 @@ public partial class Parts
     private partial void Given(int here) => Console.WriteLine(1);
 
     static partial void Shared(int here) => Console.WriteLine(1); // UnusedParameterInPartialMethod
+
+    partial void Announced(int here) => Console.WriteLine(1); // UnusedParameterInPartialMethod
 }
