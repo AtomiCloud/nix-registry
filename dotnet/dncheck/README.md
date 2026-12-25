@@ -68,7 +68,9 @@ The names are JetBrains' own, so filters and `// ReSharper disable` comments kee
 
 Where it differs from JetBrains on purpose:
 
-- What a serializer, a log line or a framework reads counts as used: see below. JetBrains does not know most of it.
+- What a serializer, a log line or a framework uses counts as used: see below. JetBrains does not know most of it. In a web service that is about half of what JetBrains names, and it is all of one of these kinds:
+  what a response holds, what a request or somebody else's JSON fills, a validator that a scan finds, a class that a library makes for a type argument, and a record that is written to the log.
+  The other way round there was nothing: whatever dncheck named in its look at everything, JetBrains named too.
 - One place, one finding. A property that is only used through its implementations is named once, and its accessors are not named as well.
 - Not covered: `UnusedTupleComponentInReturnValue` and `UnusedAnonymousMethodSignature`.
 
