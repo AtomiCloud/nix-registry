@@ -972,7 +972,7 @@ edited_beside_a_new_file() {
 
 warnings_are_shown() {
   printf 'namespace Lib;\n\npublic static class Calc\n{\n    public static int One() => Environment.GetEnvironmentVariable("x").Length;\n}\n' >src/Lib/Calc.cs
-  want 0 'src/Lib/Calc.cs(5,32): warning CS8602: ' .
+  want 0 'Calc.cs(5,32): warning CS8602: ' .
   settings '<TreatWarningsAsErrors>true</TreatWarningsAsErrors>'
   want 3 'error CS8602' .
   settings '<NoWarn>CS8602</NoWarn>'
@@ -1231,10 +1231,9 @@ sources_of_the_user() {
   local file
   file="$(find "$HOME" -iname nuget.config | head -n 1)"
   [ -n "$file" ] || fail 'NuGet wrote no settings of its own'
-  # MSBuild has a folder there too.
-  local settings="$HOME/.local/share"
-  [ "$(uname -s)" != Darwin ] || settings="$HOME/Library/Application Support"
-  settings+=/Microsoft/MSBuild/Current/Imports/Microsoft.Common.props/ImportBefore && warned
+  # MSBuild has a folder there too. A Mac asks the system for it, and not HOME.
+  export MSBuildUserExtensionsPath="$HOME/MSBuild"
+  local settings="$MSBuildUserExtensionsPath/Current/Imports/Microsoft.Common.props/ImportBefore" && warned
   green
   mkdir -p "$settings" && strict true "$settings/mine.props"
   want 3 'build failed' .
@@ -1561,7 +1560,7 @@ killed_before_the_build_failed() {
 library_of_another_project() {
   dotnet build src/Lib -c Release -v quiet && dotnet build src/Lib -c Debug -v quiet
   # shellcheck disable=SC2016 # MSBuild reads the variable
-  project src/App/App.csproj '<OutputType>Exe</OutputType>' '<Reference Include="Lib"><HintPath>../Lib/bin/$(Configuration)/'"$net"'/Lib.dll</HintPath></Reference>'
+  project src/App/App.csproj '<OutputType>Exe</OutputType>' '<Reference Include="Lib"><HintPath>../Lib/bin/$(Configuration)/'"$net"'/Lib.dll</HintPath></Reference><ProjectReference Include="../Lib/Lib.csproj" ReferenceOutputAssembly="false" />'
   want 2 'src/App/App.csproj .*Lib.dll' .
   green . --lint
 }
@@ -1573,6 +1572,62 @@ name_with_an_ampersand() {
   green
   dead 'src/Li&b/Dead.cs' Lib Dead
   want 1 "'Dead' is never used" .
+}
+
+# A step of the SDK warns when it runs, and it runs only when its file is new. MSBuild can make an error of that, from the start or from now on.
+sdk_step_that_warns_once() {
+  resx() { echo "<root><resheader name=\"resmimetype\"><value>text/microsoft-resx</value></resheader><resheader name=\"version\"><value>2.0</value></resheader><resheader name=\"reader\"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader><resheader name=\"writer\"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader><data name=\"A\"><value>1</value></data><data name=\"$1\"><value>2</value></data></root>" >src/Lib/R.resx; }
+  resx A
+  green . -c Debug
+  echo '-warnaserror' >Directory.Build.rsp
+  want 3 MSB3568 . -c Debug
+  want 3 MSB3568 . -c Debug
+  rm Directory.Build.rsp && settings '<MSBuildTreatWarningsAsErrors>true</MSBuildTreatWarningsAsErrors>'
+  want 3 MSB3568 . -c Debug
+  ! dotnet build "all.$sln" -c Debug -t:Rebuild -v quiet || fail 'a build must be red too'
+  want 3 MSB3568 . -c Debug
+  resx B
+  green . -c Debug
+  green . -c Debug
+  resx A
+  want 3 MSB3568 . -c Debug
+  want 3 MSB3568 . -c Debug
+  # The usual setting. The SDK hands it on to MSBuild.
+  settings
+  green . -c Debug
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  settings '<WarningsAsErrors>$(WarningsAsErrors);MSB3568</WarningsAsErrors>'
+  want 3 MSB3568 . -c Debug
+  want 3 MSB3568 . -c Debug
+  # A project that the solution does not name, and the settings beside the solution.
+  settings
+  mkdir part && solution part/one ../src/App/App.csproj && green "part/one.$sln" -c Debug
+  echo '-warnaserror' >part/Directory.Build.rsp
+  want 3 MSB3568 "part/one.$sln" -c Debug
+  want 3 MSB3568 "part/one.$sln" -c Debug
+}
+
+# These say it for the compiler and for NuGet, and both of them are asked again anyway. So nothing is built twice.
+usual_strict_settings_cost_nothing() {
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  settings '<TreatWarningsAsErrors>true</TreatWarningsAsErrors><WarningsAsErrors>$(WarningsAsErrors);nullable;CS0168;CA1822</WarningsAsErrors>'
+  green
+  since
+  green
+  compiled
+}
+
+project_commented_out() {
+  [ "$sln" = slnx ] || return 0
+  sed -i.bak 's|</Solution>|<!-- <Project Path="src/Old/Old.csproj" /> --></Solution>|' all.slnx && rm all.slnx.bak
+  green
+}
+
+filter_in_another_folder() {
+  mkdir filters && printf '{ "solution": { "path": "..\\\\all.%s", "projects": [ "src\\\\App\\\\App.csproj", "src\\\\Lib\\\\Lib.csproj" ] } }\n' "$sln" >filters/some.slnf
+  green filters/some.slnf
+  dead src/Lib/Dead.cs Lib Dead
+  want 1 "'Dead' is never used" filters/some.slnf
 }
 
 all="skipped_folder file_outside_root settings_outside_root solution_elsewhere project_left_out project_not_in_solution
@@ -1588,7 +1643,8 @@ file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edi
 switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file
-warning_that_msbuild_makes_an_error old_setting_that_makes_an_error killed_before_the_build_failed library_of_another_project name_with_an_ampersand"
+warning_that_msbuild_makes_an_error old_setting_that_makes_an_error killed_before_the_build_failed library_of_another_project name_with_an_ampersand
+sdk_step_that_warns_once usual_strict_settings_cost_nothing project_commented_out filter_in_another_folder"
 failed=0
 batch=()
 finish() {

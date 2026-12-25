@@ -42,7 +42,7 @@
   <!-- In every build, also when there was nothing to compile. dncheck compares it with what the facts were made from: MSBuild goes by dates only. -->
   <Target Name="DnCheckSay" AfterTargets="CoreCompile" DependsOnTargets="$(DnCheckCommandLine)" Condition="'$(DnCheckRun)' != ''">
     <PropertyGroup>
-      <!-- With these, MSBuild itself makes an error of a warning that the compiler has given. The compiler does not know them. -->
+      <!-- With these, MSBuild itself makes an error of a warning that some step has given. The compiler does not know them. -->
       <DnCheckLate>$([System.Text.RegularExpressions.Regex]::Replace('$(MSBuildTreatWarningsAsErrors)|$(MSBuildWarningsAsErrors)|$(MSBuildWarningsNotAsErrors)|$(MSBuildWarningsAsMessages)', '\s+', ' '))</DnCheckLate>
       <DnCheckLate>late=$([MSBuild]::Escape('$(DnCheckLate)'))</DnCheckLate>
     </PropertyGroup>

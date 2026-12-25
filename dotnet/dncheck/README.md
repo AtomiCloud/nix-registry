@@ -48,8 +48,9 @@ A rule that the project itself makes an error (`EnforceCodeStyleInBuild`, `Treat
 ## What it cannot see
 
 - **What other build steps read.** A step of your own, the copying, `.resx` files and NuGet go by dates, as in every `dotnet build` that does not start from nothing. If such a file changes and keeps an old date,
-  dncheck and `dotnet build` both miss it until `obj` and `bin` are gone. The same goes for a step of your own with `Inputs` and `Outputs` whose warning MSBuild makes an error (`MSBuildTreatWarningsAsErrors`, `-warnaserror`):
-  it warns once, so the build is red once, and the next one passes. CI starts from nothing, so it sees both.
+  dncheck and `dotnet build` both miss it until `obj` and `bin` are gone. CI starts from nothing, so it sees it.
+- **Slower where MSBuild itself makes errors of warnings:** with `-warnaserror` in `Directory.Build.rsp`, with `MSBuildTreatWarningsAsErrors`, or with `WarningsAsErrors` for a code that is not one of the compiler (`CS`, `CA`, `IDE`, `SYSLIB`) or of NuGet (`NU`).
+  A step that has nothing to do does not repeat its warnings, so there dncheck builds everything from nothing, each time, and says so. The usual `TreatWarningsAsErrors` does not cause this.
 - **A file that a rule or a source generator opens by itself**, and not as one of the `AdditionalFiles`: the compiler cannot say which.
 - **A repository that switches analyzers off** (`RunAnalyzers`, `RunAnalyzersDuringBuild`): dncheck is one, so it stops with exit code 2 and does not switch them on. `Condition="'$(DnCheckRun)' == ''"` on that setting leaves them on for dncheck only.
 - **Whose code is in a file.** A project that uses the assembly of another one by its path, not by a `ProjectReference`, is exit code 2 when that path is the other project's `bin`. A copy elsewhere is taken for a library, and then what only this copy's user needs is called unused.

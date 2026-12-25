@@ -34,6 +34,7 @@ public static class Program
     private static int Check(Options options)
     {
         var facts = new List<(ILookup<string, string> Of, Sheet Sheet)>();
+        var isStrict = Inputs.IsStrict(Path.GetDirectoryName(options.Solution) ?? options.Root);
         foreach (var configuration in options.Configurations)
         {
             for (var round = 1; ; round++)
@@ -42,8 +43,14 @@ public static class Program
                 try
                 {
                     // Facts of something else are thrown away, and then MSBuild compiles again. A compiler that goes on running remembers libraries by their dates, so not by that one.
-                    var passed = Build(options, configuration, run.FullName, round > 1);
-                    var (found, others, refusal) = Read(options, run, passed);
+                    var passed = Build(options, configuration, run.FullName, round > 1, isStrict);
+                    var (found, others, refusal, strict) = Read(options, run, passed);
+                    // A step with nothing to do gives no warning, so here all steps have to run, each time.
+                    if (passed && strict && !isStrict)
+                    {
+                        (isStrict, round) = (true, 0);
+                        continue;
+                    }
                     if (others.Count > 0 && round < 3) continue;
                     if (!passed) return Say($"❌ The {configuration} build failed, so nothing was checked.", Broken);
                     if (refusal is not null) return Say($"❌ Could not check: {refusal}", Unchecked);
@@ -71,35 +78,35 @@ public static class Program
         if (options.Json is not null) File.WriteAllText(options.Json, JsonSerializer.Serialize(findings));
         var text = new StringBuilder();
         foreach (var f in findings) text.AppendLine($"{f.File}:{f.Line}: [{f.Pass}] {f.Rule}: {f.Message}");
+        if (isStrict) Console.Error.WriteLine("ℹ️ Everything is built from nothing here, each time. MSBuild itself makes errors of warnings (-warnaserror, MSBuildTreatWarningsAsErrors or WarningsAsErrors), and a step that has nothing to do does not repeat its warnings.");
         var of = $"{facts.Select(f => f.Of["project"].First()).Distinct().Count()} projects, SDK {facts[0].Of["sdk"].First()}, {string.Join(" and ", options.Configurations)}: ";
         return Say(text.Append(findings.Count == 0 ? $"✅ {of}no issues found" : $"❌ {of}{findings.Count} issue(s)").ToString(), findings.Count == 0 ? Clean : Found);
     }
 
     /// <summary>The facts of every project that was built, the projects whose facts belong to something else, and what no other build can mend.</summary>
-    private static (List<(ILookup<string, string>, Sheet)> Facts, List<string> Others, string? Refusal) Read(Options options, DirectoryInfo run, bool passed)
+    private static (List<(ILookup<string, string>, Sheet)> Facts, List<string> Others, string? Refusal, bool IsStrict) Read(Options options, DirectoryInfo run, bool passed)
     {
         Inputs.Forget();
-        var switches = Inputs.Switches(options.Root);
         var compiled = run.EnumerateFiles("*.compiled").SelectMany(f => File.ReadLines(f.FullName)).ToHashSet(StringComparer.Ordinal);
         var records = run.EnumerateFiles("*.project").Select(f => About.Lines(File.ReadLines(f.FullName))).OrderBy(r => r["project"].First(), StringComparer.Ordinal).ToList();
         string Name(ILookup<string, string> record) => Shown(options.Root, record["project"].First());
 
         // What these use is unknown, so nothing can be called unused.
-        if (records.Where(r => r["language"].First() != "C#").Select(Name).Distinct().ToList() is { Count: > 0 } other) return ([], [], $"{string.Join(", ", other)}: dncheck reads C# projects only.");
-        if (records.FirstOrDefault(r => r["argument"].Contains("/skipanalyzers+")) is { } off) return ([], [], $"{Name(off)} switches analyzers off, with RunAnalyzers or RunAnalyzersDuringBuild, and dncheck is one.");
-        if (records.FirstOrDefault(r => !Steps.GetOrAdd(r["step"].First(), IsKnown)) is { } strange) return ([], [], $"{Name(strange)} compiles with {strange["step"].First()}, and this dncheck was made for another SDK.");
-        if (records.GroupBy(r => r["facts"].First(), StringComparer.Ordinal).FirstOrDefault(g => g.Select(r => string.Join('\n', r["argument"])).Distinct().Count() > 1) is { } twice) return ([], [], $"{Name(twice.First())} is built in more than one way into the same folder, {Path.GetDirectoryName(twice.Key)}.");
+        if (records.Where(r => r["language"].First() != "C#").Select(Name).Distinct().ToList() is { Count: > 0 } other) return ([], [], $"{string.Join(", ", other)}: dncheck reads C# projects only.", false);
+        if (records.FirstOrDefault(r => r["argument"].Contains("/skipanalyzers+")) is { } off) return ([], [], $"{Name(off)} switches analyzers off, with RunAnalyzers or RunAnalyzersDuringBuild, and dncheck is one.", false);
+        if (records.FirstOrDefault(r => !Steps.GetOrAdd(r["step"].First(), IsKnown)) is { } strange) return ([], [], $"{Name(strange)} compiles with {strange["step"].First()}, and this dncheck was made for another SDK.", false);
+        if (records.GroupBy(r => r["facts"].First(), StringComparer.Ordinal).FirstOrDefault(g => g.Select(r => string.Join('\n', r["argument"])).Distinct().Count() > 1) is { } twice) return ([], [], $"{Name(twice.First())} is built in more than one way into the same folder, {Path.GetDirectoryName(twice.Key)}.", false);
 
         if (options.DeadCode && records.SelectMany(r => r["library"].Select(l => (By: r, Library: l, Of: records.Find(o => IsFrom(o, l) && o["project"].First() != r["project"].First())))).FirstOrDefault(l => l.Of is not null) is { Of: not null } file)
-            return ([], [], $"{Name(file.By)} uses the file {Shown(options.Root, file.Library)}, and {Name(file.Of)} makes it. Please refer to that project: a file does not say whose code it is, so what is used in it would be called unused.");
+            return ([], [], $"{Name(file.By)} uses the file {Shown(options.Root, file.Library)}, and {Name(file.Of)} makes it. Please refer to that project: a file does not say whose code it is, so what is used in it would be called unused.", false);
 
-        var read = records.DistinctBy(r => r["facts"].First()).AsParallel().AsOrdered().Select(r => (Of: r, Facts: Load(r, switches, compiled.Contains(r["facts"].First()), passed))).ToList();
+        var read = records.DistinctBy(r => r["facts"].First()).AsParallel().AsOrdered().Select(r => (Of: r, Facts: Load(r, compiled.Contains(r["facts"].First()), passed))).ToList();
         var others = read.Where(r => r.Facts.Difference is not null).Select(r => $"   {Name(r.Of)}: {r.Facts.Difference}").ToList();
         // Those that the solution leaves out, and those that use our way in for themselves.
         var known = records.Select(r => r["project"].First()).ToHashSet(StringComparer.Ordinal);
         var silent = others.Count > 0 ? [] : Named(options.Solution).Concat(records.SelectMany(r => r["refers"])).Where(p => !known.Contains(p) && !CannotUse.Contains(Path.GetExtension(p))).Distinct().Order(StringComparer.Ordinal).Select(p => Shown(options.Root, p)).ToList();
         return ([.. read.Where(r => r.Facts.Sheet is not null).Select(r => (r.Of, r.Facts.Sheet!))], others,
-            silent.Count > 0 ? $"{string.Join(", ", silent)} left no facts. All that the solution names must be built." : records.Count == 0 ? "no project was built." : null);
+            silent.Count > 0 ? $"{string.Join(", ", silent)} left no facts. All that the solution names must be built." : records.Count == 0 ? "no project was built." : null, records.Exists(Inputs.IsStrict));
     }
 
     private static bool IsFrom(ILookup<string, string> project, string library) => project["output"].First().Split('|') is [var folder, var name] && library.StartsWith(folder, StringComparison.Ordinal) && Path.GetFileName(library) == name;
@@ -111,7 +118,7 @@ public static class Program
 
     private static bool IsKnown(string step) => File.ReadAllText(step).Contains(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "build", "step.txt")).Trim(), StringComparison.Ordinal);
 
-    private static (Sheet? Sheet, string? Difference) Load(ILookup<string, string> record, string switches, bool compiled, bool passed)
+    private static (Sheet? Sheet, string? Difference) Load(ILookup<string, string> record, bool compiled, bool passed)
     {
         var facts = record["facts"].First();
         string? difference;
@@ -119,7 +126,7 @@ public static class Program
         {
             var bytes = File.ReadAllBytes(facts);
             var sheet = Sheet.Load(new MemoryStream(bytes));
-            difference = Inputs.Difference(record, switches, bytes, sheet, compiled, passed);
+            difference = Inputs.Difference(record, bytes, sheet, compiled, passed);
             // The compiler gives a warning once, and MSBuild can make an error of it later. So what a build that failed has compiled is compiled again.
             if (difference is null && (passed || !compiled)) return (sheet, null);
         }
@@ -131,10 +138,10 @@ public static class Program
         return (null, difference);
     }
 
-    private static bool Build(Options options, string configuration, string run, bool isAgain)
+    private static bool Build(Options options, string configuration, string run, bool isAgain, bool isStrict)
     {
         var start = new ProcessStartInfo(Dotnet()) { WorkingDirectory = options.Root, UseShellExecute = false };
-        string[] arguments = ["build", .. options.Solution is { } solution ? new[] { solution } : [], "-c", configuration, "-nologo", "-tl:off", "-noConsoleLogger", "-logger:ConsoleLogger,Microsoft.Build;Verbosity=quiet;NoSummary", $"-p:DnCheckRun={run}", .. isAgain ? new[] { "-p:UseSharedCompilation=false" } : []];
+        string[] arguments = ["build", .. options.Solution is { } solution ? new[] { solution } : [], "-c", configuration, "-nologo", "-tl:off", "-noConsoleLogger", "-logger:ConsoleLogger,Microsoft.Build;Verbosity=quiet;NoSummary", $"-p:DnCheckRun={run}", .. isAgain ? new[] { "-p:UseSharedCompilation=false" } : [], .. isStrict ? new[] { "--no-incremental" } : []];
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         // From the environment, so that a project's own setting wins. Then it leaves no facts, and that is an error.
         start.Environment["CustomAfterDirectoryBuildTargets"] = Path.Combine(AppContext.BaseDirectory, "build", "dncheck.targets");
@@ -168,8 +175,16 @@ public static class Program
     }
 
     /// <summary>Every project that a solution file names.</summary>
-    private static IEnumerable<string> Named(string? solution) => solution is null ? [] : Regex.Matches(Path.GetExtension(solution) is ".sln" or ".slnf" ? File.ReadAllText(solution) : WebUtility.HtmlDecode(File.ReadAllText(solution)), "\"([^\"]+\\.\\w+proj)\"")
-        .Select(m => Path.GetFullPath(m.Groups[1].Value.Replace('\\', Path.DirectorySeparatorChar), Path.GetDirectoryName(solution)!));
+    private static IEnumerable<string> Named(string? solution)
+    {
+        if (solution is null) return [];
+        static string At(string name, string from) => Path.GetFullPath(name.Replace('\\', Path.DirectorySeparatorChar), Path.GetDirectoryName(from)!);
+        var (kind, text) = (Path.GetExtension(solution).ToLowerInvariant(), File.ReadAllText(solution));
+        if (kind is not (".sln" or ".slnf")) text = WebUtility.HtmlDecode(Regex.Replace(text, "<!--.*?-->", "", RegexOptions.Singleline));
+        // What a filter names lies where its solution says.
+        var from = kind == ".slnf" && Regex.Match(text, "\"path\"\\s*:\\s*\"([^\"]+)\"") is { Success: true } whole ? At(whole.Groups[1].Value, solution) : solution;
+        return Regex.Matches(text, "\"([^\"]+\\.\\w+proj)\"").Select(m => At(m.Groups[1].Value, from));
+    }
 
     private static string Shown(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
 
