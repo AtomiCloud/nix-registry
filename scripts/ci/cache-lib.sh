@@ -204,15 +204,21 @@ closure_row() {
   printf '%s\n' "$row"
 }
 
-# Paths on stdin -> closure_row rows, eight at a time. Non-zero if xargs or any worker failed.
+# Paths on stdin -> closure_row rows, CACHE_PARALLEL at a time. Non-zero if xargs or any worker
+# failed. Each worker writes a file of its own: rows are long (all references of a path), and many
+# workers on one pipe could mix them.
 closure_rows() {
-  local self="${BASH_SOURCE[0]}"
+  local self="${BASH_SOURCE[0]}" dir rc=0
+  dir=$(mktemp -d) || return 1
   export CACHE_VERIFY_URL CACHE_DIRECT_URL UPSTREAM_URL CACHE_RETRY_SLEEP CLOSURE_MEMO
   # shellcheck disable=SC2016 # the worker script is expanded by the child bash, not here
   (
     set -o pipefail
-    tr '\n' '\0' | xargs -0 -P 8 -I '{}' bash -c 'source "$1"; closure_row "$2"' _ "$self" '{}'
-  )
+    tr '\n' '\0' | xargs -0 -P "${CACHE_PARALLEL:-24}" -I '{}' bash -c 'source "$1"; closure_row "$2" >>"$3/$$"' _ "$self" '{}' "$dir"
+  ) || rc=$?
+  [ "$rc" != 0 ] || find "$dir" -type f -exec cat {} + || rc=$?
+  rm -rf "$dir"
+  return "$rc"
 }
 
 # Is every one of these store paths, AND everything they reference, confirmed (HIT at the direct
