@@ -235,6 +235,22 @@
         "type": "github"
       }
     },
+    "nixpkgs-bun": {
+      "locked": {
+        "lastModified": 1794268782,
+        "narHash": "sha256-4VtlRfUNcwLjqWaSdxv3tlxTqKoujFarg6ZRP3gOyks=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "390a25727ab14d1a6bfc9a392556cecd84d97b2b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "390a25727ab14d1a6bfc9a392556cecd84d97b2b",
+        "type": "github"
+      }
+    },
     "nixpkgs-dotnet": {
       "locked": {
         "lastModified": 1785989512,
@@ -389,6 +405,7 @@
         "fenix": "fenix",
         "flake-utils": "flake-utils",
         "nixpkgs-2605": "nixpkgs-2605",
+        "nixpkgs-bun": "nixpkgs-bun",
         "nixpkgs-dotnet": "nixpkgs-dotnet",
         "nixpkgs-go127": "nixpkgs-go127",
         "nixpkgs-unstable": "nixpkgs-unstable",

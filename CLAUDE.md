@@ -29,6 +29,7 @@ Packages are organized by language/type in directories:
   off-by-a-patch SDK a hard build failure. Asserted twice: at eval time by an
   `assert` on the version, and at build time by `dotnet-pin-contract`, which runs
   `dotnet --version`.
+- `bunWrapper/bun-pin.nix`: the exported `bun`, read from the `nixpkgs-bun` flake input (an exact nixpkgs commit with Bun 1.4.4). Asserted at eval time by an `assert` on the version and at build time by `bun-pin-contract`, which runs `bun --version`.
 - `node/22/`: Node.js 22 packages (uses nixpkgs `buildNpmPackage`)
 - `python/`: Python packages (aws-export-credentials)
 - `golang/`: Go packages (nix-share, ccc, dashboard-linter, gorelease, kubectl-validate, problemgen, ul, obs — problemgen, ul and obs are built from in-tree source (obs with its own Go 1.27.4 from the `nixpkgs-go127` input, AGPL-3.0); kubectl-validate from a pinned upstream main commit)
