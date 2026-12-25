@@ -1,11 +1,12 @@
 <Project>
+  <!-- DnCheckRun is there only in dncheck's own build. A step of that build can start another one, and that has nothing to do with this. -->
   <!-- The compile step of this SDK, asked for its command line only: see dncheck.csproj. -->
-  <Import Project="commandline.targets" Condition="'$(Language)' == 'C#'" />
-  <PropertyGroup Condition="'$(Language)' == 'C#'">
+  <Import Project="commandline.targets" Condition="'$(DnCheckRun)' != '' and '$(Language)' == 'C#'" />
+  <PropertyGroup Condition="'$(DnCheckRun)' != '' and '$(Language)' == 'C#'">
     <!-- The compile step calls these at its end, so only after a compile that passed. -->
     <TargetsTriggeredByCompilation>$(TargetsTriggeredByCompilation);DnCheckKeep</TargetsTriggeredByCompilation>
   </PropertyGroup>
-  <Target Name="DnCheckPrepare" BeforeTargets="CoreCompile" Condition="'$(Language)' == 'C#'">
+  <Target Name="DnCheckPrepare" BeforeTargets="CoreCompile" Condition="'$(DnCheckRun)' != '' and '$(Language)' == 'C#'">
     <PropertyGroup>
       <DnCheckOwn>$([System.IO.Path]::GetFullPath('$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))'))</DnCheckOwn>
       <DnCheckFacts>$(DnCheckOwn)$(MSBuildProjectName).dncheck</DnCheckFacts>
@@ -37,7 +38,7 @@
     <WriteLinesToFile File="$(DnCheckRun)/$([System.Guid]::NewGuid()).compiled" Lines="$(DnCheckFacts)" />
   </Target>
   <!-- In every build, also when there was nothing to compile. dncheck compares it with what the facts were made from: MSBuild goes by dates only. -->
-  <Target Name="DnCheckSay" AfterTargets="CoreCompile" DependsOnTargets="$(DnCheckCommandLine)">
+  <Target Name="DnCheckSay" AfterTargets="CoreCompile" DependsOnTargets="$(DnCheckCommandLine)" Condition="'$(DnCheckRun)' != ''">
     <WriteLinesToFile File="$(DnCheckRun)/$([System.Guid]::NewGuid()).project" Lines="project=$(MSBuildProjectFullPath);language=$(Language);test=$(IsTestProject);sdk=$(NETCoreSdkVersion);step=$(CSharpCoreTargetsPath);@(ProjectReference->'refers=%(FullPath)');facts=$(DnCheckFacts);start=$(DnCheckStart);@(DnCheckArgument->'argument=%(Identity)')" />
   </Target>
 </Project>

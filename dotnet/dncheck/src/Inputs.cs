@@ -28,6 +28,7 @@ internal sealed class Inputs
     private Inputs(string folder, IEnumerable<string> arguments)
     {
         this.folders = [folder];
+        var named = new List<string>();
         var left = new Queue<string>(arguments);
         while (left.TryDequeue(out var argument))
         {
@@ -44,29 +45,28 @@ internal sealed class Inputs
                 if (Outputs.Contains(name)) continue;
                 if (name is "lib" or "libpath" or "libpaths") this.folders.AddRange(value.Split(',', ';').Select(f => Path.GetFullPath(f, folder)));
                 // `alias=file`, `file,name,public`, `file;file`: whatever is a file counts as one.
-                foreach (var part in value.Split(',', ';').Append(value).Concat(value.Split(',', ';').Select(v => v[(v.IndexOf('=') + 1)..])).Distinct())
-                {
-                    foreach (var file in this.Find(part)) if (name == "ruleset") this.RuleSet(file);
-                }
+                named.AddRange(value.Split(',', ';').Append(value).Concat(value.Split(',', ';').Select(v => v[(v.IndexOf('=') + 1)..])).Distinct());
+                if (name == "ruleset") foreach (var file in this.Find(value)) this.RuleSet(file);
                 this.hasPattern |= name is "recurse" or "additionalfile" && value.AsSpan().ContainsAny('*', '?');
             }
             else
             {
-                this.Find(argument);
+                named.Add(argument);
                 this.hasPattern |= !argument.StartsWith('-') && argument.AsSpan().ContainsAny('*', '?');
             }
         }
+        // Now that every folder is known in which the compiler looks for a library.
+        foreach (var name in named) this.Find(name);
     }
 
     /// <summary>Why these facts do not belong to what is there now. Null when they do.</summary>
     /// <param name="record">What the build said about the project.</param>
-    /// <param name="given">The file with what MSBuild told the analyzer.</param>
+    /// <param name="facts">The facts as they lie on the disk, and read.</param>
     /// <param name="compiled">Whether this very build made the facts.</param>
-    public static string? Difference(ILookup<string, string> record, string given, Sheet sheet, bool compiled)
+    public static string? Difference(ILookup<string, string> record, byte[] facts, Sheet sheet, bool compiled)
     {
         var project = record["project"].First();
         var inputs = new Inputs(Path.GetDirectoryName(project)!, record["argument"]);
-        var arguments = record["argument"].Order(StringComparer.Ordinal).ToList();
         // What the compiler really read: a source by its content, a library by the number that each version of it has.
         var own = Path.GetDirectoryName(record["facts"].First()) + Path.DirectorySeparatorChar;
         foreach (var (how, path, sum) in sheet.Read)
@@ -82,8 +82,8 @@ internal sealed class Inputs
         // Everything else has no such mark, so nobody may have touched it since the compiler began.
         var start = new DateTime(long.Parse(record["start"].First()), DateTimeKind.Utc);
         var sources = sheet.Read.Where(r => r.How.StartsWith("SHA", StringComparison.Ordinal)).Select(r => r.Path).ToHashSet(StringComparer.Ordinal);
-        var all = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', arguments.Append(record["sdk"].First()).Append(Sum(Content, given))
-            .Concat(inputs.files.Order(StringComparer.Ordinal).Select(f => $"{f}|{Sum(Content, f)}")).Append(Convert.ToHexString(SHA256.HashData(sheet.Bytes())))))));
+        var all = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', record["argument"].Append(record["sdk"].First()).Append(Sum(Content, record["facts"].First() + ".given"))
+            .Concat(inputs.files.Order(StringComparer.Ordinal).Select(f => $"{f}|{Sum(Content, f)}")).Append(Convert.ToHexString(SHA256.HashData(facts)))))));
         var of = record["facts"].First() + ".of";
         if (compiled)
         {

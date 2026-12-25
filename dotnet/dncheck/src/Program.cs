@@ -110,8 +110,9 @@ public static class Program
         string? difference;
         try
         {
-            var sheet = Sheet.Load(facts);
-            difference = Inputs.Difference(record, facts + ".given", sheet, compiled);
+            var bytes = File.ReadAllBytes(facts);
+            var sheet = Sheet.Load(new MemoryStream(bytes));
+            difference = Inputs.Difference(record, bytes, sheet, compiled);
             if (difference is null) return (sheet, null);
         }
         catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException or ArgumentException or FormatException or BadImageFormatException)

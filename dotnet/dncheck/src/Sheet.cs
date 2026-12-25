@@ -214,8 +214,6 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
         });
     }
 
-    public static Sheet Load(string path) => Load(new MemoryStream(File.ReadAllBytes(path)));
-
     public static Sheet Load(Stream facts)
     {
         using var from = new BinaryReader(facts);
