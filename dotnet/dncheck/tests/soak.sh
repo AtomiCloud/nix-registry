@@ -103,11 +103,17 @@ project_file() {
   local about="$one"
   pick "${names[@]}" && describe "$one" "$about" && file="$one $about" && aged "src/$one/$one.csproj"
 }
-props() { pick '' '<NoWarn>IDE0022</NoWarn>' '<ImplicitUsings>disable</ImplicitUsings>' '<Nullable>disable</Nullable>' '<MSBuildTreatWarningsAsErrors>true</MSBuildTreatWarningsAsErrors>' '<MSBuildWarningsAsErrors>CS1030</MSBuildWarningsAsErrors>' && settings "$one" && file="$one" && aged Directory.Build.props; }
+props() { pick '' '<NoWarn>IDE0022</NoWarn>' '<ImplicitUsings>disable</ImplicitUsings>' '<Nullable>disable</Nullable>' '<MSBuildTreatWarningsAsErrors>true</MSBuildTreatWarningsAsErrors>' '<MSBuildWarningsAsErrors>CS1030</MSBuildWarningsAsErrors>' && settings "$one" && aged Directory.Build.props && strict "$one"; }
 # What the whole build is told.
 switches() {
   file=Directory.Build.rsp
-  if [ -f "$file" ] && is 2; then rm "$file"; else pick -nologo -warnaserror -warnaserror:CS1030 && echo "$one" >"$file" && aged "$file" && file="$one"; fi
+  if [ -f "$file" ] && is 2; then rm "$file"; else pick -nologo -warnaserror -warnaserror:CS1030 && echo "$one" >"$file" && aged "$file" && strict "$one"; fi
+}
+# A strict setting shows nothing without a warning, and the two seldom meet by chance.
+strict() {
+  local about="$1"
+  if [[ $about == *AsErrors* || $about == -warnaserror* ]] && is 2; then source_file && if [ -f "$file" ]; then echo '#warning later' >>"$file" && about+=" and a warning in $file"; fi; fi
+  file="$about"
 }
 targets() {
   file=Directory.Build.targets
@@ -119,12 +125,13 @@ targets() {
 }
 # Any other file that the compiler or the output folder gets. Without most of them there is no build.
 other_file() {
-  pick data.txt link.txt embed.txt beside.json docs/a.md docs/b.md response.txt more.rsp source.json key.snk app.ico app.manifest inner.ruleset outer.ruleset outer.ruleset
+  pick data.txt link.txt embed.txt beside.json docs/a.md docs/b.md Names.resx Names.resx response.txt more.rsp source.json key.snk app.ico app.manifest inner.ruleset outer.ruleset outer.ruleset
   file="src/App/$one"
   if [ -f "$file" ] && is 2; then rm "$file"; elif is 3; then other_files src/App; else
     case "$file" in
     *inner.ruleset) pick None Warning Error && ruleset "$one" >"$file" ;;
     *.ruleset) pick None Warning Error && ruleset "$one" '<Include Path="inner.ruleset" Action="Default" />' >"$file" ;;
+    *.resx) pick A A B && resx "$one" >"$file" ;;
     *.rsp) rnd 9 && printf '/resource:response.txt\n/define:N%s\n' "$n" >"$file" ;;
     *) rnd 9 && echo "$n" >"$file" ;;
     esac
@@ -192,7 +199,7 @@ mend() {
   done
   sed "s/static int [A-Za-z]*()/static int Two()/" src/Gen/G.cs >"$work/g.txt" && cat "$work/g.txt" >src/Gen/G.cs
   rm -rf src/App/both src/Util/both
-  settings && rm -f Directory.Build.targets Directory.Build.rsp .editorconfig src/App/docs/b.md && other_files src/App
+  settings && rm -f Directory.Build.targets Directory.Build.rsp .editorconfig src/App/docs/b.md src/App/Names.resx && other_files src/App
 }
 
 # answer <folder> <file>: exit code and every line, without what differs between two folders. Warnings come from what was compiled, so not each time.
@@ -219,7 +226,7 @@ for step in $(seq "$steps"); do
   if [ "$code" = 'exit 3' ] && is 2; then mend && did="mend; "; fi
   rnd 3
   for _ in $(seq $((n + 1))); do
-    pick edit edit edit edit comment comment broken away back back move style project_file props switches targets other_file other_file other_sdk two_names two_names shared generated branch branch objects build part kill_one race
+    pick edit edit edit edit comment comment broken away back back move style project_file props switches switches targets other_file other_file other_sdk two_names two_names shared generated branch branch objects build part kill_one race
     action="$one" file=""
     "$action"
     did+="$action $file; "
@@ -238,6 +245,14 @@ for step in $(seq "$steps"); do
   if [ -n "$second" ]; then
     wait "$second"
     agree "$work/cold" "$work/second" || { same=no && { echo 'two at once:' && diff "$work/cold" "$work/second"; } >"$work/why" || true; }
+  fi
+  # Asked again with nothing changed: a warning that was made an error must not be forgotten.
+  # Twice, because the first run stops at the error in Release, the next one at the same error in Debug, and only then there is nothing left to compile.
+  if [ "$(head -n 1 "$work/warm")" = 'exit 3' ]; then
+    for ask in second third; do
+      answer "$PWD" "$work/again"
+      agree "$work/cold" "$work/again" || { same=no && { echo "asked a $ask time:" && diff "$work/cold" "$work/again"; } >"$work/why" || true; }
+    done
   fi
   code="$(head -n 1 "$work/cold")" && codes+="$code"$'\n'
   if is 4; then

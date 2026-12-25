@@ -1590,8 +1590,7 @@ name_with_an_ampersand() {
 
 # A step of the SDK warns when it runs, and it runs only when its file is new. MSBuild can make an error of that, from the start or from now on.
 sdk_step_that_warns_once() {
-  resx() { echo "<root><resheader name=\"resmimetype\"><value>text/microsoft-resx</value></resheader><resheader name=\"version\"><value>2.0</value></resheader><resheader name=\"reader\"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader><resheader name=\"writer\"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader><data name=\"A\"><value>1</value></data><data name=\"$1\"><value>2</value></data></root>" >src/Lib/R.resx; }
-  resx A
+  resx A >src/Lib/R.resx
   green . -c Debug
   echo '-warnaserror' >Directory.Build.rsp
   want 3 MSB3568 . -c Debug
@@ -1600,10 +1599,10 @@ sdk_step_that_warns_once() {
   want 3 MSB3568 . -c Debug
   ! dotnet build "all.$sln" -c Debug -t:Rebuild -v quiet || fail 'a build must be red too'
   want 3 MSB3568 . -c Debug
-  resx B
+  resx B >src/Lib/R.resx
   green . -c Debug
   green . -c Debug
-  resx A
+  resx A >src/Lib/R.resx
   want 3 MSB3568 . -c Debug
   want 3 MSB3568 . -c Debug
   # The usual setting. The SDK hands it on to MSBuild.

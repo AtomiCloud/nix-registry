@@ -82,6 +82,8 @@ key=0024000004800000940000000602000000240000525341310004000001000100f561df277c6c
 bytes() { while read -r -n 2 one && [ -n "$one" ]; do printf '%b' "\\x$one"; done <<<"$1"; }
 icon=0000010001000101000001002000300000001600000028000000010000000200000001002000000000000400000000000000000000000000000000000000ffffffff00000000
 ruleset() { printf '<RuleSet Name="r" ToolsVersion="17.0">%s<Rules AnalyzerId="Microsoft.CodeQuality.Analyzers" RuleNamespace="Microsoft.CodeQuality.Analyzers"><Rule Id="CA2200" Action="%s" /></Rules></RuleSet>' "${2:-}" "$1"; }
+# A file of texts, one with the name A and one with this name. Twice A is a warning of an SDK step, and it comes only when the step has something to do.
+resx() { echo "<root><resheader name=\"resmimetype\"><value>text/microsoft-resx</value></resheader><resheader name=\"version\"><value>2.0</value></resheader><resheader name=\"reader\"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader><resheader name=\"writer\"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader><data name=\"A\"><value>1</value></data><data name=\"$1\"><value>2</value></data></root>"; }
 other_files() { # into this folder
   mkdir -p "$1/docs" && echo text | tee "$1/data.txt" "$1/link.txt" "$1/embed.txt" "$1/beside.json" "$1/docs/a.md" >/dev/null
   echo '/resource:response.txt' >"$1/more.rsp" && echo text >"$1/response.txt" && echo '{}' >"$1/source.json"
