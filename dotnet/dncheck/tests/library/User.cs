@@ -4,6 +4,9 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Handlers;
 using Library;
+using Xunit;
+
+[assembly: AssemblyFixture(typeof(Lib.World))]
 
 namespace Lib;
 
@@ -40,10 +43,12 @@ public class EntityValidator : IValidator<DeadEntity>;
 
 internal class DeadInternalValidator : IValidator<DeadEntity>;
 
-// Nobody gives the library one of these, so it makes them.
+// Nobody gives the library one of these, so it makes them. It gives a Row back, so what is inside a Row is ours to read.
 public class Row
 {
     public string? Name { get; set; }
+
+    public string? Unread { get; set; }
 
     public List<Cell> Cells { get; set; } = [];
 
@@ -57,6 +62,22 @@ public class Row
 public class Cell
 {
     public int Width;
+
+    public int DeadUnreadInCell { get; set; }
+}
+
+public class Listed
+{
+    public int Number { get; set; }
+
+    public int DeadUnreadInList { get; set; }
+}
+
+public class InArray
+{
+    public int Number { get; set; }
+
+    public int DeadUnreadInArray { get; set; }
 }
 
 public class Joined
@@ -114,6 +135,39 @@ public class Watched
 
 public class Fixture;
 
+// The test framework makes a World and sets nothing in it.
+public class World
+{
+    public List<Place> Places { get; } = [];
+
+    public int DeadNeverSet { get; set; }
+}
+
+public class Place
+{
+    public int DeadNeverSetInside { get; set; }
+}
+
+public class Given
+{
+    public int DeadGiven { get; set; }
+}
+
+public class Asserted
+{
+    public int DeadAsserted { get; set; }
+}
+
+public class NotNull
+{
+    public int DeadNotNull { get; set; }
+}
+
+public class Compared
+{
+    public int Number { get; set; }
+}
+
 public class Tests : IClassFixture<Fixture>
 {
     public static IEnumerable<object[]> Cases => [];
@@ -123,6 +177,18 @@ public class Tests : IClassFixture<Fixture>
     [Fact]
     [MemberData("Cases")]
     public void Test() => Used.Run();
+
+    [Fact]
+    [InlineData(typeof(Given))]
+    public void TestOf(Type type)
+    {
+        var world = new World();
+        world.Places.Add(new Place());
+        Console.WriteLine(world.DeadNeverSet + world.Places[0].DeadNeverSetInside);
+        Console.WriteLine($"{type}{Assert.IsType<Asserted>(new Asserted()).GetHashCode()}");
+        Assert.NotNull(new NotNull { DeadNotNull = 1 });
+        Assert.Equivalent(new Compared { Number = 1 }, new Compared { Number = 2 });
+    }
 }
 
 public static class Used
@@ -134,7 +200,9 @@ public static class Used
         var text = JsonSerializer.Serialize(new Sent("a", "b", [new Inner(1)])) + JsonSerializer.Serialize(unclear) + converted;
         Console.WriteLine($"{text} {new Shown("a", new Nested(1))} {new OwnText("a")}");
         var silent = new Silent("a");
-        Console.WriteLine(Rows.Read<Row>("{}"));
+        var row = Rows.Read<Row>("{}")!;
+        Console.WriteLine(row.Name + row.Cells[0].Width);
+        Console.WriteLine(Rows.Read<List<Listed>>("")![0].Number + Rows.Read<InArray[]>("")![0].Number);
         Console.WriteLine(Rows.Join<Joined, int>("", j => j.GetHashCode()));
         Console.WriteLine(Rows.Read("", typeof(ByType)));
         Console.WriteLine(Rows.Write(new Written { Total = 1 }));

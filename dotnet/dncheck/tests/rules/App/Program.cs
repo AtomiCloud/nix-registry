@@ -5,6 +5,7 @@ UseOverridden.Run();
 UseNamed.Run();
 UseDelegates.Run();
 UseGiven.Run();
+UseRefs.Run();
 #if NET10_0_OR_GREATER
 UseField.Run();
 #endif

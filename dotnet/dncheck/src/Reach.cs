@@ -56,13 +56,19 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
     public void Given(IMethodSymbol method, IEnumerable<ExpressionSyntax> values)
     {
         if (!this.LooksAtTypes(method) && !Frameworks.Serializes(method.ContainingType.Name)) return;
-        foreach (var type in values.SelectMany(TypesIn).Select(t => model.GetTypeInfo(t.Type).Type).OfType<ITypeSymbol>()) create(type, Use.Track);
+        foreach (var type in values.SelectMany(TypesIn).Select(t => model.GetTypeInfo(t.Type).Type).OfType<ITypeSymbol>())
+        {
+            if (!Frameworks.IsForTests(method)) create(type, Use.Track);
+            else if (method.MethodKind == MethodKind.Constructor) usage.Add(type, Use.Create | Use.Mention);
+        }
     }
 
     /// <summary>A value that a library takes as `object` can only be looked at by reflection.</summary>
     public void GivenAsObject(IMethodSymbol method, ExpressionSyntax node)
     {
         if (!method.Parameters.Any(IsObject) || !this.LooksAtTypes(method)) return;
+        // `Assert.NotNull(x)` looks at nothing in x, `Assert.Equivalent(x, y)` at everything.
+        if (Frameworks.IsForTests(method) && !method.Name.Contains("Equivalent", StringComparison.Ordinal)) return;
         var arguments = model.GetOperation(node) switch
         {
             IInvocationOperation call => call.Arguments,

@@ -90,11 +90,11 @@ internal sealed class DeadCode
     private void ByFramework(TypeSheet type, Dictionary<string, TypeSheet> types)
     {
         if (type.Scans.Any(s => this.Has(Frameworks.Scan(type.Self.Id.Split('|')[0], s), Use.Call))) this.Add(type.Self.Id, Use.Create | Use.Mention);
-        var use = (this.Has(type.Self.Id, Use.Fill) ? Use.Write | Use.Framework : Use.None) | (this.Has(type.Self.Id, Use.Track) ? Use.Write | Use.Read | Use.Framework : Use.None);
+        var use = (this.Has(type.Self.Id, Use.Fill | Use.Give) ? Use.Write | Use.Framework : Use.None) | (this.Has(type.Self.Id, Use.Track) ? Use.Write | Use.Read | Use.Framework : Use.None);
         if (use == Use.None) return;
         for (var t = type; t is not null; t = t.Base is { } b ? types.GetValueOrDefault(this.Known(b)) : null)
         {
-            foreach (var member in t.Members.Where(m => !m.Is.HasFlag(Is.Static)).Where(m => m.Kind == Kind.Property || (m.Kind == Kind.Field && m.Is.HasFlag(Is.Public) && (use & Use.Read) != 0))) this.Add(member.Id, use);
+            foreach (var member in t.Members.Where(m => !m.Is.HasFlag(Is.Static)).Where(m => m.Kind == Kind.Property || (m.Kind == Kind.Field && m.Is.HasFlag(Is.Public) && this.Has(type.Self.Id, Use.Track | Use.Give)))) this.Add(member.Id, use);
         }
     }
 
@@ -224,13 +224,13 @@ internal sealed class DeadCode
 
             case Kind.Field:
                 if (used == Use.None) this.Found($"UnusedMember.{scope}", member.Place, $"Field '{member.Name}' is never used");
-                else if ((used & Use.Read) == 0) this.Found($"NotAccessedField.{scope}", member.Place, $"Field '{member.Name}' is assigned but never read");
+                else if ((used & (Use.Read | Use.Named)) == 0) this.Found($"NotAccessedField.{scope}", member.Place, $"Field '{member.Name}' is assigned but never read");
                 else if ((used & Use.Write) == 0 && !member.Is.HasFlag(Is.Const) && !member.Is.HasFlag(Is.Initialized))
                     this.Found($"UnassignedField.{scope}", member.Place, $"Field '{member.Name}' is never assigned");
                 break;
 
             case Kind.Event:
-                if (!isContract && (used & Use.Subscribe) == 0) this.Found($"EventNeverSubscribedTo.{scope}", member.Place, $"Event '{member.Name}' is never subscribed to");
+                if (!isContract && (used & (Use.Subscribe | Use.Named)) == 0) this.Found($"EventNeverSubscribedTo.{scope}", member.Place, $"Event '{member.Name}' is never subscribed to");
                 break;
         }
     }
@@ -247,7 +247,7 @@ internal sealed class DeadCode
     private void CheckAccessors(Member property, string scope)
     {
         bool IsUsed(Use use) => this.Bodies(property.Id).Any(b => this.Has(b, use));
-        if (!IsUsed(Use.Read | Use.Write)) return;
+        if (!IsUsed(Use.Read | Use.Write) || IsUsed(Use.Named)) return;
         if (property.Is.HasFlag(Is.Auto))
         {
             if (property.Is.HasFlag(Is.Getter) && !IsUsed(Use.Read)) this.Found($"UnusedAutoPropertyAccessor.{scope}", property.Place, $"Getter of '{property.Name}' is never used");
@@ -267,7 +267,7 @@ internal sealed class DeadCode
         {
             var parameter = method.Parameters[i];
             if (parameter.Name.Trim('_').Length == 0) continue;
-            if (bodies.All(b => b.Parameters.Count > i && !this.Has(b.Parameters[i].Id, Use.Read | Use.Write)))
+            if (bodies.All(b => b.Parameters.Count > i && !this.Has(b.Parameters[i].Id, Use.Read | Use.Write | Use.Named)))
                 this.Found($"UnusedParameter.{scope}", parameter.Place, $"Parameter '{parameter.Name}' is never used");
         }
     }
@@ -293,7 +293,7 @@ internal sealed class DeadCode
             if (used == Use.None) this.Found("UnusedParameter.Local", member.Place, $"Lambda parameter '{member.Name}' is never used");
         }
         else if (used == Use.None) this.Found("UnusedVariable", member.Place, $"Local variable '{member.Name}' is never used");
-        else if ((used & Use.Read) == 0) this.Found("NotAccessedVariable", member.Place, $"Local variable '{member.Name}' is assigned but never read");
+        else if ((used & (Use.Read | Use.Named)) == 0) this.Found("NotAccessedVariable", member.Place, $"Local variable '{member.Name}' is assigned but never read");
     }
 
     private static string Scope(Member member) => member.Is.HasFlag(Is.Private) ? "Local" : "Global";

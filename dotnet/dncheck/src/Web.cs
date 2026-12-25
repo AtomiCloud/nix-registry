@@ -87,7 +87,7 @@ internal sealed class Web(Compilation compilation)
 
     public static bool IsHub(INamedTypeSymbol type) => Derives(type, "Hub");
 
-    public static bool IsComponent(INamedTypeSymbol type) => type.AllInterfaces.Any(i => Is(i, "IComponent"));
+    public static bool IsComponent(ITypeSymbol type) => type.AllInterfaces.Any(i => Is(i, "IComponent"));
 
     /// <summary>The result writes out the value that it is made with.</summary>
     public static bool IsResult(INamedTypeSymbol type) => Derives(type, "ObjectResult") || Derives(type, "JsonResult");

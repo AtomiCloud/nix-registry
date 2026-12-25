@@ -68,13 +68,14 @@ The names are JetBrains' own, so filters and `// ReSharper disable` comments kee
 
 Where it differs from JetBrains on purpose:
 
-- What a serializer, a log line or a framework uses counts as used: see below. JetBrains does not know most of it. In a web service that is about half of what JetBrains names, and it is all of one of these kinds:
+- What a serializer, a log line or a framework uses counts as used: see below. JetBrains does not know most of it. In a web service that is about half of what JetBrains names, and it is of these kinds:
   what a response holds, what a request or somebody else's JSON fills, a validator that a scan finds, a class that a library makes for a type argument, and a record that is written to the log.
-  The other way round there was nothing: whatever dncheck named in its look at everything, JetBrains named too.
-- One place, one finding. A property that is only used through its implementations is named once, and its accessors are not named as well.
+- Milder than JetBrains: in the type that *you* name in `DeserializeObject<Row>(text)`, and in what it inherits, a property that nobody reads is not reported. The same goes for a type that a library gets as `typeof(Row)` or as an `object`, as in `new XmlSerializer(typeof(Row))` and `configuration.Bind(row)`.
+  JetBrains reports these, except for `System.Text.Json`.
+- One place, one finding. A property that is only used through its implementations is named once, and its accessors are not named as well. Of a class that nobody creates the constructors are not named as well.
 - Not covered: `UnusedTupleComponentInReturnValue` and `UnusedAnonymousMethodSignature`.
 
-As in JetBrains, a method that is given to somebody as a delegate can have unused parameters: the delegate says which there are. And `nameof(x)` is a use of x.
+As in JetBrains, a method that is given to somebody as a delegate can have unused parameters: the delegate says which there are. And `nameof(x)` is a use of x, except that a positional property must also be read.
 
 `--production 'App*/*.csproj'` (repeatable) names the production projects. Without it,
 every project that is not a test project counts. A pattern that matches nothing is an error.
@@ -83,7 +84,8 @@ every project that is not a test project counts. A pattern that matches nothing 
 
 Code that only a library reaches is not reported where a call in your code hands it over. dncheck knows no package by name. It goes by what the library's method says about itself:
 
-- **it makes one**: a type argument that no argument brings along, as in `DeserializeObject<Row>(text)`, `Query<Row>(sql)` or `Map<Target>(source)`, or `typeof(Row)` given to it. The type counts as created, and its public properties and fields as set and read, and so do the types inside it.
+- **it makes one**: a type argument that no argument brings along, as in `DeserializeObject<Row>(text)`, `Query<Row>(sql)` or `Map<Target>(source)`, or `typeof(Row)` given to it. The type counts as created, and its public properties and fields as set, and so do the types inside it.
+  They count as read as well, with one exception: when the library gives back what it made, as `DeserializeObject` and `Query` do, the types *inside* `Row` are yours to read, and so is `Row` in `DeserializeObject<List<Row>>`. A property there that nobody reads is reported, as in JetBrains.
   Of .NET's own methods only those count that .NET marks as using reflection, such as `Configuration.Get<Options>()`. `Enumerable.Empty<Row>()` creates nothing;
 - **it looks at one**: a value that it takes as `object`. Its public properties count as read;
 - **it searches one of your assemblies**, as in `RegisterServicesFromAssembly(typeof(Program).Assembly)`: your classes that implement an interface or extend a class of that library count as created, unless the call has a filter.
@@ -102,7 +104,7 @@ By name dncheck knows .NET, ASP.NET Core and a few conventions:
   Used are: controllers and their actions, page models and their `OnGet`, `OnPostAsync` and so on, view components, tag helpers, components with a route,
   hubs given to `MapHub`, middleware given to `UseMiddleware`, services given to the container; what they take from a request, and what they answer with;
   and properties with `[BindProperty]`, `[Parameter]`, `[Inject]` and the like. A helper method, a hub that nothing maps or a service that nothing adds is still reported;
-- xUnit fixtures, and the member that `[MemberData("Name")]` names;
+- what an attribute of a test framework names, such as `[assembly: AssemblyFixture(typeof(World))]`, and xUnit's `IClassFixture<World>`: the framework makes one, and sets and reads nothing in it. Also the member that `[MemberData("Name")]` names;
 - the fields of a struct with `[InlineArray]` or `[StructLayout]`, and what `[DebuggerDisplay]` shows.
 
 Dead code inside a `.razor` or `.cshtml` file is not reported, but what these files use counts. When the type cannot be told, the finding stays. A use in a test never hides a finding about production.

@@ -50,6 +50,10 @@ internal static class Frameworks
     /// <summary>The attribute names a member in a string, and the test framework reads it.</summary>
     public static bool NamesMember(string attribute) => attribute is "MemberDataAttribute" or "TestCaseSourceAttribute" or "ValueSourceAttribute" or "DynamicDataAttribute";
 
+    /// <summary>A test framework creates what an attribute names. It sets and reads nothing in it, and its methods make nothing.</summary>
+    public static bool IsForTests(Microsoft.CodeAnalysis.ISymbol symbol) =>
+        symbol.ContainingNamespace?.ToDisplayString() is { } name && new[] { "Xunit", "NUnit", "TUnit", "Microsoft.VisualStudio.TestTools" }.Any(f => name == f || name.StartsWith(f + ".", StringComparison.Ordinal));
+
     /// <summary>The test framework creates the type argument.</summary>
     public static bool IsFixture(string type) => type is "IClassFixture" or "ICollectionFixture" or "IAssemblyFixture";
 }

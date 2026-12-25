@@ -25,6 +25,12 @@ internal enum Use
 
     /// <summary>On a type: a library sets and reads every property and public field that an object of it has.</summary>
     Track = 1024,
+
+    /// <summary>`nameof(x)`: x is meant as a whole. No value goes in or out.</summary>
+    Named = 2048,
+
+    /// <summary>On a type: a library sets every property and public field and gives the object to our code, which has to read them.</summary>
+    Give = 4096,
 }
 
 /// <summary>What the rules need to know about a declaration.</summary>

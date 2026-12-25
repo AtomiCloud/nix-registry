@@ -711,7 +711,7 @@ style_error_in_an_edit() {
 
 # What a library does with a type counts only when a call provably hands it over.
 libraries() {
-  mkdir library && project library/Library.csproj '' && cp "$here/library/Library.cs" library/
+  mkdir library && project library/Library.csproj '' && cp "$here/library/Library.cs" "$here/library/Testing.cs" library/
   dotnet build library -c Release -o library/out -v quiet
   mkdir handlers && project handlers/Handlers.csproj '' && cp "$here/library/Handlers.cs" handlers/
   dotnet build handlers -c Release -o library/out -v quiet

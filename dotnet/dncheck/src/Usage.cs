@@ -66,7 +66,7 @@ internal sealed class Usage
         private readonly SemanticModel model;
         private readonly Reach reach;
         private readonly Stack<ISymbol> inside = new();
-        private readonly HashSet<(string Type, Use How)> frameworkTypes = [];
+        private readonly HashSet<(string Type, Use How, Use Inside)> frameworkTypes = [];
 
         public Walker(Usage usage, Names names, SemanticModel model)
             : base(SyntaxWalkerDepth.Node)
@@ -178,18 +178,20 @@ internal sealed class Usage
         }
 
         // From outside data, with all that the data can hold.
-        private void CreatedByFramework(ITypeSymbol type, Use how)
+        private void CreatedByFramework(ITypeSymbol type, Use how, Use inside)
         {
-            if (type is IArrayTypeSymbol array) this.CreatedByFramework(array.ElementType, how);
+            if (type is IArrayTypeSymbol array) this.CreatedByFramework(array.ElementType, inside, inside);
             if (type is not INamedTypeSymbol named) return;
-            foreach (var argument in named.TypeArguments) this.CreatedByFramework(argument, how);
-            if (this.names.Of(named) is not { } name || !this.frameworkTypes.Add((name, how))) return;
+            foreach (var argument in named.TypeArguments) this.CreatedByFramework(argument, inside, inside);
+            if (this.names.Of(named) is not { } name || !this.frameworkTypes.Add((name, how, inside))) return;
             this.usage.Add(named, Use.Create | Use.Mention | how);
             for (var t = named; t is not null && this.names.IsOurs(t); t = t.BaseType)
             {
-                foreach (var property in t.GetMembers().OfType<IPropertySymbol>().Where(p => p is { IsStatic: false, DeclaredAccessibility: Accessibility.Public })) this.CreatedByFramework(property.Type, how);
+                foreach (var property in t.GetMembers().OfType<IPropertySymbol>().Where(p => p is { IsStatic: false, DeclaredAccessibility: Accessibility.Public })) this.CreatedByFramework(property.Type, inside, inside);
             }
         }
+
+        private void CreatedByFramework(ITypeSymbol type, Use how) => this.CreatedByFramework(type, how, how);
 
         // .NET marks type parameters whose constructors or members a framework reaches by reflection
         // (dependency injection, options, EF Core's DbSet). Follow those marks instead of a list of this.names.
@@ -203,16 +205,17 @@ internal sealed class Usage
             };
             for (var i = 0; i < parameters.Length && i < arguments.Length; i++)
             {
-                if (arguments[i] is not INamedTypeSymbol argument) continue;
                 var marks = parameters[i].GetAttributes()
                     .Where(a => a.AttributeClass?.Name == "DynamicallyAccessedMembersAttribute" && a.ConstructorArguments.Length == 1)
                     .Select(a => Convert.ToInt32(a.ConstructorArguments[0].Value, System.Globalization.CultureInfo.InvariantCulture)).FirstOrDefault();
                 const int Constructors = 0x1 | 0x3 | 0x4, Methods = 0x8, Properties = 0x200;
                 // A mark on the parameter says all, unless one on the method says that there is more.
                 var makes = symbol is IMethodSymbol made && (marks == 0 || Libraries.Reflects(made)) && this.usage.libraries.Makes(made.ReducedFrom ?? made.OriginalDefinition, parameters[i]);
+                // What the library gives back, our code has to read. As in JetBrains that goes for the types inside, and the one that is named counts as read.
+                var inside = symbol is IMethodSymbol { ReducedFrom: var reduced } giving && Libraries.HandsOut(reduced ?? giving.OriginalDefinition, parameters[i]) ? Use.Give : Use.Track;
+                if (makes && !Web.IsComponent(arguments[i])) this.CreatedByFramework(arguments[i], Use.Track, inside);
                 if (symbol is IMethodSymbol { ContainingType.Name: "FilterCollection" }) marks |= Constructors;
-                if ((marks & Constructors) == 0 && !parameters[i].HasConstructorConstraint && !makes) continue;
-                if (makes && !Web.IsComponent(argument)) this.CreatedByFramework(argument, Use.Track);
+                if (arguments[i] is not INamedTypeSymbol argument || ((marks & Constructors) == 0 && !parameters[i].HasConstructorConstraint && !makes)) continue;
                 if (!this.names.IsOurs(argument)) continue;
                 // Blazor creates it and sets what has an attribute for that, but calls none of its methods.
                 if (Web.IsComponent(argument))
@@ -586,9 +589,11 @@ internal sealed class Usage
             var info = this.model.GetSymbolInfo(node);
             var use = Access(node);
             if (info.Symbol is IParameterSymbol parameter && PassedToItself(node, parameter)) use = Use.Mention;
-            if (info.Symbol is IPropertySymbol && (use & Use.Write) != 0 && Unwrap(node).Parent is PostfixUnaryExpressionSyntax or PrefixUnaryExpressionSyntax) use |= Use.Read;
-            // What is named here is meant as a whole.
-            if (IsNameOf(node)) use = Use.Mention | Use.Read | (info.Symbol is IPropertySymbol ? Use.Write : info.Symbol is IEventSymbol ? Use.Subscribe : Use.None);
+            // `x.P++` and `x.P += 1` call the getter.
+            if (info.Symbol is IPropertySymbol && (use & Use.Write) != 0 && Unwrap(node).Parent is PostfixUnaryExpressionSyntax or PrefixUnaryExpressionSyntax or AssignmentExpressionSyntax { RawKind: not (int)SyntaxKind.SimpleAssignmentExpression }) use |= Use.Read;
+            // To write to one of these changes what it refers to.
+            if (info.Symbol is ILocalSymbol { IsRef: true } or IFieldSymbol { RefKind: not RefKind.None } && (use & Use.Write) != 0) use |= Use.Read;
+            if (IsNameOf(node)) use = Use.Mention | Use.Named;
             else if (info.Symbol is IMethodSymbol && Unwrap(node) is var given && (given.Parent as InvocationExpressionSyntax)?.Expression != given) use |= Use.Subscribe;
             if (info.Symbol is { } symbol) this.Record(symbol, use);
             else foreach (var candidate in info.CandidateSymbols) this.Record(candidate, use | Use.Read | Use.ResultUsed | Use.Create);

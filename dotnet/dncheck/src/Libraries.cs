@@ -29,8 +29,17 @@ internal sealed class Libraries(Compilation compilation, Names names)
     /// <param name="method">As it is declared, with the `this` of an extension method.</param>
     public bool Makes(IMethodSymbol method, ITypeParameterSymbol of)
     {
+        if (Frameworks.IsForTests(method)) return false;
         if (Reflects(method)) return !method.Parameters.Any(p => IsValue(p.Type, of));
         return this.IsPackage(method.ContainingAssembly) && !method.Parameters.Any(p => Carries(p.Type, of));
+    }
+
+    /// <summary>Whether it gives back what it has made: one, or many in a collection of .NET. Then the caller is the one to read it.</summary>
+    public static bool HandsOut(IMethodSymbol method, ITypeParameterSymbol of)
+    {
+        var type = method.ReturnType;
+        while (type is INamedTypeSymbol { Name: "Task" or "ValueTask" or "Nullable", TypeArguments: [var inner] }) type = inner;
+        return IsValue(type, of) && (type is not INamedTypeSymbol many || many.ContainingNamespace.ToDisplayString().StartsWith("System", StringComparison.Ordinal));
     }
 
     // One of them, or many.
