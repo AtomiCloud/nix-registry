@@ -39,6 +39,7 @@ code() { # <project> <class>
   if [ "$1" = Lib ] && is 3; then body+="    public static int G() => Made.Two();"$'\n'; fi
   if [ "$1" = App ] && is 3; then body+="    public static int T() { try { return 1; } catch (System.Exception e) { throw e; } }"$'\n'; fi
   if is 6; then echo "using System.Text;"; fi
+  if is 8; then echo "#warning later"; fi
   if is 25; then line=internal; else line=public; fi
   printf 'namespace %s;\n\n%s static class %s\n{\n%s}\n' "$1" "$line" "$2" "$body"
 }
@@ -102,7 +103,12 @@ project_file() {
   local about="$one"
   pick "${names[@]}" && describe "$one" "$about" && file="$one $about" && aged "src/$one/$one.csproj"
 }
-props() { pick '' '<NoWarn>IDE0022</NoWarn>' '<ImplicitUsings>disable</ImplicitUsings>' '<Nullable>disable</Nullable>' && settings "$one" && file="$one" && aged Directory.Build.props; }
+props() { pick '' '<NoWarn>IDE0022</NoWarn>' '<ImplicitUsings>disable</ImplicitUsings>' '<Nullable>disable</Nullable>' '<MSBuildTreatWarningsAsErrors>true</MSBuildTreatWarningsAsErrors>' '<MSBuildWarningsAsErrors>CS1030</MSBuildWarningsAsErrors>' && settings "$one" && file="$one" && aged Directory.Build.props; }
+# What the whole build is told.
+switches() {
+  file=Directory.Build.rsp
+  if [ -f "$file" ] && is 2; then rm "$file"; else pick -nologo -warnaserror -warnaserror:CS1030 && echo "$one" >"$file" && aged "$file" && file="$one"; fi
+}
 targets() {
   file=Directory.Build.targets
   if [ -f "$file" ] && is 2; then rm "$file"; else
@@ -186,7 +192,7 @@ mend() {
   done
   sed "s/static int [A-Za-z]*()/static int Two()/" src/Gen/G.cs >"$work/g.txt" && cat "$work/g.txt" >src/Gen/G.cs
   rm -rf src/App/both src/Util/both
-  settings && rm -f Directory.Build.targets .editorconfig src/App/docs/b.md && other_files src/App
+  settings && rm -f Directory.Build.targets Directory.Build.rsp .editorconfig src/App/docs/b.md && other_files src/App
 }
 
 # answer <folder> <file>: exit code and every line, without what differs between two folders. Warnings come from what was compiled, so not each time.
@@ -207,7 +213,7 @@ for step in $(seq "$steps"); do
   if [ "$code" = 'exit 3' ] && is 2; then mend && did="mend; "; fi
   rnd 3
   for _ in $(seq $((n + 1))); do
-    pick edit edit edit edit comment comment broken away back back move style project_file props targets other_file other_file other_sdk two_names two_names shared generated branch branch objects build part kill_one race
+    pick edit edit edit edit comment comment broken away back back move style project_file props switches targets other_file other_file other_sdk two_names two_names shared generated branch branch objects build part kill_one race
     action="$one" file=""
     "$action"
     did+="$action $file; "

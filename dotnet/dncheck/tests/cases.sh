@@ -1506,6 +1506,75 @@ library_in_a_response_file() {
   want 3 'build failed' .
 }
 
+# The compile passes, and only then MSBuild makes an error of its warning. Nothing is compiled when one asks again, so nothing warns again.
+warning_that_msbuild_makes_an_error() {
+  local each
+  warned
+  for each in '<MSBuildTreatWarningsAsErrors>true</MSBuildTreatWarningsAsErrors>' '<MSBuildWarningsAsErrors>CS1030</MSBuildWarningsAsErrors>'; do
+    settings "$each"
+    want 3 'build failed' . -c Debug
+    want 3 'build failed' . -c Debug
+    want 3 'build failed' .
+  done
+  settings
+  green
+}
+
+# The same from settings that are no reason for MSBuild to compile again.
+old_setting_that_makes_an_error() {
+  warned
+  green . -c Debug
+  settings '<MSBuildTreatWarningsAsErrors>true</MSBuildTreatWarningsAsErrors>'
+  old Directory.Build.props
+  want 3 'build failed' . -c Debug
+  settings
+  green . -c Debug
+  echo '-warnaserror' >Directory.Build.rsp
+  want 3 'build failed' . -c Debug
+  want 3 'build failed' . -c Debug
+  rm Directory.Build.rsp
+  green . -c Debug
+  echo "@$(native "$PWD/more.rsp")" >Directory.Build.rsp && echo '-nologo' >more.rsp
+  green . -c Debug
+  echo '-warnaserror:CS1030' >more.rsp
+  old more.rsp
+  want 3 'build failed' . -c Debug
+}
+
+# dncheck is killed when the facts are there, and the build has not failed yet.
+killed_before_the_build_failed() {
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  project src/Lib/Lib.csproj '' '</ItemGroup><Target Name="Slow" AfterTargets="CoreCompile"><Exec Command="sleep 5" /></Target><ItemGroup>'
+  warned
+  green . -c Debug
+  settings '<MSBuildTreatWarningsAsErrors>true</MSBuildTreatWarningsAsErrors>'
+  since
+  "${dncheck[@]}" . -c Debug >"$out.killed" 2>&1 &
+  local left=600
+  until [ -n "$(find src/Lib/obj -name Lib.dncheck -newer "$out.since")" ] || [ "$((left -= 1))" -eq 0 ]; do sleep 0.1; done
+  kill -9 $! && ! wait $!
+  sleep 8
+  want 3 'build failed' . -c Debug
+}
+
+# Nobody can tell whose code is in that file, so what it uses would be called unused.
+library_of_another_project() {
+  dotnet build src/Lib -c Release -v quiet && dotnet build src/Lib -c Debug -v quiet
+  # shellcheck disable=SC2016 # MSBuild reads the variable
+  project src/App/App.csproj '<OutputType>Exe</OutputType>' '<Reference Include="Lib"><HintPath>../Lib/bin/$(Configuration)/'"$net"'/Lib.dll</HintPath></Reference>'
+  want 2 'src/App/App.csproj .*Lib.dll' .
+  green . --lint
+}
+
+# A solution file is XML, or it is not.
+name_with_an_ampersand() {
+  mv src/Lib 'src/Li&b' && project src/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../Li&amp;b/Lib.csproj" />'
+  if [ "$sln" = slnx ]; then solution all src/App/App.csproj 'src/Li&amp;b/Lib.csproj'; else solution all src/App/App.csproj 'src/Li&b/Lib.csproj'; fi
+  green
+  dead 'src/Li&b/Dead.cs' Lib Dead
+  want 1 "'Dead' is never used" .
+}
+
 all="skipped_folder file_outside_root settings_outside_root solution_elsewhere project_left_out project_not_in_solution
 no_reference_assembly generator_edit generator_gives_nothing sees_a_moved_file sees_a_deleted_file
 sees_an_import two_questions failed_compile_keeps_no_log failed_build_keeps_no_log own_error_log analyzers_off links
@@ -1518,7 +1587,8 @@ all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_hand
 file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code
 switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
-old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file"
+old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file
+warning_that_msbuild_makes_an_error old_setting_that_makes_an_error killed_before_the_build_failed library_of_another_project name_with_an_ampersand"
 failed=0
 batch=()
 finish() {

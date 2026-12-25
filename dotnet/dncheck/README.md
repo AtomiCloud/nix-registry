@@ -35,7 +35,7 @@ another way, or the repository brings its own compiler (`Microsoft.Net.Compilers
 1. `dncheck` runs `dotnet build` with `build/dncheck.targets` attached. The repository needs no setup.
 2. Inside the compiler, the analyzer runs the SDK's own style rules, and writes down what the project declares and uses. That goes to `obj/…/<project>.dncheck`.
    It reports nothing, so the assembly is the same, byte for byte.
-3. MSBuild asks for that file as it asks for the assembly: missing or old means compile. It is kept only after a compile that passed.
+3. MSBuild asks for that file as it asks for the assembly: missing or old means compile. Its facts count only after the whole build has passed, to its end: a warning can become an error after the compiler is done.
 4. MSBuild goes by dates, and a file can come with an old one. So dncheck asks for the full command line of every project, also of those with nothing to compile, and compares the content of
    every file on it with what the facts were made from. The facts also hold the checksum of each source, and the version of each library, that the compiler really read.
    When anything differs, they are thrown away and that project is compiled again. If that does not help, the answer is exit code 2, never "clean".
@@ -48,9 +48,11 @@ A rule that the project itself makes an error (`EnforceCodeStyleInBuild`, `Treat
 ## What it cannot see
 
 - **What other build steps read.** A step of your own, the copying, `.resx` files and NuGet go by dates, as in every `dotnet build` that does not start from nothing. If such a file changes and keeps an old date,
-  dncheck and `dotnet build` both miss it until `obj` and `bin` are gone. CI starts from nothing, so it sees it.
+  dncheck and `dotnet build` both miss it until `obj` and `bin` are gone. The same goes for a step of your own with `Inputs` and `Outputs` whose warning MSBuild makes an error (`MSBuildTreatWarningsAsErrors`, `-warnaserror`):
+  it warns once, so the build is red once, and the next one passes. CI starts from nothing, so it sees both.
 - **A file that a rule or a source generator opens by itself**, and not as one of the `AdditionalFiles`: the compiler cannot say which.
 - **A repository that switches analyzers off** (`RunAnalyzers`, `RunAnalyzersDuringBuild`): dncheck is one, so it stops with exit code 2 and does not switch them on. `Condition="'$(DnCheckRun)' == ''"` on that setting leaves them on for dncheck only.
+- **Whose code is in a file.** A project that uses the assembly of another one by its path, not by a `ProjectReference`, is exit code 2 when that path is the other project's `bin`. A copy elsewhere is taken for a library, and then what only this copy's user needs is called unused.
 - **Two builds into one `obj` folder** in one run, such as two target frameworks: exit code 2.
 - **A project outside the solution** that uses its code. Without a solution, a project that takes MSBuild's `CustomAfterDirectoryBuildTargets` for itself is missed when no other project refers to it.
 

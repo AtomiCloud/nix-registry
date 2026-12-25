@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Enumeration;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -42,7 +43,7 @@ public static class Program
                 {
                     // Facts of something else are thrown away, and then MSBuild compiles again. A compiler that goes on running remembers libraries by their dates, so not by that one.
                     var passed = Build(options, configuration, run.FullName, round > 1);
-                    var (found, others, refusal) = Read(options, run);
+                    var (found, others, refusal) = Read(options, run, passed);
                     if (others.Count > 0 && round < 3) continue;
                     if (!passed) return Say($"❌ The {configuration} build failed, so nothing was checked.", Broken);
                     if (refusal is not null) return Say($"❌ Could not check: {refusal}", Unchecked);
@@ -75,9 +76,10 @@ public static class Program
     }
 
     /// <summary>The facts of every project that was built, the projects whose facts belong to something else, and what no other build can mend.</summary>
-    private static (List<(ILookup<string, string>, Sheet)> Facts, List<string> Others, string? Refusal) Read(Options options, DirectoryInfo run)
+    private static (List<(ILookup<string, string>, Sheet)> Facts, List<string> Others, string? Refusal) Read(Options options, DirectoryInfo run, bool passed)
     {
         Inputs.Forget();
+        var switches = Inputs.Switches(options.Root);
         var compiled = run.EnumerateFiles("*.compiled").SelectMany(f => File.ReadLines(f.FullName)).ToHashSet(StringComparer.Ordinal);
         var records = run.EnumerateFiles("*.project").Select(f => About.Lines(File.ReadLines(f.FullName))).OrderBy(r => r["project"].First(), StringComparer.Ordinal).ToList();
         string Name(ILookup<string, string> record) => Shown(options.Root, record["project"].First());
@@ -88,7 +90,10 @@ public static class Program
         if (records.FirstOrDefault(r => !Steps.GetOrAdd(r["step"].First(), IsKnown)) is { } strange) return ([], [], $"{Name(strange)} compiles with {strange["step"].First()}, and this dncheck was made for another SDK.");
         if (records.GroupBy(r => r["facts"].First(), StringComparer.Ordinal).FirstOrDefault(g => g.Select(r => string.Join('\n', r["argument"])).Distinct().Count() > 1) is { } twice) return ([], [], $"{Name(twice.First())} is built in more than one way into the same folder, {Path.GetDirectoryName(twice.Key)}.");
 
-        var read = records.DistinctBy(r => r["facts"].First()).AsParallel().AsOrdered().Select(r => (Of: r, Facts: Load(r, compiled.Contains(r["facts"].First())))).ToList();
+        if (options.DeadCode && records.SelectMany(r => r["library"].Select(l => (By: r, Library: l, Of: records.Find(o => IsFrom(o, l) && o["project"].First() != r["project"].First())))).FirstOrDefault(l => l.Of is not null) is { Of: not null } file)
+            return ([], [], $"{Name(file.By)} uses the file {Shown(options.Root, file.Library)}, and {Name(file.Of)} makes it. Please refer to that project: a file does not say whose code it is, so what is used in it would be called unused.");
+
+        var read = records.DistinctBy(r => r["facts"].First()).AsParallel().AsOrdered().Select(r => (Of: r, Facts: Load(r, switches, compiled.Contains(r["facts"].First()), passed))).ToList();
         var others = read.Where(r => r.Facts.Difference is not null).Select(r => $"   {Name(r.Of)}: {r.Facts.Difference}").ToList();
         // Those that the solution leaves out, and those that use our way in for themselves.
         var known = records.Select(r => r["project"].First()).ToHashSet(StringComparer.Ordinal);
@@ -97,6 +102,8 @@ public static class Program
             silent.Count > 0 ? $"{string.Join(", ", silent)} left no facts. All that the solution names must be built." : records.Count == 0 ? "no project was built." : null);
     }
 
+    private static bool IsFrom(ILookup<string, string> project, string library) => project["output"].First().Split('|') is [var folder, var name] && library.StartsWith(folder, StringComparison.Ordinal) && Path.GetFileName(library) == name;
+
     // These cannot use C# code.
     private static readonly HashSet<string> CannotUse = new(StringComparer.OrdinalIgnoreCase) { ".esproj", ".dcproj", ".sqlproj", ".wixproj", ".shproj" };
 
@@ -104,7 +111,7 @@ public static class Program
 
     private static bool IsKnown(string step) => File.ReadAllText(step).Contains(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "build", "step.txt")).Trim(), StringComparison.Ordinal);
 
-    private static (Sheet? Sheet, string? Difference) Load(ILookup<string, string> record, bool compiled)
+    private static (Sheet? Sheet, string? Difference) Load(ILookup<string, string> record, string switches, bool compiled, bool passed)
     {
         var facts = record["facts"].First();
         string? difference;
@@ -112,8 +119,9 @@ public static class Program
         {
             var bytes = File.ReadAllBytes(facts);
             var sheet = Sheet.Load(new MemoryStream(bytes));
-            difference = Inputs.Difference(record, bytes, sheet, compiled);
-            if (difference is null) return (sheet, null);
+            difference = Inputs.Difference(record, switches, bytes, sheet, compiled, passed);
+            // The compiler gives a warning once, and MSBuild can make an error of it later. So what a build that failed has compiled is compiled again.
+            if (difference is null && (passed || !compiled)) return (sheet, null);
         }
         catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException or ArgumentException or FormatException or BadImageFormatException)
         {
@@ -160,7 +168,7 @@ public static class Program
     }
 
     /// <summary>Every project that a solution file names.</summary>
-    private static IEnumerable<string> Named(string? solution) => solution is null ? [] : Regex.Matches(File.ReadAllText(solution), "\"([^\"]+\\.\\w+proj)\"")
+    private static IEnumerable<string> Named(string? solution) => solution is null ? [] : Regex.Matches(Path.GetExtension(solution) is ".sln" or ".slnf" ? File.ReadAllText(solution) : WebUtility.HtmlDecode(File.ReadAllText(solution)), "\"([^\"]+\\.\\w+proj)\"")
         .Select(m => Path.GetFullPath(m.Groups[1].Value.Replace('\\', Path.DirectorySeparatorChar), Path.GetDirectoryName(solution)!));
 
     private static string Shown(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');

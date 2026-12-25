@@ -61,9 +61,11 @@ internal sealed class Inputs
 
     /// <summary>Why these facts do not belong to what is there now. Null when they do.</summary>
     /// <param name="record">What the build said about the project.</param>
+    /// <param name="switches">What the whole build is told: see <see cref="Switches"/>.</param>
     /// <param name="facts">The facts as they lie on the disk, and read.</param>
     /// <param name="compiled">Whether this very build made the facts.</param>
-    public static string? Difference(ILookup<string, string> record, byte[] facts, Sheet sheet, bool compiled)
+    /// <param name="passed">Whether this build passed, to its end. Only then its facts count from now on.</param>
+    public static string? Difference(ILookup<string, string> record, string switches, byte[] facts, Sheet sheet, bool compiled, bool passed)
     {
         var project = record["project"].First();
         var inputs = new Inputs(Path.GetDirectoryName(project)!, record["argument"]);
@@ -82,16 +84,27 @@ internal sealed class Inputs
         // Everything else has no such mark, so nobody may have touched it since the compiler began.
         var start = new DateTime(long.Parse(record["start"].First()), DateTimeKind.Utc);
         var sources = sheet.Read.Where(r => r.How.StartsWith("SHA", StringComparison.Ordinal)).Select(r => r.Path).ToHashSet(StringComparer.Ordinal);
-        var all = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', record["argument"].Append(record["sdk"].First()).Append(Sum(Content, record["facts"].First() + ".given"))
+        var all = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', record["argument"].Append(record["late"].First()).Append(switches).Append(record["sdk"].First()).Append(Sum(Content, record["facts"].First() + ".given"))
             .Concat(inputs.files.Order(StringComparer.Ordinal).Select(f => $"{f}|{Sum(Content, f)}")).Append(Convert.ToHexString(SHA256.HashData(facts)))))));
         var of = record["facts"].First() + ".of";
         if (compiled)
         {
             if (inputs.files.FirstOrDefault(f => !sources.Contains(f) && File.GetLastWriteTimeUtc(f) > start) is { } touched) return touched;
-            File.WriteAllText(of, all);
+            if (passed) File.WriteAllText(of, all);
             return null;
         }
         return inputs.hasPattern ? "a pattern in its response file" : File.Exists(of) && File.ReadAllText(of) == all ? null : "something that it gives the compiler";
+    }
+
+    /// <summary>The Directory.Build.rsp that MSBuild takes for itself, and the files that it names. It can make errors of warnings, and no project knows of it.</summary>
+    public static string Switches(string root)
+    {
+        for (var folder = root; folder is not null; folder = Path.GetDirectoryName(folder))
+        {
+            var file = Path.Combine(folder, "Directory.Build.rsp");
+            if (File.Exists(file)) return string.Join('\n', new Inputs(root, ["@" + file]).files.Order(StringComparer.Ordinal).Select(f => $"{f}|{Sum(Content, f)}"));
+        }
+        return "";
     }
 
     /// <summary>The content of a file, once for all projects that have it.</summary>
