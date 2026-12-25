@@ -55,6 +55,7 @@ REGISTRY_PACKAGES=(
   codecov
   dotnetPackage
   dotnet-pin-contract
+  bun-pin-contract
   dotnetlint
   dn-inspect
   helmlint
@@ -95,6 +96,8 @@ REGISTRY_PACKAGES=(
 # toolchain built from source, a plain dev-shell entry in every Go template (R14),
 # and a BUILD-time input of gorelease, kubectl-validate, problemgen, ul and obs, so
 # it never appears in a runtime closure and no other entry pushed it for us.
+# `bun` is the seventh and is new: it is listed from the start, kept off the smoke PATH for the
+# same reason as `go`, and built and pushed like the six.
 #
 # They stay off the smoke PATH on purpose: putting `go` on the PATH the smoke
 # commands run under would change what those commands resolve. nix-build.sh builds
@@ -102,6 +105,7 @@ REGISTRY_PACKAGES=(
 # them.
 REGISTRY_UNSMOKED_PACKAGES=(
   go
+  bun
   go-validator
   gorelease
   openapi_to_postmanv2
