@@ -10,7 +10,8 @@ namespace DnCheck;
 /// Only what a call hands over counts. Where the type or the assembly cannot be told, nothing is used, and the finding stays.
 /// </summary>
 /// <param name="create">Counts a type as one that is made outside: from data only, or also read there.</param>
-internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libraries libraries, Action<ITypeSymbol, Use> create)
+/// <param name="construct">Counts those of its constructors as called that a mark of .NET names.</param>
+internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libraries libraries, Action<ITypeSymbol, Use> create, Action<ITypeSymbol, int> construct)
 {
     private readonly HashSet<ITypeSymbol> written = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ITypeSymbol> printed = new(SymbolEqualityComparer.Default);
@@ -55,9 +56,14 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
     /// <summary>`typeof(T)` in the hands of a library: it may make one, and read it.</summary>
     public void Given(IMethodSymbol method, IEnumerable<ExpressionSyntax> values)
     {
-        if (!this.LooksAtTypes(method) && !Frameworks.Serializes(method.ContainingType.Name)) return;
+        var looks = this.LooksAtTypes(method) || Frameworks.Serializes(method.ContainingType.Name);
+        // These take the one without parameters, and no other.
+        var marks = Frameworks.Serializes(method.ContainingType.Name) ? 1 : Libraries.Reflects(method) ? -1 : method.Parameters.Aggregate(0, (all, p) => all | Libraries.Marks(p));
+        if (!looks && marks == 0) return;
         foreach (var type in values.SelectMany(TypesIn).Select(t => model.GetTypeInfo(t.Type).Type).OfType<ITypeSymbol>())
         {
+            construct(type, marks);
+            if (!looks) continue;
             if (!Frameworks.IsForTests(method)) create(type, Use.Track);
             else if (method.MethodKind == MethodKind.Constructor) usage.Add(type, Use.Create | Use.Mention);
         }

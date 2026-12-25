@@ -75,6 +75,9 @@ internal enum Is
 
     /// <summary>It belongs to the type and not to each object of it.</summary>
     Static = 262144,
+
+    /// <summary>Declared in one part of its type and written in another.</summary>
+    Partial = 524288,
 }
 
 internal enum Kind

@@ -74,7 +74,7 @@ internal sealed class Usage
             this.usage = usage;
             this.names = names;
             this.model = model;
-            this.reach = new Reach(model, names, usage, usage.libraries, this.CreatedByFramework);
+            this.reach = new Reach(model, names, usage, usage.libraries, this.CreatedByFramework, this.Constructed);
         }
 
         public override void Visit(SyntaxNode? node)
@@ -185,6 +185,9 @@ internal sealed class Usage
             foreach (var argument in named.TypeArguments) this.CreatedByFramework(argument, inside, inside);
             if (this.names.Of(named) is not { } name || !this.frameworkTypes.Add((name, how, inside))) return;
             this.usage.Add(named, Use.Create | Use.Mention | how);
+            // Which one it takes is not known, so the others stay as they are.
+            foreach (var constructor in named.InstanceConstructors.Where(c => c.Parameters.IsEmpty)) this.usage.Add(constructor, Use.Mention);
+            this.usage.Add(Names.Hidden(name), Use.Mention);
             for (var t = named; t is not null && this.names.IsOurs(t); t = t.BaseType)
             {
                 foreach (var property in t.GetMembers().OfType<IPropertySymbol>().Where(p => p is { IsStatic: false, DeclaredAccessibility: Accessibility.Public })) this.CreatedByFramework(property.Type, inside, inside);
@@ -192,6 +195,14 @@ internal sealed class Usage
         }
 
         private void CreatedByFramework(ITypeSymbol type, Use how) => this.CreatedByFramework(type, how, how);
+
+        /// <param name="marks">As in DynamicallyAccessedMemberTypes: 1 the public one without parameters, 2 the other public ones, 4 those that are not public.</param>
+        private void Constructed(ITypeSymbol type, int marks)
+        {
+            if (type is not INamedTypeSymbol named || this.names.Of(named) is not { } name) return;
+            if ((marks & 4) != 0) this.usage.Add(Names.Hidden(name), Use.Call | Use.Mention);
+            foreach (var constructor in named.InstanceConstructors.Where(c => (marks & (c.DeclaredAccessibility != Accessibility.Public ? 4 : c.Parameters.IsEmpty ? 1 : 2)) != 0)) this.usage.Add(constructor, Use.Call | Use.ResultUsed | Use.Mention);
+        }
 
         // .NET marks type parameters whose constructors or members a framework reaches by reflection
         // (dependency injection, options, EF Core's DbSet). Follow those marks instead of a list of this.names.
@@ -205,9 +216,7 @@ internal sealed class Usage
             };
             for (var i = 0; i < parameters.Length && i < arguments.Length; i++)
             {
-                var marks = parameters[i].GetAttributes()
-                    .Where(a => a.AttributeClass?.Name == "DynamicallyAccessedMembersAttribute" && a.ConstructorArguments.Length == 1)
-                    .Select(a => Convert.ToInt32(a.ConstructorArguments[0].Value, System.Globalization.CultureInfo.InvariantCulture)).FirstOrDefault();
+                var marks = Libraries.Marks(parameters[i]);
                 const int Constructors = 0x1 | 0x3 | 0x4, Methods = 0x8, Properties = 0x200;
                 // A mark on the parameter says all, unless one on the method says that there is more.
                 var makes = symbol is IMethodSymbol made && (marks == 0 || Libraries.Reflects(made)) && this.usage.libraries.Makes(made.ReducedFrom ?? made.OriginalDefinition, parameters[i]);
@@ -217,6 +226,7 @@ internal sealed class Usage
                 if (symbol is IMethodSymbol { ContainingType.Name: "FilterCollection" }) marks |= Constructors;
                 if (arguments[i] is not INamedTypeSymbol argument || ((marks & Constructors) == 0 && !parameters[i].HasConstructorConstraint && !makes)) continue;
                 if (!this.names.IsOurs(argument)) continue;
+                this.Constructed(argument, makes && symbol is IMethodSymbol looks && Libraries.Reflects(looks) ? -1 : marks | (parameters[i].HasConstructorConstraint ? 1 : 0));
                 // Blazor creates it and sets what has an attribute for that, but calls none of its methods.
                 if (Web.IsComponent(argument))
                 {

@@ -200,6 +200,7 @@ public static class Used
         var text = JsonSerializer.Serialize(new Sent("a", "b", [new Inner(1)])) + JsonSerializer.Serialize(unclear) + converted;
         Console.WriteLine($"{text} {new Shown("a", new Nested(1))} {new OwnText("a")}");
         var silent = new Silent("a");
+        Console.WriteLine(Rows.Read<Filled>("")!.Text + new Filled("a").Text + Rows.Read<Unclear>("")!.Text + new DeadBeside("a").Text + new List<DeadBeside>().Count);
         var row = Rows.Read<Row>("{}")!;
         Console.WriteLine(row.Name + row.Cells[0].Width);
         Console.WriteLine(Rows.Read<List<Listed>>("")![0].Number + Rows.Read<InArray[]>("")![0].Number);
@@ -217,4 +218,33 @@ public static class Used
         Scans.AddValidatorsFromAssembly(Assembly.GetExecutingAssembly());
         return silent.GetHashCode();
     }
+}
+
+// The library makes one, and takes the constructor without parameters.
+public class Filled
+{
+    public Filled() => this.Text = "a";
+
+    public Filled(string text) => this.Text = text;
+
+    public string Text { get; }
+}
+
+// Which of the two it takes cannot be told.
+public class Unclear
+{
+    public Unclear() => this.Text = "a";
+
+    public Unclear(int number) => this.Text = $"{number}";
+
+    public string Text { get; }
+}
+
+public class DeadBeside
+{
+    public DeadBeside() => this.Text = "a";
+
+    public DeadBeside(string text) => this.Text = text;
+
+    public string Text { get; }
 }

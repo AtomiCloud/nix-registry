@@ -106,9 +106,10 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
                 if (property.GetMethod is not null) about |= Is.Getter;
                 if (property.SetMethod is not null) about |= Is.Setter;
                 if (HasInitializer(property)) about |= Is.Initialized;
-                var accessors = new[] { property.GetMethod, property.SetMethod }.OfType<IMethodSymbol>().Select(a => (Symbol: a, Syntax: a.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax())).ToList();
-                if (accessors.Exists(a => a.Syntax is ArrowExpressionClauseSyntax or AccessorDeclarationSyntax { Body: not null } or AccessorDeclarationSyntax { ExpressionBody: not null })) about |= Is.Body;
-                return new(Kind.Property, id, property.Name, about | Overriding(property.OverriddenProperty), place, this.Name(property.OverriddenProperty), this.Parameters(property.Parameters), [])
+                var accessors = Accessors(property);
+                var written = property.IsIndexer ? (IPropertySymbol?)WrittenProperty?.GetValue(property) ?? property : property;
+                if (Accessors(written).Exists(a => a.Syntax is ArrowExpressionClauseSyntax or AccessorDeclarationSyntax { Body: not null } or AccessorDeclarationSyntax { ExpressionBody: not null })) about |= Is.Body;
+                return new(Kind.Property, id, property.Name, about | Overriding(property.OverriddenProperty), place, this.Name(property.OverriddenProperty), this.Parameters(written.Parameters), [])
                 {
                     Accessors = [.. accessors.Where(a => !about.HasFlag(Is.Auto) && a.Syntax is AccessorDeclarationSyntax).Select(a => new Member(Kind.Method, "", ((AccessorDeclarationSyntax)a.Syntax!).Keyword.ValueText, this.About(a.Symbol), this.At(a.Symbol), null, [], []))],
                 };
@@ -124,8 +125,10 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
                 if (kind is null) return null;
                 if (!method.ReturnsVoid && method.ReturnType is not INamedTypeSymbol { Arity: 0, Name: "Task" or "ValueTask" }) about |= Is.ReturnsValue;
                 if (method.IsAsync) about |= Is.Async;
-                if (method is { IsAbstract: false, IsExtern: false, IsPartialDefinition: false, DeclaringSyntaxReferences.Length: > 0 }) about |= Is.Body;
-                return new(kind.Value, id, method.Name, about | Overriding(method.OverriddenMethod), place, this.Name(method.OverriddenMethod), this.Parameters(method.Parameters), this.Parameters(method.TypeParameters));
+                var body = method.PartialImplementationPart ?? method;
+                if (body is { IsAbstract: false, IsExtern: false, IsPartialDefinition: false, DeclaringSyntaxReferences.Length: > 0 }) about |= Is.Body;
+                if (!ReferenceEquals(body, method)) about |= Is.Partial;
+                return new(kind.Value, id, method.Name, about | Overriding(method.OverriddenMethod), place, this.Name(method.OverriddenMethod), this.Parameters(body.Parameters), this.Parameters(method.TypeParameters));
             default: return null;
         }
     }
@@ -178,6 +181,12 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
         }
         return false;
     }
+
+    // Only the compiler of C# 13 and later has it.
+    private static readonly System.Reflection.PropertyInfo? WrittenProperty = typeof(IPropertySymbol).GetProperty("PartialImplementationPart");
+
+    private static List<(IMethodSymbol Symbol, SyntaxNode? Syntax)> Accessors(IPropertySymbol property) =>
+        [.. new[] { property.GetMethod, property.SetMethod }.OfType<IMethodSymbol>().Select(a => (a, a.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax()))];
 
     private static bool IsAuto(IPropertySymbol property) =>
         property.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<PropertyDeclarationSyntax>()

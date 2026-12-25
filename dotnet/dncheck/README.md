@@ -61,7 +61,7 @@ A rule that the project itself makes an error (`EnforceCodeStyleInBuild`, `Treat
 ## Dead-code rules
 
 The names are JetBrains' own, so filters and `// ReSharper disable` comments keep working:
-`UnusedType`, `UnusedMember`, `UnusedMemberInSuper`, `UnusedParameter`, `UnusedVariable`,
+`UnusedType`, `UnusedMember`, `UnusedMemberInSuper`, `UnusedParameter`, `UnusedParameterInPartialMethod`, `UnusedVariable`,
 `UnusedTypeParameter`, `UnusedMethodReturnValue`, `UnusedAutoPropertyAccessor`,
 `ClassNeverInstantiated`, `NotAccessedField`, `NotAccessedPositionalProperty`,
 `UnassignedField`, `EventNeverSubscribedTo` and their local variants.
@@ -73,6 +73,7 @@ Where it differs from JetBrains on purpose:
 - Milder than JetBrains: in the type that *you* name in `DeserializeObject<Row>(text)`, and in what it inherits, a property that nobody reads is not reported. The same goes for a type that a library gets as `typeof(Row)` or as an `object`, as in `new XmlSerializer(typeof(Row))` and `configuration.Bind(row)`.
   JetBrains reports these, except for `System.Text.Json`.
 - One place, one finding. A property that is only used through its implementations is named once, and its accessors are not named as well. Of a class that nobody creates the constructors are not named as well.
+- A partial constructor or indexer with an unused parameter is named once, at the part with the code. JetBrains names both parts.
 - Not covered: `UnusedTupleComponentInReturnValue` and `UnusedAnonymousMethodSignature`.
 
 As in JetBrains, a method that is given to somebody as a delegate can have unused parameters: the delegate says which there are. And `nameof(x)` is a use of x, except that a positional property must also be read.
@@ -89,6 +90,9 @@ Code that only a library reaches is not reported where a call in your code hands
   Of .NET's own methods only those count that .NET marks as using reflection, such as `Configuration.Get<Options>()`. `Enumerable.Empty<Row>()` creates nothing;
 - **it looks at one**: a value that it takes as `object`. Its public properties count as read;
 - **it searches one of your assemblies**, as in `RegisterServicesFromAssembly(typeof(Program).Assembly)`: your classes that implement an interface or extend a class of that library count as created, unless the call has a filter.
+
+Of a class with several constructors, those count as called that the library can take. `where T : new()` takes the public one without parameters, and .NET's own marks say it for `Activator.CreateInstance`, `AddSingleton<Service>()` or a `DbSet<Row>`: the public ones, say.
+Where nothing says it, the one without parameters is not reported, and the others are judged as if there were no library.
 
 A type argument that goes through a generic method of your own is not followed: there the finding stays, as in JetBrains.
 
@@ -116,9 +120,8 @@ Dead code inside a `.razor` or `.cshtml` file is not reported, but what these fi
 
 Not covered:
 
-`IDE0038` (use pattern matching, for `x is T && ((T)x).Y`). `dotnet format` brings its own copy of that rule; the SDK's
-analyzers do not have it. The same goes for `IDE0001`, `IDE0002`,
-`IDE0003`, `IDE0049` and `JSON002` in a repository that turns them on.
+`IDE0001`, `IDE0002`, `IDE0003`, `IDE0049` and `JSON002`, in a repository that turns them on. `dotnet format` brings its own copy of these rules; the SDK's
+analyzers do not have them. The same goes for `IDE0038`, but that one is on by default, so dncheck takes it from there.
 
 ## Tests
 

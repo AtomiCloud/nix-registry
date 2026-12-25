@@ -16,6 +16,9 @@ internal sealed class Names(string project, Dictionary<IAssemblySymbol, string> 
     /// <summary>Null for what is not ours, or has no name that lasts.</summary>
     public string? Of(ISymbol symbol) => this.known.GetOrAdd(symbol.OriginalDefinition, this.Make);
 
+    /// <summary>The constructors of a type that are not public: another project cannot see them, and a library can call them all the same.</summary>
+    public static string Hidden(string type) => $"{type}#private";
+
     private string? Make(ISymbol symbol)
     {
         if (!this.IsOurs(symbol)) return null;

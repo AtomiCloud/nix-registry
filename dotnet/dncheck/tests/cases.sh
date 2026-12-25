@@ -691,6 +691,23 @@ slow_rules() {
   want 1 'Calc.cs:7: \[lint\] IDE0032' . --lint
 }
 
+# The SDK's analyzers do not have this one, only `dotnet format` does.
+cast_after_a_check() {
+  casts() { printf 'namespace Lib;\n\npublic static class Calc\n{\n    private static readonly object Given = "a";\n\n    public static int One() => %s ? 1 : 2;\n}\n' "$1" >src/Lib/Calc.cs; }
+  casts 'Given is string && ((string)Given).Length > 0'
+  want 1 'Calc.cs:7: \[lint\] IDE0038' . --lint
+  [ "$(grep -c '\[lint\]' "$out")" -eq 1 ] || fail 'one place, one finding'
+  casts 'Given is string && ((System.IComparable)Given).CompareTo("b") > 0'
+  green . --lint
+  casts 'Given is string && ((string)Given).Length > 0'
+  printf '[*.cs]\ndotnet_diagnostic.IDE0038.severity = none\n' >.editorconfig
+  green . --lint
+  printf '[*.cs]\ncsharp_style_pattern_matching_over_is_with_cast_check = false\n' >.editorconfig
+  green . --lint
+  printf '[*.cs]\ndotnet_diagnostic.IDE0038.severity = error\n' >.editorconfig
+  want 1 'Calc.cs:7: \[lint\] IDE0038' . --lint
+}
+
 all_style_rules_off() {
   style
   want 1 IDE0044 . --lint
@@ -1087,7 +1104,7 @@ used_code() {
 rules_of_jetbrains() {
   rm src/Lib/Calc.cs && cp "$here"/rules/Lib/*.cs src/Lib/ && cp "$here"/rules/App/*.cs src/App/
   # Their code asks for C# 14.
-  case "$sdk" in 8.* | 9.*) rm src/Lib/Field.cs src/App/Field.cs ;; esac
+  case "$sdk" in 8.* | 9.*) rm src/{Lib,App}/{Field,PartialMembers}.cs ;; esac
   settings '<AllowUnsafeBlocks>true</AllowUnsafeBlocks>'
   want 1 'issue(s)' . --dead-code
   grep 'dead-code/all' "$out" | tr -d '\r' | sed 's/^\([^:]*:[0-9]*\): \[[^]]*\] \([A-Za-z.]*\):.*/\1 \2/' | LC_ALL=C sort >"$out.found"
@@ -1659,7 +1676,7 @@ space_in_path docs_and_plain_build two_frameworks pack_on_build leaves_no_trace 
 environment_in_a_response_file after_a_delete killed_with_a_build_running output_of_another_state warnings_as_errors other_rules_that_stop_a_build file_asked_for_by_an_item warnings_as_errors_in_own_obj same_project_name missing_sdk other_sdk bad_doc_comment
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
-all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
+cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
 file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code
 switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file

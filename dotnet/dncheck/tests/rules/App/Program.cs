@@ -6,6 +6,9 @@ UseNamed.Run();
 UseDelegates.Run();
 UseGiven.Run();
 UseRefs.Run();
+UseConstructors.Run();
+UsePartial.Run();
 #if NET10_0_OR_GREATER
 UseField.Run();
+UsePartialMembers.Run();
 #endif

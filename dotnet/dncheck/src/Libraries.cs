@@ -25,6 +25,11 @@ internal sealed class Libraries(Compilation compilation, Names names)
     /// <summary>Whether .NET's own mark says that this looks at types while it runs.</summary>
     public static bool Reflects(IMethodSymbol method) => Has(method, "RequiresUnreferencedCodeAttribute") || Has(method.ContainingType, "RequiresUnreferencedCodeAttribute");
 
+    /// <summary>What .NET's own mark says that this does with the members of a type, as in DynamicallyAccessedMemberTypes.</summary>
+    public static int Marks(ISymbol parameter) => parameter.GetAttributes()
+        .Where(a => a.AttributeClass?.Name == "DynamicallyAccessedMembersAttribute" && a.ConstructorArguments.Length == 1)
+        .Select(a => Convert.ToInt32(a.ConstructorArguments[0].Value, System.Globalization.CultureInfo.InvariantCulture)).FirstOrDefault();
+
     /// <summary>Whether this method must make the type argument itself, or look at it by reflection: nobody gives it one.</summary>
     /// <param name="method">As it is declared, with the `this` of an extension method.</param>
     public bool Makes(IMethodSymbol method, ITypeParameterSymbol of)

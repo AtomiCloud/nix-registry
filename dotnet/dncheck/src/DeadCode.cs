@@ -66,7 +66,7 @@ internal sealed class DeadCode
         }
     }
 
-    // A parameter belongs to its method: `method#p0`.
+    // A parameter belongs to its method, `method#p0`, and what is said of all private constructors to their type.
     private string Known(string name)
     {
         if (this.same.Count == 0) return name;
@@ -185,7 +185,8 @@ internal sealed class DeadCode
         switch (member.Kind)
         {
             case Kind.Constructor:
-                if (used == Use.None && !isRecord && !type.Self.Is.HasFlag(Is.Host) && type.Constructors.Any(c => this.Of(c) != Use.None))
+                if (!member.Is.HasFlag(Is.Public) && this.Has(Names.Hidden(type.Self.Id), member.Parameters.Count == 0 ? Use.Call | Use.Mention : Use.Call)) used |= Use.Mention;
+                if (used == Use.None && !isRecord && !type.Self.Is.HasFlag(Is.Host) && type.Constructors.Any(c => this.Has(c, Use.Call)))
                     this.Found($"UnusedMember.{scope}", member.Place, $"Constructor '{type.Self.Name}' is never used");
                 // The compiler dictates what a string handler's constructor takes.
                 if (!isRecord && !type.Self.Is.HasFlag(Is.StringHandler)) this.CheckParameters(member, "Local");
@@ -268,7 +269,7 @@ internal sealed class DeadCode
             var parameter = method.Parameters[i];
             if (parameter.Name.Trim('_').Length == 0) continue;
             if (bodies.All(b => b.Parameters.Count > i && !this.Has(b.Parameters[i].Id, Use.Read | Use.Write | Use.Named)))
-                this.Found($"UnusedParameter.{scope}", parameter.Place, $"Parameter '{parameter.Name}' is never used");
+                this.Found(method.Kind == Kind.Method && method.Is.HasFlag(Is.Partial) ? "UnusedParameterInPartialMethod" : $"UnusedParameter.{scope}", parameter.Place, $"Parameter '{parameter.Name}' is never used");
         }
     }
 

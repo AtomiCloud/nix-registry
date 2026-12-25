@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 
@@ -52,12 +53,12 @@ public sealed class Facts : DiagnosticAnalyzer
         var settings = new Settings(options.AnalyzerConfigOptionsProvider, built.Options.SyntaxTreeOptionsProvider);
         // The style rules look into doc comments, also where the build does not ask for a doc file.
         var compilation = built.RemoveAllSyntaxTrees().AddSyntaxTrees(built.SyntaxTrees.Select(settings.WithDocs)).WithOptions(built.Options.WithSyntaxTreeOptionsProvider(settings));
+        UseFormat(about.Format);
         var walk = new Walk(about);
-        var found = await compilation.WithAnalyzers([.. StyleRules(about.Style), walk], new CompilationWithAnalyzersOptions(
+        var found = await compilation.WithAnalyzers([.. StyleRules(about.Style), .. FormatRules(compilation, about), walk], new CompilationWithAnalyzersOptions(
             new AnalyzerOptions(options.AdditionalFiles, settings.Values), onAnalyzerException: null, concurrentAnalysis: true, logAnalyzerExecutionTime: false, reportSuppressedDiagnostics: false)).GetAnalyzerDiagnosticsAsync(stop);
         var lint = found.Where(d => d.Severity != DiagnosticSeverity.Hidden && !d.IsSuppressed && (d.Id == "AD0001" || (d.Id.StartsWith("IDE", StringComparison.Ordinal) && d.Location.IsInSource && !about.IsGenerated(d.Location.SourceTree!.FilePath))))
             .Select(d => new Finding("lint", d.Id, d.Location.SourceTree?.FilePath ?? about.Project, d.Location.GetLineSpan().StartLinePosition.Line + 1, d.GetMessage()));
-        UseFormat(about.Format);
         var imports = await Imports.Run(compilation, settings.Values, t => about.IsGenerated(t.FilePath) || settings.IsLeftOut(t));
         var (uses, inner) = walk.Usage!.Collect();
         var comments = compilation.SyntaxTrees.Where(t => !about.IsGenerated(t.FilePath)).Select(t => (t.FilePath, Words: DeadCode.Comments(t.GetText().Lines.Select(l => l.ToString())))).Where(c => c.Words.Count > 0);
@@ -82,6 +83,18 @@ public sealed class Facts : DiagnosticAnalyzer
         file.AnalyzerLoadFailed += (_, e) => throw new InvalidOperationException(e.Message);
         return file.GetAnalyzers(LanguageNames.CSharp);
     });
+
+    // Of `x is T && ((T)x).Y` only `dotnet format` knows the rule. Its file is large, so it is not read for code that has no such thing.
+    private static IEnumerable<DiagnosticAnalyzer> FormatRules(CSharpCompilation compilation, About about) =>
+        compilation.SyntaxTrees.AsParallel().Any(t => !about.IsGenerated(t.FilePath) && Casts(t.GetRoot()))
+            ? [(DiagnosticAnalyzer)Activator.CreateInstance(Own.LoadFromAssemblyPath(Path.Combine(about.Format, "Microsoft.CodeAnalysis.CSharp.Features.dll")).GetTypes().Single(t => t.Name == "CSharpIsAndCastCheckWithoutNameDiagnosticAnalyzer"), nonPublic: true)!]
+            : [];
+
+    private static bool Casts(SyntaxNode root)
+    {
+        var asked = root.DescendantNodes().OfType<BinaryExpressionSyntax>().Where(b => b.IsKind(SyntaxKind.IsExpression)).Select(b => b.Right.WithoutTrivia().ToString()).ToHashSet(StringComparer.Ordinal);
+        return asked.Count > 0 && root.DescendantNodes().OfType<CastExpressionSyntax>().Any(c => asked.Contains(c.Type.WithoutTrivia().ToString()));
+    }
 
     private sealed class Loader : IAnalyzerAssemblyLoader
     {
