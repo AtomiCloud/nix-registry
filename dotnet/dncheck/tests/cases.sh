@@ -1122,14 +1122,14 @@ linked_code() {
 link_to_nothing() {
   no_links "${FUNCNAME[0]}" && return 0
   green
-  ln -s kirin@nowhere src/Lib/.#Calc.cs
+  ln -s someone@nowhere src/Lib/.#Calc.cs
   want 3 'Calc.cs' .
   want 3 'Calc.cs' .
   rm src/Lib/.#Calc.cs
   green
-  ln -s kirin@nowhere src/Lib/.#Calc.cs
+  ln -s someone@nowhere src/Lib/.#Calc.cs
   want 3 'Calc.cs' .
-  echo '// here' >src/Lib/kirin@nowhere
+  echo '// here' >src/Lib/someone@nowhere
   green
 }
 
