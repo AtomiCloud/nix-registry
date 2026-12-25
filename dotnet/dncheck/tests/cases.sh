@@ -1032,10 +1032,11 @@ controller_by_name() {
 
 # Options and JSON: the program names the type once, and a library makes it, with all that it holds.
 made_from_settings() {
-  web 'Console.WriteLine(builder.Configuration.GetSection("a").Get<Mail>()?.Hosts.Count);\nbuilder.Services.Configure<Shop>(builder.Configuration.GetSection("b"));\nbuilder.Services.AddOptions<Bank>().Bind(builder.Configuration.GetSection("c"));\nvar bound = new Bound();\nbuilder.Configuration.Bind(bound);\nConsole.WriteLine(builder.Configuration.GetSection("d").Get(typeof(ByType)));'
-  printf 'namespace App;\n\npublic class Mail\n{\n    public List<Server> Hosts { get; set; } = [];\n}\n\npublic class Server\n{\n    public string? Name { get; set; }\n\n    public int DeadMethod() => 1;\n}\n\npublic class Shop\n{\n    public int Size { get; set; }\n}\n\npublic class Bank\n{\n    public int Rate { get; set; }\n}\n\npublic class Bound\n{\n    public int Value { get; set; }\n}\n\npublic class ByType\n{\n    public int Number { get; set; }\n}\n' >src/App/Options.cs
+  web 'Console.WriteLine(builder.Configuration.GetSection("a").Get<Mail>()?.Hosts[0].Name);\nbuilder.Services.Configure<Shop>(builder.Configuration.GetSection("b"));\nbuilder.Services.AddOptions<Bank>().Bind(builder.Configuration.GetSection("c"));\nvar bound = new Bound();\nbuilder.Configuration.Bind(bound);\nConsole.WriteLine(builder.Configuration.GetSection("d").Get(typeof(ByType)));'
+  printf 'namespace App;\n\npublic class Mail\n{\n    public List<Server> Hosts { get; set; } = [];\n}\n\npublic class Server\n{\n    public string? Name { get; set; }\n\n    public string? DeadSetting { get; set; }\n\n    public int DeadMethod() => 1;\n}\n\npublic class Shop\n{\n    public int Size { get; set; }\n}\n\npublic class Bank\n{\n    public int Rate { get; set; }\n}\n\npublic class Bound\n{\n    public int Value { get; set; }\n}\n\npublic class ByType\n{\n    public int Number { get; set; }\n}\n' >src/App/Options.cs
   want 1 DeadMethod . --dead-code
-  [ "$(grep -c 'dead-code/all' "$out")" -eq 1 ] || fail 'only DeadMethod is dead'
+  grep -q "Getter of 'DeadSetting' is never used" "$out" || fail 'nobody reads DeadSetting, inside what the settings give back'
+  [ "$(grep -c 'dead-code/all' "$out")" -eq 2 ] || fail 'only DeadMethod and DeadSetting are dead'
 }
 
 # A project of Microsoft.Build.Traversal compiles nothing itself. That package cannot be downloaded here, so this one does what it does.
