@@ -1,3 +1,15 @@
+## [6.10.0](https://github.com/AtomiCloud/nix-registry/compare/v6.9.0...v6.10.0) (2026-12-25)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **drv:** follow interpolations in the no-custom-derivations stripper ([ee367b5](https://github.com/AtomiCloud/nix-registry/commit/ee367b510704ba2db6db6de49f6e6e1cb8ec93fb))
+
+
+### ✨ New Packages ✨
+
+* export Bun 1.4.4 from a pinned nixpkgs commit ([467e73f](https://github.com/AtomiCloud/nix-registry/commit/467e73fa7d863b070e26195459271c8671d793c8))
+
 ## [6.9.0](https://github.com/AtomiCloud/nix-registry/compare/v6.8.0...v6.9.0) (2026-12-23)
 
 
