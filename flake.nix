@@ -39,6 +39,13 @@
     # `go` (1.26.12) and every other package stay on their own pins. nixos-unstable, `go_1_27` =
     # 1.27.3 (overridden to 1.27.4 there). Drop it when the main nixpkgs pin has Go >= 1.27.4.
     nixpkgs-go127.url = "github:NixOS/nixpkgs/d5cc6833999746cffdfe0598f7bc801a57b887a9";
+
+    # Bun, pinned to an EXACT COMMIT, read ONLY by bunWrapper/bun-pin.nix (the exported `bun`).
+    #
+    # nixos-26.05 never leaves Bun 1.3.13, which can crash in a test run; 1.4.4 did not in 2,000 runs.
+    # Narrow on purpose, like nixpkgs-dotnet: nothing else in the registry reads it.
+    # nixos-unstable @ 2026-11-09, `bun` = 1.4.4 (in the public binary cache for the three systems the registry builds).
+    nixpkgs-bun.url = "github:NixOS/nixpkgs/390a25727ab14d1a6bfc9a392556cecd84d97b2b";
   };
   outputs =
     { self
@@ -53,6 +60,7 @@
       # registries
     , nixpkgs-2605
     , nixpkgs-dotnet
+    , nixpkgs-bun
     , nixpkgs-go127
     , nixpkgs-unstable
     } @inputs:
@@ -70,6 +78,8 @@
           pkgs-dotnet = nixpkgs-dotnet.legacyPackages.${system};
           # Go 1.27 for obs only; see the nixpkgs-go127 input comment.
           pkgs-go127 = nixpkgs-go127.legacyPackages.${system};
+          # Bun only; see the nixpkgs-bun input comment.
+          pkgs-bun = nixpkgs-bun.legacyPackages.${system};
           # inspect (built from the primary pkgs, now 26.05) is unfree, so the
           # predicate is applied here rather than to the node-only 25.11 set.
           pkgs-2605 = import nixpkgs-2605 {
@@ -113,6 +123,8 @@
             # Asserts the .NET SDK the wrappers ship really is the fleet-pinned
             # patch, by running it. See dotnet/default.nix.
             dotnet-pin-contract = packages.dotnet-pin-contract;
+            # Asserts the exported bun really reports the pinned version, by running it.
+            bun-pin-contract = packages.bun-pin-contract;
             # Builds a fixture CLI with lib.buildBunCli and runs it, so the
             # builder itself is covered, not only its consumers.
             bun-cli-builder = packages.bun-cli-fixture;
@@ -144,6 +156,7 @@
               nixpkgs = pkgs;
               nixpkgs-2605 = pkgs-2605;
               nixpkgs-dotnet = pkgs-dotnet;
+              nixpkgs-bun = pkgs-bun;
               nixpkgs-go127 = pkgs-go127;
               nixpkgs-unstable = pkgs-unstable;
             } // {

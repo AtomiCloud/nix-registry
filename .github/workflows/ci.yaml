@@ -223,6 +223,9 @@ jobs:
   # Nothing waits for it and nothing depends on it, so a cache outage cannot hold a release back; a
   # failure turns the run red, which is the signal. Old-release code is evaluated and built with NO
   # token; only the push step has one.
+  #
+  # It must start AFTER the build of the same system has pushed, or it compiles everything a second
+  # time. `release` already waits for the Linux builds; macOS is the job of its own below.
   cache-release:
     name: Cache the release (${{ matrix.platform.name }})
     needs:
@@ -236,13 +239,11 @@ jobs:
             os: ubuntu-24.04
           - name: Linux aarch64
             os: ubuntu-24.04-arm
-          - name: MacOS aarch64
-            os: macos-latest
     runs-on: ${{ matrix.platform.os }}
     timeout-minutes: 90
     permissions:
       contents: read
-    steps:
+    steps: &cache-release-steps
       - uses: AtomiCloud/actions.setup-nix@v3
         with:
           namespacelabs: 'false'
@@ -265,3 +266,18 @@ jobs:
       - name: Remove the Attic login
         if: always()
         run: rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/attic" "$HOME/Library/Application Support/attic"
+
+  # The same check for macOS, after the macOS build. Only this job waits for it: not the release, not
+  # Linux. It needs `build-macos` for the order only: after a FAILED macOS build it still runs, to build
+  # and push what is missing. A cancelled run does not start it.
+  cache-release-macos:
+    name: Cache the release (MacOS aarch64)
+    needs:
+      - release
+      - build-macos
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.release.result == 'success' && needs.release.outputs.cut == 'true' }}
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps: *cache-release-steps

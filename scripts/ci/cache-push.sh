@@ -88,16 +88,22 @@ if [ "${#local_paths[@]}" -gt 0 ]; then
   [ "$pushed" = 1 ] || fail "attic push to '$cache' failed 3 times."
 fi
 
-# 5. Prove it, root by root, at the direct endpoint.
+# 5. Prove it at the direct endpoint. One walk over all roots together: they share most of their
+#    closures. Only when that is not all green, go root by root to name what is wrong.
 echo "🔎 Verifying every output and its whole closure at $CACHE_VERIFY_URL"
 CLOSURE_MEMO=$(mktemp -d)
 export CLOSURE_MEMO
+roots_all=()
+while IFS=$'\t' read -r _label _pkg _out path || [ -n "$path" ]; do roots_all+=("$path"); done <"$roots"
+confirmed=0
+if closure_check "${roots_all[@]}" >/dev/null; then confirmed=1; fi
 summary=""
 bad=0
 unknown=0
 total=0
 while IFS=$'\t' read -r label pkg out path || [ -n "$path" ]; do
   total=$((total + 1))
+  [ "$confirmed" = 0 ] || continue
   rc=0
   culprits=$(closure_check "$path") || rc=$?
   if [ "$rc" != 0 ]; then

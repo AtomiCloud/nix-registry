@@ -1,4 +1,4 @@
-{ nixpkgs, nixpkgs-2605, nixpkgs-dotnet, nixpkgs-go127, nixpkgs-unstable, fenix }:
+{ nixpkgs, nixpkgs-2605, nixpkgs-bun, nixpkgs-dotnet, nixpkgs-go127, nixpkgs-unstable, fenix }:
 let trivialBuilders = import ./trivial.nix { inherit nixpkgs; }; in
 let
   # Node.js 22 CLI packages, built the official nixpkgs way via buildNpmPackage.
@@ -140,6 +140,9 @@ let
   # bun wrapper
   bun = import ./bunWrapper { inherit nixpkgs; bun = nixpkgs-unstable.bun; };
 
+  # The pinned Bun and its version contract; see bunWrapper/bun-pin.nix.
+  bunPin = import ./bunWrapper/bun-pin.nix { inherit nixpkgs nixpkgs-bun; };
+
 in
 
 shell
@@ -147,6 +150,7 @@ shell
 // golang
 // node22
 // bin
+// bunPin
 // rust
 // dotnet
 // dotnetSdk

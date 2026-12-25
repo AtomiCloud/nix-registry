@@ -707,6 +707,99 @@ m_nocustom_hash_inside_indented_string() {
     "  note = ''# not a comment''; custom = pkgs.writeTextFile { };"
 }
 
+# -- no-custom-derivations: an interpolation is CODE inside a string ----------- #
+#
+# The stripper follows strings, so a '#' or '/*' INSIDE a string is text. But the
+# code of an interpolation inside that string is code again: a string literal in it
+# must not end the outer string early. Two holes were planted by review (a '#' in
+# such a string hid the rest of its line, a '/*' hid everything after it, later
+# lines too); each arm below keeps a real builder AFTER the trap, and the controls
+# prove the repair did not turn comments into code.
+
+# shellcheck disable=SC2016 # the dollar-brace is DATA for the mutated Nix file, not for this script
+m_nocustom_hash_in_interpolated_string() {
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    '  x = "${f "#"}"; custom = pkgs.runCommand "a" { } "";'
+}
+
+# A '/*' there used to open a block comment that swallowed every later line.
+# shellcheck disable=SC2016 # the dollar-brace is DATA for the mutated Nix file, not for this script
+m_nocustom_blockopen_in_interpolated_string() {
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    '  z = "${f "/*"}";'
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    '  y = pkgs.mkDerivation { name = "thing"; };'
+}
+
+# The indented-string form of the same trap.
+m_nocustom_hash_in_interpolated_indented_string() {
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    "  w = ''\${f \"#\"}''; custom = pkgs.buildEnv { };"
+}
+
+# Braces inside the interpolation count: the first '}' is the attribute set's, the
+# last one closes the interpolation, and the builder follows.
+# shellcheck disable=SC2016 # the dollar-brace is DATA for the mutated Nix file, not for this script
+m_nocustom_braces_in_interpolation() {
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    '  v = "${ { a = "}"; }.a }"; custom = pkgs.symlinkJoin { };'
+}
+
+# An escaped dollar in an indented string opens nothing: the '#' after it is text
+# and the builder after the string is still found.
+m_nocustom_escaped_dollar_indented() {
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    "  e = '' ''\${ # not code ''; custom = pkgs.writeScriptBin { };"
+}
+
+# THE CONTROL that must stay allowed: a builder word in a REAL comment, inside the
+# interpolation and across lines.
+# shellcheck disable=SC2016 # the dollar-brace is DATA for the mutated Nix file, not for this script
+m_nocustom_comment_inside_interpolation() {
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    '  c = "${'
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    '    # no pkgs.runCommand here, the registry owns it'
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    '    f "a"'
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    '  }";'
+}
+
+# Plain text for Nix that LOOKS like an interpolation. In a string a dollar followed by
+# anything but an opening brace is text together with that next character, so two
+# dollars and a brace open nothing; in an indented string two apostrophes and a
+# backslash swallow the character after them. A stripper that took these for an
+# interpolation would read the rest of the string as code and hide real builders
+# (found by comparing with the real Nix parser on random files).
+# shellcheck disable=SC2016 # the dollar-brace is DATA for the mutated Nix file, not for this script
+m_nocustom_double_dollar_hash() {
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    '  x = "$${ # "; custom = pkgs.runCommand "a" { } "";'
+}
+# shellcheck disable=SC2016 # the dollar-brace is DATA for the mutated Nix file, not for this script
+m_nocustom_double_dollar_blockopen() {
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    '  x = "$${ /* ";'
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    '  y = pkgs.mkDerivation { name = "thing"; };'
+}
+# awk -v (inside insert_before) reads backslash escapes, so the file gets ONE backslash from two here.
+m_nocustom_indented_escaped_backslash_dollar() {
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    "  x = ''"
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    "    ''\\\\\${ /*"
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    "  '';"
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    '  y = pkgs.mkDerivation { name = "thing"; };'
+}
+m_nocustom_indented_double_dollar_hash() {
+  insert_before nix/packages.nix '  packages = with pkgs; [' \
+    "  x = '' \$\${ # ''; custom = pkgs.buildEnv { };"
+}
+
 # -- no-custom-derivations: every offender, in one run ---------------------- #
 #
 # Stopping at the first offender makes removing one uncover the next, so a
@@ -1148,6 +1241,28 @@ arm "a '#' inside a string does not hide the builder after it" m_nocustom_hash_i
   "uses 'buildEnv'" -- no-custom-derivations
 arm "a '#' inside an indented string does not either" m_nocustom_hash_inside_indented_string 1 \
   "uses 'writeTextFile'" -- no-custom-derivations
+
+arm "a '#' in a string inside an interpolation does not hide the builder after it" m_nocustom_hash_in_interpolated_string 1 \
+  "uses 'runCommand'" -- no-custom-derivations
+arm "a '/*' in a string inside an interpolation does not hide later lines" m_nocustom_blockopen_in_interpolated_string 1 \
+  "uses 'mkDerivation'" -- no-custom-derivations
+arm "the same trap in an indented string" m_nocustom_hash_in_interpolated_indented_string 1 \
+  "uses 'buildEnv'" -- no-custom-derivations
+arm "braces inside an interpolation are counted" m_nocustom_braces_in_interpolation 1 \
+  "uses 'symlinkJoin'" -- no-custom-derivations
+arm "an escaped dollar in an indented string opens no interpolation" m_nocustom_escaped_dollar_indented 1 \
+  "uses 'writeScriptBin'" -- no-custom-derivations
+arm "a real comment inside an interpolation is still prose" m_nocustom_comment_inside_interpolation 0 \
+  "✅ Template nix stays plain declarative lists" -- no-custom-derivations
+
+arm "two dollars and a brace in a string open no interpolation" m_nocustom_double_dollar_hash 1 \
+  "uses 'runCommand'" -- no-custom-derivations
+arm "the same, with a block-comment opener after it" m_nocustom_double_dollar_blockopen 1 \
+  "uses 'mkDerivation'" -- no-custom-derivations
+arm "two apostrophes, a backslash and a dollar in an indented string" m_nocustom_indented_escaped_backslash_dollar 1 \
+  "uses 'mkDerivation'" -- no-custom-derivations
+arm "two dollars and a brace in an indented string" m_nocustom_indented_double_dollar_hash 1 \
+  "uses 'buildEnv'" -- no-custom-derivations
 
 printf '\nno-custom-derivations: every offender, in one run\n'
 # Three arms, one mutator: each asserts a DIFFERENT planted line, so together they

@@ -71,9 +71,16 @@ report=$(printf '%s\n' "$rows" | classify_rows "$base")
 if [ "$closure" = 1 ]; then
   CLOSURE_MEMO=$(mktemp -d)
   export CLOSURE_MEMO
+  # One walk over all hits together; only when that is not all green, one by one to name the culprits.
+  hits=()
+  while IFS=$'\t' read -r status _pkg _out path; do
+    if [ "$status" = HIT ]; then hits+=("$path"); fi
+  done <<<"$report"
+  confirmed=0
+  if [ "${#hits[@]}" -gt 0 ] && closure_check "${hits[@]}" >/dev/null; then confirmed=1; fi
   checked=""
   while IFS=$'\t' read -r status pkg out path; do
-    if [ "$status" = HIT ]; then
+    if [ "$status" = HIT ] && [ "$confirmed" = 0 ]; then
       rc=0
       culprits=$(closure_check "$path") || rc=$?
       if [ "$rc" != 0 ]; then

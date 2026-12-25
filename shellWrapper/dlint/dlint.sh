@@ -889,7 +889,12 @@ readonly DLINT_NIX_DISCOVER_GLOB="nix/*.nix"
 nocustom_strip_comments() {
   local src="$1" dst="$2"
   awk -v q="'" '
-    BEGIN { state = "code"; ident = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_" q }
+    # An interpolation inside a string opens CODE: a "#" or "/*" there is a comment
+    # of that code, while the same text in the string around it is not. So the
+    # state machine keeps a stack: "${" pushes the string state it came from, braces
+    # inside the interpolation are counted, and the brace that closes it returns to
+    # that string. The stack survives line breaks, like the block-comment state.
+    BEGIN { state = "code"; sp = 0; ident = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_" q }
     {
       line = $0; out = ""; i = 1; n = length(line)
       while (i <= n) {
@@ -904,21 +909,33 @@ nocustom_strip_comments() {
             state = "indented"; out = out two; i += 2; continue
           }
           if (c == "\"") { state = "double"; out = out c; i += 1; continue }
+          if (sp > 0 && c == "{") { depth[sp]++ }
+          if (sp > 0 && c == "}") {
+            if (depth[sp] == 0) { state = back[sp]; sp--; out = out c; i += 1; continue }
+            depth[sp]--
+          }
           out = out c; i += 1; continue
         }
         if (state == "double") {
           if (c == "\\") { out = out substr(line, i, 2); i += 2; continue }
+          # Nix reads a dollar followed by anything but "{" (or the closing quote, or a backslash) as TEXT together with that next character, so "$${" is text: the second dollar is not
+          # a candidate for an interpolation.
+          if (c == "$" && i < n && index("{\"\\", substr(line, i + 1, 1)) == 0) { out = out two; i += 2; continue }
+          if (two == "${") { sp++; back[sp] = "double"; depth[sp] = 0; state = "code"; out = out two; i += 2; continue }
           if (c == "\"") { state = "code" }
           out = out c; i += 1; continue
         }
         if (state == "indented") {
           if (two == q q) {
             tail = substr(line, i + 2, 1)
-            # A THIRD apostrophe, a $ or a backslash after the pair is an ESCAPE
-            # inside an indented string, not the end of one.
-            if (tail == q || tail == "$" || tail == "\\") { out = out substr(line, i, 3); i += 3; continue }
+            # A THIRD apostrophe or a $ after the pair is an ESCAPE inside an indented string, not
+            # the end of one; a backslash after the pair escapes the character after IT too.
+            if (tail == "\\") { out = out substr(line, i, 4); i += 4; continue }
+            if (tail == q || tail == "$") { out = out substr(line, i, 3); i += 3; continue }
             state = "code"; out = out two; i += 2; continue
           }
+          if (two == "${") { sp++; back[sp] = "indented"; depth[sp] = 0; state = "code"; out = out two; i += 2; continue }
+          if (c == "$" && i < n && index("{" q, substr(line, i + 1, 1)) == 0) { out = out two; i += 2; continue }
           out = out c; i += 1; continue
         }
         # state == "block"
