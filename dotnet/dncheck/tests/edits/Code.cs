@@ -126,11 +126,13 @@ internal sealed class Writer(Random random, Func<Project, List<Type>> seen)
         var words = isContract ? this.Pick(["public ", "public ", "public virtual ", ""]) : "public override ";
         if (words == "public virtual " && type.Shape == Shape.Struct) words = "public ";
         var name = words.Length == 0 ? $"{from.Ref}.{line.Name}" : line.Name;
+        var body = this.Pick(["a", "1"]);
         var kind = words.Length == 0 ? "explicit" : line.Kind;
         var text = line.Kind switch
         {
             "method" => $"{words}int {name}(int a) {this.Body(type, visible, "a", "a")}",
             "property" => $"{words}int {name} {(this.Is(2) ? "{ get; set; }" : "{ get => 1; set { } }")}",
+            "indexer" => $"{words}int {name}[int a] {{ get => {body}; set {{ }} }}",
             "event" => $"{words}event Action? {name}{(words.Length == 0 ? " { add { } remove { } }" : ";")}",
             _ => null,
         };
@@ -154,8 +156,9 @@ internal sealed class Writer(Random random, Func<Project, List<Type>> seen)
         }
         if (type.Shape == Shape.Interface)
         {
-            switch (random.Next(6))
+            switch (random.Next(7))
             {
+                case 3 when !type.Lines.Exists(l => l.Kind == "indexer"): Add("indexer", "this", "int this[int a] { get; set; }"); break;
                 case 0: Add("property", $"P{number}", $"int P{number} {{ get; set; }}"); break;
                 case 1: Add("event", $"E{number}", $"event Action? E{number};"); break;
                 case 2: Add("method", $"M{number}", $"int M{number}(int a) => a;"); break;
@@ -166,11 +169,12 @@ internal sealed class Writer(Random random, Func<Project, List<Type>> seen)
         var access = this.Pick(["public ", "public ", "public ", "public ", "internal ", "private "]) + (isStatic ? "static " : "");
         var more = !isStatic && access == "public " && type.Shape is Shape.Class or Shape.Abstract ? this.Pick(["", "", "virtual ", "new ", type.Shape == Shape.Abstract ? "abstract " : "virtual "]) : "";
         if (isStatic) more = "";
-        switch (random.Next(16))
+        switch (random.Next(17))
         {
+            case 16 when !isStatic && !type.Lines.Exists(l => l.Kind == "indexer"): Add("indexer", "this", more == "abstract " ? $"{access}{more}int this[int a] {{ get; set; }}" : $"{access}{more}int this[int a] {this.Pick(["=> a;", "=> 1;", "{ get => 1; set { } }", "{ get => a; private set { } }"])}"); break;
             case 0 or 1 or 2 or 3 or 4: Add("method", $"M{number}", more == "abstract " ? $"{access}{more}int M{number}(int a);" : $"{access}{more}int M{number}(int a) {this.Body(type, visible, "a", "a")}"); break;
             case 5: Add("do", $"D{number}", $"{access}{(more == "abstract " ? "" : more)}void D{number}({this.Any(visible)?.Ref ?? "int"} b, int c = 0) {{ {this.Statement(type, visible)} {this.Statement(type, visible)} }}"); break;
-            case 6 or 7: Add("property", $"P{number}", more == "abstract " ? $"{access}{more}int P{number} {{ get; set; }}" : $"{access}{more}int P{number} {this.Pick(["{ get; set; }", "{ get; set; } = 1;", "{ get; private set; }", "=> 1;"])}"); break;
+            case 6 or 7: Add("property", $"P{number}", more == "abstract " ? $"{access}{more}int P{number} {{ get; set; }}" : $"{access}{more}int P{number} {this.Pick(["{ get; set; }", "{ get; set; } = 1;", "{ get; private set; }", "=> 1;", "{ get => 1; set { } }", "{ get => 1; private set { } }"])}"); break;
             case 8: Add("field", $"F{number}", access + this.Pick([$"int F{number};", $"int F{number} = 1;", $"readonly int F{number} = 2;", $"{this.Any(visible)?.Ref ?? "int"} F{number} = default!;"])); break;
             case 9: Add("event", $"E{number}", $"{access}event Action? E{number};"); break;
             case 10 when type.Shape is Shape.Class or Shape.Abstract: Add("constructor", "", $"{(this.Is(4) ? "protected" : "public")} {type.Name}({this.Pick(["", "int a", "int a, int b", "string a"])}) {{ {this.Statement(type, visible)} }}", false); break;
@@ -217,8 +221,10 @@ internal sealed class Writer(Random random, Func<Project, List<Type>> seen)
         var (on, line, at) = this.Target(type, visible);
         var some = this.Any(visible)?.Ref ?? "string";
         var name = $"v{this.counter++ % 50}";
-        return random.Next(20) switch
+        return random.Next(22) switch
         {
+            20 => $"foreach (var {name} in new[] {{ 1 }}) {{ {this.Pick(["", $"_ = {name};"])} }}",
+            21 => $"Func<int, int> {name} = delegate (int w) {{ return {this.Pick(["w", "1"])}; }};",
             0 => $"_ = new {some}();",
             1 => $"var {name} = typeof({some});",
             2 => $"object {name} = {on}; _ = {name} is {some};",
@@ -236,7 +242,8 @@ internal sealed class Writer(Random random, Func<Project, List<Type>> seen)
                 { Kind: "method" } => this.Pick([$"{on}.{line.Name}({at});", $"_ = {on}.{line.Name}({at});", $"Func<int, int> {name} = {on}.{line.Name}; {name}(1);"]),
                 { Kind: "do" } => $"{on}.{line.Name}(default!);",
                 { Kind: "test" } => $"{on}.{line.Name}();",
-                { Kind: "property" or "field" } => this.Pick([$"_ = {on}.{line.Name};", $"var {name} = {on}; {name}.{line.Name} = default!;", $"{on}.{line.Name} = default!;", $"_ = nameof({on}.{line.Name});"]),
+                { Kind: "property" or "field" } => this.Pick([$"_ = {on}.{line.Name};", $"var {name} = {on}; {name}.{line.Name} = default!;", $"{on}.{line.Name} = default!;", $"{on}.{line.Name} += 1;", $"_ = nameof({on}.{line.Name});"]),
+                { Kind: "indexer" } => this.Pick([$"_ = {on}[1];", $"{on}[1] = 2;", $"{on}[1] += 2;"]),
                 { Kind: "event" } => $"{on}.{line.Name} += () => {{ }};",
                 { Kind: "generic" } => $"_ = {on}.{line.Name}<int, string>(1);",
                 { Kind: "extension" } => $"_ = {on}.{line.Name}({this.Pick(["default!", "null!"])});",

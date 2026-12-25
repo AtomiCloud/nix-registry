@@ -104,7 +104,7 @@ public static class Program
         var others = read.Where(r => r.Facts.Difference is not null).Select(r => $"   {Name(r.Of)}: {r.Facts.Difference}").ToList();
         // Those that the solution leaves out, and those that use our way in for themselves.
         var known = records.Select(r => r["project"].First()).ToHashSet(StringComparer.Ordinal);
-        var silent = others.Count > 0 ? [] : Named(options.Solution).Concat(records.SelectMany(r => r["refers"])).Where(p => !known.Contains(p) && !CannotUse.Contains(Path.GetExtension(p))).Distinct().Order(StringComparer.Ordinal).Select(p => Shown(options.Root, p)).ToList();
+        var silent = others.Count > 0 ? [] : Named(options.Solution).Concat(records.SelectMany(r => r["refers"]).Where(File.Exists)).Where(p => !known.Contains(p) && !CannotUse.Contains(Path.GetExtension(p))).Distinct().Order(StringComparer.Ordinal).Select(p => Shown(options.Root, p)).ToList();
         return ([.. read.Where(r => r.Facts.Sheet is not null).Select(r => (r.Of, r.Facts.Sheet!))], others,
             silent.Count > 0 ? $"{string.Join(", ", silent)} left no facts. All that the solution names must be built." : records.Count == 0 ? "no project was built." : null, records.Exists(Inputs.IsStrict));
     }

@@ -1636,6 +1636,14 @@ project_commented_out() {
   green
 }
 
+# MSBuild only warns about it, and there is no code that could be missed.
+reference_to_nothing() {
+  project src/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../Lib/Lib.csproj" /><ProjectReference Include="../Gone/Gone.csproj" />'
+  green
+  dead src/Lib/Dead.cs Lib Dead
+  want 1 "'Dead' is never used" .
+}
+
 filter_in_another_folder() {
   mkdir filters && printf '{ "solution": { "path": "..\\\\all.%s", "projects": [ "src\\\\App\\\\App.csproj", "src\\\\Lib\\\\Lib.csproj" ] } }\n' "$sln" >filters/some.slnf
   green filters/some.slnf
@@ -1657,7 +1665,7 @@ switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file
 warning_that_msbuild_makes_an_error old_setting_that_makes_an_error killed_before_the_build_failed library_of_another_project name_with_an_ampersand
-rules_of_jetbrains sdk_step_that_warns_once usual_strict_settings_cost_nothing project_commented_out filter_in_another_folder"
+rules_of_jetbrains sdk_step_that_warns_once usual_strict_settings_cost_nothing project_commented_out reference_to_nothing filter_in_another_folder"
 failed=0
 batch=()
 finish() {

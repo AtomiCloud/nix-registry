@@ -51,6 +51,7 @@ A rule that the project itself makes an error (`EnforceCodeStyleInBuild`, `Treat
   dncheck and `dotnet build` both miss it until `obj` and `bin` are gone. CI starts from nothing, so it sees it.
 - **Slower where MSBuild itself makes errors of warnings:** with `-warnaserror` in `Directory.Build.rsp`, with `MSBuildTreatWarningsAsErrors`, or with `WarningsAsErrors` for a code that is not one of the compiler (`CS`, `CA`, `IDE`, `SYSLIB`) or of NuGet (`NU`).
   A step that has nothing to do does not repeat its warnings, so there dncheck builds everything from nothing, each time, and says so. The usual `TreatWarningsAsErrors` does not cause this.
+  dncheck hears of it from C# projects. A hand-written `.proj` that a step of yours starts, and that is strict only in itself, is not seen: its warnings are an error once, and then they are gone until it has something to do again.
 - **A file that a rule or a source generator opens by itself**, and not as one of the `AdditionalFiles`: the compiler cannot say which.
 - **A repository that switches analyzers off** (`RunAnalyzers`, `RunAnalyzersDuringBuild`): dncheck is one, so it stops with exit code 2 and does not switch them on. `Condition="'$(DnCheckRun)' == ''"` on that setting leaves them on for dncheck only.
 - **Whose code is in a file.** A project that uses the assembly of another one by its path, not by a `ProjectReference`, is exit code 2 when that path is the other project's `bin`. A copy elsewhere is taken for a library, and then what only this copy's user needs is called unused.
@@ -113,7 +114,7 @@ Not covered:
 
 `IDE0038` (use pattern matching, for `x is T && ((T)x).Y`). `dotnet format` brings its own copy of that rule; the SDK's
 analyzers do not have it. The same goes for `IDE0001`, `IDE0002`,
-`IDE0003` and `IDE0049` in a repository that turns them on.
+`IDE0003`, `IDE0049` and `JSON002` in a repository that turns them on.
 
 ## Tests
 
