@@ -206,6 +206,12 @@ answer() {
       if [ $code -eq 3 ]; then sed -n '/error /{ s/ \[[^]]*\]$//; p; }'; else cat; fi | LC_ALL=C sort -u
   } >"$2"
 }
+# agree <the fresh copy's answer> <answer>: the same lines. Of a failed build it may be fewer errors, but no other ones, and never none:
+# without its compiler server, which dncheck's second try does not use, `dotnet build` itself stops at the first project with an error made of a warning.
+agree() {
+  cmp -s "$1" "$2" && return 0
+  [ "$(head -n 1 "$1")" = 'exit 3' ] && [ "$(head -n 1 "$2")" = 'exit 3' ] && [ "$(wc -l <"$2")" -gt 1 ] && ! grep -qvxFf "$1" "$2"
+}
 
 differ=0 codes="" code=""
 for step in $(seq "$steps"); do
@@ -228,10 +234,10 @@ for step in $(seq "$steps"); do
   answer "$PWD" "$work/warm"
   answer "$work/fresh" "$work/cold"
   same=yes
-  cmp -s "$work/warm" "$work/cold" || { same=no && diff "$work/cold" "$work/warm" >"$work/why" || true; }
+  agree "$work/cold" "$work/warm" || { same=no && diff "$work/cold" "$work/warm" >"$work/why" || true; }
   if [ -n "$second" ]; then
     wait "$second"
-    cmp -s "$work/second" "$work/cold" || { same=no && { echo 'two at once:' && diff "$work/cold" "$work/second"; } >"$work/why" || true; }
+    agree "$work/cold" "$work/second" || { same=no && { echo 'two at once:' && diff "$work/cold" "$work/second"; } >"$work/why" || true; }
   fi
   code="$(head -n 1 "$work/cold")" && codes+="$code"$'\n'
   if is 4; then
