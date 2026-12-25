@@ -1,0 +1,19 @@
+@page "/counter"
+<button @onclick="Up">@count</button>
+<Label Text="hi" />
+
+@code {
+    private int count;
+
+    [Parameter] public int Start { get; set; }
+
+    [SupplyParameterFromQuery] public int Step { get; set; }
+
+    [Inject] public ILogger<Counter> Log { get; set; } = null!;
+
+    protected override void OnInitialized() { this.count = this.Start + this.Step; this.Log.LogInformation("start"); }
+
+    private void Up() => this.count++;
+
+    private void DeadInMarkup() => this.count++;
+}

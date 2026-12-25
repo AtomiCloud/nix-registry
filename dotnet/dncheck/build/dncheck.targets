@@ -1,0 +1,43 @@
+<Project>
+  <!-- The compile step of this SDK, asked for its command line only: see dncheck.csproj. -->
+  <Import Project="commandline.targets" Condition="'$(Language)' == 'C#'" />
+  <PropertyGroup Condition="'$(Language)' == 'C#'">
+    <!-- The compile step calls these at its end, so only after a compile that passed. -->
+    <TargetsTriggeredByCompilation>$(TargetsTriggeredByCompilation);DnCheckKeep</TargetsTriggeredByCompilation>
+  </PropertyGroup>
+  <Target Name="DnCheckPrepare" BeforeTargets="CoreCompile" Condition="'$(Language)' == 'C#'">
+    <PropertyGroup>
+      <DnCheckOwn>$([System.IO.Path]::GetFullPath('$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))'))</DnCheckOwn>
+      <DnCheckFacts>$(DnCheckOwn)$(MSBuildProjectName).dncheck</DnCheckFacts>
+    </PropertyGroup>
+    <ItemGroup>
+      <!-- The compile step empties this list. -->
+      <DnCheckResource Include="@(_CoreCompileResourceInputs)" Condition="'%(WithCulture)' != 'true'" />
+    </ItemGroup>
+    <!-- Written only when they differ, so they are a reason to compile again only then. -->
+    <WriteLinesToFile File="$(DnCheckFacts).given" Lines="project=$(MSBuildProjectFullPath);facts=$(DnCheckFacts);own=$(DnCheckOwn);style=$(MSBuildToolsPath)/Sdks/Microsoft.NET.Sdk/codestyle/cs;format=$(MSBuildToolsPath)/DotnetTools/dotnet-format;@(ReferencePathWithRefAssemblies->'reference=%(FullPath)|%(MSBuildSourceProjectFile)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <WriteLinesToFile File="$(DnCheckFacts).globalconfig" Lines="is_global = true;dncheck_given = $([MSBuild]::ConvertToBase64('$(DnCheckFacts).given'))" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <!-- What a compile that failed has left. -->
+    <Delete Files="$(DnCheckFacts).new" />
+    <ItemGroup>
+      <Analyzer Include="$(MSBuildThisFileDirectory)../dncheck.dll" />
+      <EditorConfigFiles Include="$(DnCheckFacts).globalconfig" />
+      <CustomAdditionalCompileInputs Include="$(DnCheckFacts).given" />
+      <!-- An output of the compile step like the assembly: when it is missing or old, MSBuild compiles. -->
+      <CustomAdditionalCompileOutputs Include="$(DnCheckFacts)" />
+    </ItemGroup>
+    <PropertyGroup>
+      <DnCheckStart>$([System.DateTime]::UtcNow.Ticks)</DnCheckStart>
+    </PropertyGroup>
+  </Target>
+  <Target Name="DnCheckKeep">
+    <!-- If the analyzer failed there is no new one, and nobody may take the old one for it. -->
+    <Delete Files="$(DnCheckFacts)" />
+    <Move SourceFiles="$(DnCheckFacts).new" DestinationFiles="$(DnCheckFacts)" Condition="Exists('$(DnCheckFacts).new')" />
+    <WriteLinesToFile File="$(DnCheckRun)/$([System.Guid]::NewGuid()).compiled" Lines="$(DnCheckFacts)" />
+  </Target>
+  <!-- In every build, also when there was nothing to compile. dncheck compares it with what the facts were made from: MSBuild goes by dates only. -->
+  <Target Name="DnCheckSay" AfterTargets="CoreCompile" DependsOnTargets="$(DnCheckCommandLine)">
+    <WriteLinesToFile File="$(DnCheckRun)/$([System.Guid]::NewGuid()).project" Lines="project=$(MSBuildProjectFullPath);language=$(Language);test=$(IsTestProject);sdk=$(NETCoreSdkVersion);step=$(CSharpCoreTargetsPath);@(ProjectReference->'refers=%(FullPath)');facts=$(DnCheckFacts);start=$(DnCheckStart);@(DnCheckArgument->'argument=%(Identity)')" />
+  </Target>
+</Project>

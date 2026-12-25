@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
+    <RootNamespace>DnCheck</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <UseAppHost>false</UseAppHost>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="src/**/*.cs" />
+    <Reference Include="Microsoft.CodeAnalysis" HintPath="$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.dll" Private="false" />
+    <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll" Private="false" />
+    <Reference Include="Microsoft.CodeAnalysis.Workspaces" HintPath="$(MSBuildToolsPath)/DotnetTools/dotnet-format/Microsoft.CodeAnalysis.Workspaces.dll" Private="false" />
+    <Reference Include="System.Composition.Runtime" HintPath="$(MSBuildToolsPath)/DotnetTools/dotnet-format/System.Composition.Runtime.dll" Private="false" />
+    <None Include="build/*" LinkBase="build" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- The compile step of the SDK that dncheck is made with, word for word, but asked for its command line and not to compile. dncheck refuses a project that compiles in another way. -->
+  <Target Name="CommandLine" AfterTargets="CopyFilesToOutputDirectory">
+    <PropertyGroup>
+      <Step>$([System.IO.File]::ReadAllText('$(CSharpCoreTargetsPath)'))</Step>
+      <Step>$([System.Text.RegularExpressions.Regex]::Match($(Step), '&lt;Csc\s[^&gt;]*&gt;').Value)</Step>
+      <Asked>$([System.Text.RegularExpressions.Regex]::Replace($(Step), '\s(Condition|Resources|ProvideCommandLineArgs|SkipCompilerExecution)="[^"]*"', ''))</Asked>
+      <Asked>$([System.Text.RegularExpressions.Regex]::Replace($(Asked), '^&lt;Csc', '&lt;Csc SkipCompilerExecution="true" ProvideCommandLineArgs="true" Resources="@(DnCheckResource)%3B@(CompiledLicenseFile)"'))</Asked>
+    </PropertyGroup>
+    <Error Text="This SDK compiles in a way that dncheck does not know." Condition="!$(Step.Contains('ProvideCommandLineArgs=')) or !$(Step.Contains('SkipCompilerExecution=')) or !$(Step.Contains('Sources=')) or !$(Asked.StartsWith('&lt;Csc SkipCompilerExecution='))" />
+    <WriteLinesToFile File="$(OutDir)build/step.txt" Lines="$([MSBuild]::Escape($(Step)))" Overwrite="true" />
+    <WriteLinesToFile File="$(OutDir)build/commandline.targets" Lines="$([MSBuild]::Escape('&lt;Project&gt;&lt;PropertyGroup&gt;&lt;DnCheckCommandLine&gt;DnCheckAsk&lt;/DnCheckCommandLine&gt;&lt;/PropertyGroup&gt;&lt;Target Name=&quot;DnCheckAsk&quot;&gt;'))$([MSBuild]::Escape($(Asked)))$([MSBuild]::Escape('&lt;Output TaskParameter=&quot;CommandLineArgs&quot; ItemName=&quot;DnCheckArgument&quot; /&gt;&lt;/Csc&gt;&lt;/Target&gt;&lt;/Project&gt;'))" Overwrite="true" />
+  </Target>
+</Project>
