@@ -1124,7 +1124,8 @@ web_conventions() {
   sed 's/Microsoft.NET.Sdk/Microsoft.NET.Sdk.Web/' src/App/App.csproj >"$work/conventions.csproj" && cat "$work/conventions.csproj" >src/App/App.csproj
   want 1 "'DeadType' is never used" . --dead-code
   ! grep '^src/App' "$out" | grep -v "'[A-Za-z]*Dead[A-Za-z]*'" || fail 'the framework uses these'
-  grep -rhoE '\b[A-Za-z]*Dead[A-Za-z]*' src/App --include='*.cs' | sort -u >names
+  grep -rhoE '\b[A-Za-z]*Dead[A-Za-z]*' src/App --include='*.cs' --include='*.razor' --include='*.cshtml' | sort -u >names
+  { grep -q '^src/App/Components/Counter.razor:3: .*DeadService' "$out" && grep -q '^src/App/Pages/Sign.cshtml:6: .*DeadInPage' "$out"; } || fail 'a page is named by its own lines'
   while read -r name; do grep -q "'$name'" "$out" || fail "$name is dead"; done <names
 }
 
@@ -1940,6 +1941,22 @@ reference_to_nothing() {
   want 1 "'Dead' is never used" .
 }
 
+# The compiler reads only the code that Razor makes of a page. Who uses the page's project counts for the page as well.
+filter_and_pages() {
+  mkdir -p src/Pages src/Far
+  printf '<Project Sdk="Microsoft.NET.Sdk.Razor"><ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup></Project>\n' >src/Pages/Pages.csproj
+  printf '<b>@this.shown</b>\n@code {\n    private int shown = 1;\n\n    private int hidden;\n\n    public int Open() => 1;\n}\n' >src/Pages/Box.razor
+  project src/Far/Far.csproj '' '<ProjectReference Include="../Pages/Pages.csproj" /><FrameworkReference Include="Microsoft.AspNetCore.App" />'
+  printf 'namespace Far;\n\npublic class Child : Pages.Box\n{\n    public int Use() => this.Open();\n}\n' >src/Far/Child.cs
+  solution all src/App/App.csproj src/Lib/Lib.csproj src/Pages/Pages.csproj src/Far/Far.csproj
+  printf '{ "solution": { "path": "all.%s", "projects": [ "src/App/App.csproj", "src/Lib/Lib.csproj", "src/Pages/Pages.csproj" ] } }\n' "$sln" >some.slnf
+  want 1 "Box.razor:5: .*'hidden' is never used" some.slnf --dead-code
+  ! grep "'Open'" "$out" || fail 'somebody outside uses it'
+  printf '{ "solution": { "path": "all.%s", "projects": [ "src/Far/Far.csproj", "src/Lib/Lib.csproj" ] } }\n' "$sln" >other.slnf
+  want 1 "'Child' is never used" other.slnf --dead-code
+  ! grep 'Box.razor' "$out" || fail 'the filter does not name its project'
+}
+
 filter_in_another_folder() {
   mkdir filters && printf '{ "solution": { "path": "..\\\\all.%s", "projects": [ "src\\\\App\\\\App.csproj", "src\\\\Lib\\\\Lib.csproj" ] } }\n' "$sln" >filters/some.slnf
   green filters/some.slnf
@@ -2037,7 +2054,7 @@ environment_in_a_response_file after_a_delete killed_with_a_build_running no_bui
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
-file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on compared_records tuple_parts facts_of_another_dncheck inside_own_code
+file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on compared_records tuple_parts facts_of_another_dncheck inside_own_code filter_and_pages
 switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file

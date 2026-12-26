@@ -16,6 +16,9 @@ internal sealed class Web(Compilation compilation)
     private readonly Lazy<bool> hasMvc = new(() => compilation.GetTypeByMetadataName(Namespace + ".Mvc.ControllerAttribute") is not null
         && compilation.SyntaxTrees.Any(t => t.GetRoot().DescendantTokens().Any(n => n.ValueText is "ControllerBase" or "Controller" or "ApiController" or "ViewComponent" or "AddMvc" or "AddMvcCore" or "AddControllers" or "AddControllersWithViews" or "AddRazorPages")));
 
+    /// <summary>A file of HTML with code in it. The compiler sees the code that Razor makes of it, and there each line says where it comes from.</summary>
+    public static bool IsPage(string path) => path.EndsWith(".razor", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".cshtml", StringComparison.OrdinalIgnoreCase);
+
     public enum Part
     {
         None,
@@ -76,8 +79,8 @@ internal sealed class Web(Compilation compilation)
         var use = Use.None;
         foreach (var attribute in property.GetAttributes().Select(a => a.AttributeClass).OfType<INamedTypeSymbol>().Where(IsWeb))
         {
-            if (attribute.Name is "ParameterAttribute" or "InjectAttribute" or "TempDataAttribute" or "ViewDataAttribute" or "PersistentStateAttribute" || Derives(attribute, "CascadingParameterAttributeBase")) use |= Use.Read | Use.Write | Use.Framework;
-            else if (attribute.Name == "BindPropertyAttribute" || attribute.AllInterfaces.Any(i => i.Name == "IBindingSourceMetadata")) use |= Use.Write | Use.Framework;
+            if (attribute.Name is "ParameterAttribute" or "TempDataAttribute" or "ViewDataAttribute" or "PersistentStateAttribute" || Derives(attribute, "CascadingParameterAttributeBase")) use |= Use.Read | Use.Write | Use.Framework;
+            else if (attribute.Name is "BindPropertyAttribute" or "InjectAttribute" || attribute.AllInterfaces.Any(i => i.Name == "IBindingSourceMetadata")) use |= Use.Write | Use.Framework;
         }
         return use;
     }
