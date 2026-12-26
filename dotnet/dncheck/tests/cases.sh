@@ -859,6 +859,107 @@ EOF
   lib 'Used.Run()' && only_dead src/Lib/Used.cs
 }
 
+# From there on the code does not say what it is. A library had filled it, so it may be read there.
+seen_as_something_else() {
+  package Handlers && project src/Lib/Lib.csproj '' '<Reference Include="Handlers" HintPath="../../packages/Handlers.dll" />'
+  cat >src/Lib/Used.cs <<'EOF'
+using Handlers;
+
+namespace Lib;
+
+public class Animal { public int Legs { get; set; } }
+
+public class Cat : Animal { public int OfCat { get; set; } }
+
+public class Dog : Animal { public int OfDog { get; set; } }
+
+public class Cow : Animal { public int OfCow { get; set; } }
+
+public class Hen : Animal { public int OfHen { get; set; } }
+
+public class Pig : Animal { public int OfPig { get; set; } }
+
+public interface INamed;
+
+public class ByInterface : INamed { public int OfByInterface { get; set; } }
+
+public class ByObject { public int OfByObject { get; set; } }
+
+public class Loose { public int OfLoose { get; set; } }
+
+public class InQueue { public int OfInQueue { get; set; } }
+
+public class Listed { public int OfListed { get; set; } }
+
+public class ByReflection { public int OfByReflection { get; set; } }
+
+public class ByName { public int OfByName { get; set; } public int DeadBeside { get; set; } }
+
+public class ByItsType { public int OfByItsType { get; set; } public int DeadBesideIt { get; set; } }
+
+public class StillItself { public int DeadInItself { get; set; } }
+
+public class Parent { public int DeadInParent { get; set; } }
+
+public class Child : Parent { public int DeadInChild { get; set; } }
+
+public class Tested { public int DeadInTested { get; set; } }
+
+public class InLambda { public int DeadInLambda { get; set; } }
+
+public class Counted { public int DeadInCounted { get; set; } }
+
+public interface ICounter<T> { int Count(T one); }
+
+public class Counter<T> : ICounter<T> { public int Count(T one) => one is null ? 0 : 1; }
+
+public static class Used
+{
+    private static readonly List<object> Queue = [];
+
+    public static int Run()
+    {
+        Animal cat = Rows.Read<Cat>("")!;
+        Bus.Publish(cat);
+        Animal later;
+        later = Rows.Read<Dog>("")!;
+        Bus.Publish(later);
+        Bus.Publish(Born());
+        Send(Rows.Read<Hen>("")!);
+        foreach (Animal pig in Rows.Read<List<Pig>>("")!) Bus.Publish(pig);
+        INamed named = Rows.Read<ByInterface>("")!;
+        Bus.Publish(named);
+        var plain = (object)Rows.Read<ByObject>("")!;
+        Bus.Publish(plain);
+        dynamic loose = Rows.Read<Loose>("")!;
+        Console.WriteLine(loose.OfLoose);
+        Keep(Rows.Read<InQueue>("")!);
+        foreach (var one in Queue) Bus.Publish(one);
+        Bus.Publish(new List<object> { Rows.Read<Listed>("")! });
+        var row = Rows.Read<ByReflection>("")!;
+        foreach (var property in typeof(ByReflection).GetProperties()) Console.WriteLine(property.GetValue(row));
+        Console.WriteLine(typeof(ByName).GetProperty("OfByName")!.GetValue(Rows.Read<ByName>("")));
+        var typed = Rows.Read<ByItsType>("")!;
+        Console.WriteLine(typed.GetType().GetProperty("OfByItsType")!.GetValue(typed));
+        Delegate handler = (InLambda one) => one is null ? 0 : 1;
+        Console.WriteLine(handler.Method.Name + (Rows.Read<InLambda>("") is null));
+        ICounter<Counted> counter = new Counter<Counted>();
+        Console.WriteLine(counter.Count(Rows.Read<Counted>("")!));
+        IEnumerable<StillItself> many = Rows.Read<List<StillItself>>("")!;
+        var child = (Child?)Rows.Read<Parent>("");
+        return many.Count() + (child is null ? 1 : 2) + (Rows.Read<Child>("") is null ? 1 : 2) + ((object?)Rows.Read<Tested>("") == null ? 1 : 2);
+    }
+
+    private static Animal Born() => Rows.Read<Cow>("")!;
+
+    private static void Send(Animal one) => Bus.Publish(one);
+
+    private static void Keep(object one) => Queue.Add(one);
+}
+EOF
+  lib 'Used.Run()' && only_dead src/Lib/Used.cs
+}
+
 # The compiler's own comparison looks at all that a record stores.
 compared_records() {
   cat >src/Lib/Used.cs <<'EOF'
@@ -2054,7 +2155,7 @@ environment_in_a_response_file after_a_delete killed_with_a_build_running no_bui
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
-file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on compared_records tuple_parts facts_of_another_dncheck inside_own_code filter_and_pages
+file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on seen_as_something_else compared_records tuple_parts facts_of_another_dncheck inside_own_code filter_and_pages
 switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file

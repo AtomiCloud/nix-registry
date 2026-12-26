@@ -123,6 +123,15 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
         }
     }
 
+    /// <summary>`Send(cat)` for a parameter of type `Animal`. What a library does with an `object` is known elsewhere.</summary>
+    public void Widen(ArgumentSyntax node)
+    {
+        var info = model.GetTypeInfo(node.Expression);
+        if (SymbolEqualityComparer.Default.Equals(info.Type, info.ConvertedType)) return;
+        if (info.ConvertedType?.SpecialType == SpecialType.System_Object && node.Parent?.Parent is { } call && model.GetSymbolInfo(call).Symbol is IMethodSymbol method && !names.IsOurs(method) && method.OriginalDefinition.Parameters.Any(IsObject)) return;
+        this.Looks.Widen(info.Type, info.ConvertedType);
+    }
+
     /// <summary>`new Message&lt;Order> { Value = order }`.</summary>
     public void Put(AssignmentExpressionSyntax node)
     {
@@ -141,12 +150,12 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
         if ((node.Expression as MemberAccessExpressionSyntax)?.Expression is { } self && !method.IsStatic) this.Looks.At(Flow.Compared, self);
     }
 
-    // `typeof(T).GetProperties()` or `value.GetType().GetProperties()`, also by way of a variable. Of a type that is named here, only the names may be wanted.
+    // `typeof(T).GetProperties()` or `value.GetType().GetProperties()`, also by way of a variable. Of a type that is named here, only the names may be wanted: that reads what a library had filled, and nothing else.
     private void Inspect(ExpressionSyntax from, string what, int steps)
     {
         switch (from)
         {
-            case TypeOfExpressionSyntax of when model.GetTypeInfo(of.Type).Type is ITypeParameterSymbol type: this.Looks.At(what, type); break;
+            case TypeOfExpressionSyntax of when model.GetTypeInfo(of.Type).Type is { } type: this.Looks.At(type is ITypeParameterSymbol || Flow.One(what) is not null ? what : Flow.Passed, type); break;
             case InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "GetType", Expression: var value } }: this.Looks.At(what, value); break;
             case InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "GetTypeInfo", Expression: var type } }: this.Inspect(type, what, steps); break;
             case IdentifierNameSyntax or MemberAccessExpressionSyntax when steps < 3 && model.GetSymbolInfo(from).Symbol is { Kind: SymbolKind.Local or SymbolKind.Field, DeclaringSyntaxReferences: [var place] }

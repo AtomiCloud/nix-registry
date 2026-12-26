@@ -57,9 +57,42 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
             case Flow.Printed: this.Printed(type, from); break;
             case Flow.Compared: this.Compared(type, from); break;
             case Flow.Passed: this.Passed(type, from); break;
-            default: break;
+            default: this.One(type, Flow.One(what), from); break;
         }
     }
+
+    private void One(ITypeSymbol type, string? name, string? from)
+    {
+        for (var t = type; name is not null && t is not null && names.IsOurs(t); t = t.BaseType)
+        {
+            foreach (var member in t.GetMembers(name)) this.Read(member, from);
+        }
+    }
+
+    /// <summary>`Animal one = cat;`: from here on the code does not say what it is. What a library had filled may be read there.</summary>
+    public void Widen(ExpressionSyntax? value)
+    {
+        if (value is null) return;
+        var info = model.GetTypeInfo(value);
+        this.Widen(info.Type, info.ConvertedType);
+    }
+
+    public void Widen(ITypeSymbol? type, ITypeSymbol? to)
+    {
+        if (type is null || to is null || SymbolEqualityComparer.Default.Equals(type, to)) return;
+        var lost = this.Ours(type).Except(this.Ours(to), SymbolEqualityComparer.Default).OfType<ITypeSymbol>().ToList();
+        if (lost.Count == 0 || model.Compilation.ClassifyConversion(type, to) is not ({ IsReference: true } or { IsBoxing: true }) || !model.Compilation.HasImplicitConversion(type, to)) return;
+        foreach (var one in lost)
+        {
+            // Of a `CountStore<Order>` as an `IStore<Order>` everybody still knows what is in it.
+            var inside = one is INamedTypeSymbol named ? named.TypeArguments.SelectMany(this.Ours).ToList() : [];
+            if (inside.Count == 0 || inside.Exists(i => lost.Contains(i, SymbolEqualityComparer.Default))) this.Follow(Flow.Passed, one, null);
+        }
+    }
+
+    // A delegate names types, but holds no object of them.
+    private IEnumerable<ITypeSymbol> Ours(ITypeSymbol type) => type.TypeKind == TypeKind.Delegate ? [] : (type switch { IArrayTypeSymbol array => this.Ours(array.ElementType), INamedTypeSymbol named => named.TypeArguments.SelectMany(this.Ours), _ => [] })
+        .Concat(type is ITypeParameterSymbol || names.IsOurs(type) ? [type] : []);
 
     // System.Text.Json reads every public property, and those of the values it finds there. A converter may do anything.
     private void Shown(ITypeSymbol type, string? from)

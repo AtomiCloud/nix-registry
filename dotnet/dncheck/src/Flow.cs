@@ -45,6 +45,9 @@ internal static class Flow
     /// <summary>`typeof(T).GetProperty("Id")`: this one is read, and no other.</summary>
     public static string OneOf(string member) => Has + member;
 
+    /// <summary>The name of that one.</summary>
+    public static string? One(string what) => what.StartsWith(Has, StringComparison.Ordinal) ? what[Has.Length..] : null;
+
     /// <summary>All that follows, as uses of types and members.</summary>
     /// <param name="known">One name for what two projects declare in a file that they share.</param>
     public static List<(string Name, Use Use)> Follow(List<Sheet> sheets, Func<string, string> known)
@@ -72,7 +75,7 @@ internal static class Flow
             }
             foreach (var to in edges[of]) left.Push(Mark(to, what));
             if (what.StartsWith(Made, StringComparison.Ordinal)) MakeOne(of, what);
-            if (what.StartsWith(Has, StringComparison.Ordinal)) ReadOne(of, what[Has.Length..]);
+            if (One(what) is { } one) ReadOne(of, one);
             if (!of.StartsWith('~') && of.LastIndexOf('#') is > 0 and var part)
             {
                 foreach (var contract in contracts[of[..part]]) left.Push(Mark(contract + of[part..], what));

@@ -530,6 +530,8 @@ internal sealed class Usage
         {
             this.Numbered(node);
             this.Operator(node);
+            // `(object)row == null` only asks whether there is one.
+            if (node.Parent is not BinaryExpressionSyntax) this.reach.Looks.Widen(this.model.GetTypeInfo(node.Expression).Type, this.model.GetTypeInfo(node).Type);
             base.VisitCastExpression(node);
         }
 
@@ -537,8 +539,48 @@ internal sealed class Usage
         {
             if (!node.IsKind(SyntaxKind.SimpleAssignmentExpression)) this.Operator(node);
             else if (node.Left is TupleExpressionSyntax or DeclarationExpressionSyntax) this.Deconstruct(this.model.GetDeconstructionInfo(node));
-            else this.reach.Put(node);
+            else
+            {
+                this.reach.Put(node);
+                this.reach.Looks.Widen(node.Right);
+            }
             base.VisitAssignmentExpression(node);
+        }
+
+        public override void VisitEqualsValueClause(EqualsValueClauseSyntax node)
+        {
+            this.reach.Looks.Widen(node.Value);
+            base.VisitEqualsValueClause(node);
+        }
+
+        public override void VisitReturnStatement(ReturnStatementSyntax node)
+        {
+            this.reach.Looks.Widen(node.Expression);
+            base.VisitReturnStatement(node);
+        }
+
+        public override void VisitYieldStatement(YieldStatementSyntax node)
+        {
+            this.reach.Looks.Widen(node.Expression);
+            base.VisitYieldStatement(node);
+        }
+
+        public override void VisitArrowExpressionClause(ArrowExpressionClauseSyntax node)
+        {
+            this.reach.Looks.Widen(node.Expression);
+            base.VisitArrowExpressionClause(node);
+        }
+
+        public override void VisitExpressionElement(ExpressionElementSyntax node)
+        {
+            this.reach.Looks.Widen(node.Expression);
+            base.VisitExpressionElement(node);
+        }
+
+        public override void VisitArgument(ArgumentSyntax node)
+        {
+            this.reach.Widen(node);
+            base.VisitArgument(node);
         }
 
         public override void VisitForEachStatement(ForEachStatementSyntax node)
@@ -576,6 +618,7 @@ internal sealed class Usage
             {
                 foreach (var item in node.Expressions) this.Record(this.model.GetCollectionInitializerSymbolInfo(item).Symbol, Use.Call);
             }
+            if (!node.IsKind(SyntaxKind.ObjectInitializerExpression)) foreach (var item in node.Expressions) this.reach.Looks.Widen(item);
             base.VisitInitializerExpression(node);
         }
 
@@ -616,6 +659,7 @@ internal sealed class Usage
         private void ForEach(CommonForEachStatementSyntax node)
         {
             var info = this.model.GetForEachStatementInfo(node);
+            if (node is ForEachStatementSyntax plain) this.reach.Looks.Widen(info.ElementType, this.model.GetDeclaredSymbol(plain)?.Type);
             this.Record(info.GetEnumeratorMethod, Use.Call | Use.ResultUsed);
             this.Record(info.MoveNextMethod, Use.Call | Use.ResultUsed);
             this.Record(info.CurrentProperty, Use.Read);
