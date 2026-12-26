@@ -29,6 +29,9 @@ internal sealed class Usage
             .Any(a => names.IsOurs(a.GlobalNamespace) && HasConversion(a.GlobalNamespace));
     }
 
+    /// <summary>What somebody else wrote, and not .NET itself.</summary>
+    public bool IsPackage(ISymbol symbol) => this.libraries.IsPackage(symbol.ContainingAssembly);
+
     /// <summary>As one of the rules, the walk shares with them what the compiler finds out about the code.</summary>
     public void Walk(SemanticModel model)
     {

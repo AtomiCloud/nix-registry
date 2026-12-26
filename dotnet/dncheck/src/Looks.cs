@@ -10,6 +10,7 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
 {
     private readonly Dictionary<(string What, string? From), HashSet<ITypeSymbol>> seen = [];
     private readonly HashSet<string> named = new(StringComparer.Ordinal);
+    private readonly Dictionary<ITypeParameterSymbol, bool> labels = new(SymbolEqualityComparer.Default);
 
     /// <summary>This happens to a value.</summary>
     /// <param name="type">Its type, where that is not what the code itself says: before it became an `object`.</param>
@@ -157,8 +158,29 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
         else foreach (var from in wider.SelectMany(w => Flow.OfValues, Flow.Mark)) usage.Leads(from, Flow.Mark(name, Flow.Passed));
     }
 
+    // An `ILogger<Order>` only carries the name of the order, and nobody gets one out of it. What a package keeps inside, nobody knows.
+    private IEnumerable<ITypeSymbol> Contents(INamedTypeSymbol type) => names.IsOurs(type) || usage.IsPackage(type) ? type.TypeArguments : type.TypeArguments.Where((_, i) => !this.IsLabel(type.OriginalDefinition, i));
+
+    private bool IsLabel(INamedTypeSymbol type, int index)
+    {
+        // A nested `Dictionary<K, V>.Enumerator` has the parameters of the type around it.
+        if (index >= type.TypeParameters.Length) return false;
+        var of = type.TypeParameters[index];
+        if (this.labels.TryGetValue(of, out var known)) return known;
+        var bases = type.AllInterfaces.ToList();
+        for (var t = type.BaseType; t is not null; t = t.BaseType) bases.Add(t);
+        return this.labels[of] = !type.GetMembers().Any(m => m switch
+        {
+            IMethodSymbol method => Mentions(method.ReturnType, of) || method.Parameters.Any(p => Mentions(p.Type, of)),
+            IPropertySymbol property => Mentions(property.Type, of),
+            IFieldSymbol field => Mentions(field.Type, of),
+            IEventSymbol one => Mentions(one.Type, of),
+            _ => false,
+        }) && !bases.Exists(b => b.TypeArguments.Where((a, i) => Mentions(a, of) && !this.IsLabel(b.OriginalDefinition, i)).Any());
+    }
+
     // A delegate names types, but holds no object of them.
-    private IEnumerable<ITypeSymbol> Ours(ITypeSymbol type) => type.TypeKind == TypeKind.Delegate ? [] : (type switch { IArrayTypeSymbol array => this.Ours(array.ElementType), INamedTypeSymbol named => named.TypeArguments.SelectMany(this.Ours), _ => [] })
+    private IEnumerable<ITypeSymbol> Ours(ITypeSymbol type) => type.TypeKind == TypeKind.Delegate ? [] : (type switch { IArrayTypeSymbol array => this.Ours(array.ElementType), INamedTypeSymbol named => this.Contents(named).SelectMany(this.Ours), _ => [] })
         .Concat(type is ITypeParameterSymbol || names.IsOurs(type) ? [type] : []);
 
     // System.Text.Json reads every public property, and those of the values it finds there. A converter may do anything.
@@ -250,7 +272,7 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
         }
         if (type is INamedTypeSymbol { IsGenericType: true, TypeKind: not TypeKind.Delegate, Name: not "Expression" } holder && (names.IsOurs(holder) || Frameworks.IsOfNet(holder)))
         {
-            foreach (var argument in holder.TypeArguments) this.Follow(Flow.Passed, argument, from);
+            foreach (var argument in this.Contents(holder)) this.Follow(Flow.Passed, argument, from);
         }
         if (names.Of(type) is not { } name) return;
         if (from is null) usage.Add(name, Use.Pass);
