@@ -29,6 +29,9 @@ internal sealed class Usage
             .Any(a => names.IsOurs(a.GlobalNamespace) && HasConversion(a.GlobalNamespace));
     }
 
+    /// <summary>What somebody else wrote, and not .NET itself.</summary>
+    public bool IsPackage(ISymbol symbol) => this.libraries.IsPackage(symbol.ContainingAssembly);
+
     /// <summary>As one of the rules, the walk shares with them what the compiler finds out about the code.</summary>
     public void Walk(SemanticModel model)
     {
@@ -94,6 +97,7 @@ internal sealed class Usage
             this.Declare(node, declared);
             if (this.usage.conversions && node is ExpressionSyntax expression && this.model.GetConversion(expression).MethodSymbol is { } convert)
                 this.Record(convert, Use.Call | Use.ResultUsed | Use.Read);
+            if (node is ExpressionSyntax and not LiteralExpressionSyntax and not PredefinedTypeSyntax) this.reach.Widen((ExpressionSyntax)node);
             base.Visit(node);
             if (declared is not null) this.inside.Pop();
         }
@@ -213,6 +217,7 @@ internal sealed class Usage
         /// <param name="marks">As in DynamicallyAccessedMemberTypes: 1 the public one without parameters, 2 the other public ones, 4 those that are not public.</param>
         private void Constructed(ITypeSymbol type, int marks)
         {
+            if (type is ITypeParameterSymbol && this.names.Of(type) is { } open) this.usage.Add(Flow.Mark(Flow.Bound(open), Flow.IsBuilt(marks)), Use.Read);
             if (type is not INamedTypeSymbol named || this.names.Of(named) is not { } name) return;
             if ((marks & 4) != 0) this.usage.Add(Names.Hidden(name), Use.Call | Use.Mention);
             foreach (var constructor in named.InstanceConstructors.Where(c => (marks & (c.DeclaredAccessibility != Accessibility.Public ? 4 : c.Parameters.IsEmpty ? 1 : 2)) != 0)) this.usage.Add(constructor, Use.Call | Use.ResultUsed | Use.Mention);
@@ -244,6 +249,7 @@ internal sealed class Usage
                 else if (arguments[i] is ITypeParameterSymbol && !makes && (marks & Properties) != 0) this.CreatedByFramework(arguments[i], named);
                 if (makes && !Web.IsComponent(arguments[i])) this.CreatedByFramework(arguments[i], named, inside);
                 if (symbol is IMethodSymbol { ContainingType.Name: "FilterCollection" }) marks |= Constructors;
+                if (arguments[i] is ITypeParameterSymbol && ((marks & Constructors) != 0 || parameters[i].HasConstructorConstraint)) this.Constructed(arguments[i], marks | (parameters[i].HasConstructorConstraint ? 1 : 0));
                 if (arguments[i] is not INamedTypeSymbol argument || ((marks & Constructors) == 0 && !parameters[i].HasConstructorConstraint && !makes)) continue;
                 if (!this.names.IsOurs(argument)) continue;
                 this.Constructed(argument, makes && symbol is IMethodSymbol looks && Libraries.Reflects(looks) ? -1 : marks | (parameters[i].HasConstructorConstraint ? 1 : 0));
@@ -358,12 +364,14 @@ internal sealed class Usage
 
         public override void VisitConstructorInitializer(ConstructorInitializerSyntax node)
         {
+            if (this.model.GetSymbolInfo(node).Symbol is IMethodSymbol above) this.reach.Handed(above, node);
             this.Record(this.model.GetSymbolInfo(node).Symbol, Use.Call | Use.ResultUsed);
             base.VisitConstructorInitializer(node);
         }
 
         public override void VisitPrimaryConstructorBaseType(PrimaryConstructorBaseTypeSyntax node)
         {
+            if (this.model.GetSymbolInfo(node).Symbol is IMethodSymbol above) this.reach.Handed(above, node);
             this.Record(this.model.GetSymbolInfo(node).Symbol, Use.Call | Use.ResultUsed);
             base.VisitPrimaryConstructorBaseType(node);
         }
@@ -376,6 +384,11 @@ internal sealed class Usage
                 this.Record(constructor.ContainingType, Use.Create | Use.Mention);
                 if (Frameworks.NamesMember(constructor.ContainingType.Name)) this.NamedMember(node);
                 if (constructor.ContainingType.Name == "DebuggerTypeProxyAttribute") this.Shown(node);
+                if (constructor.ContainingType.Name == "JsonDerivedTypeAttribute" && node is { ArgumentList.Arguments: [{ Expression: TypeOfExpressionSyntax { Type: var name } }, ..], Parent.Parent: TypeDeclarationSyntax pet } && this.model.GetTypeInfo(name).Type is { } derived)
+                {
+                    this.CreatedByFramework(derived, Use.Fill);
+                    this.reach.Looks.Derived(this.model.GetDeclaredSymbol(pet)!, derived);
+                }
                 if (!this.names.IsOurs(constructor)) this.reach.Given(constructor, node.ArgumentList?.Arguments.Select(a => a.Expression) ?? []);
             }
             base.VisitAttribute(node);
@@ -392,6 +405,11 @@ internal sealed class Usage
 
         public override void VisitSpreadElement(SpreadElementSyntax node)
         {
+            if (this.model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.ISpreadOperation spread && node.Parent is ExpressionSyntax list && this.model.GetTypeInfo(list).ConvertedType is { } into) 
+            {
+                this.reach.Looks.Widen(spread.ElementType, Reach.Element(into));
+                this.reach.Looks.IntoBag(spread.ElementType, Reach.Element(into));
+            }
             this.Pattern(node.Expression, node.SpanStart, WellKnownMemberNames.GetEnumeratorMethodName);
             base.VisitSpreadElement(node);
         }
@@ -487,7 +505,11 @@ internal sealed class Usage
         public override void VisitTypeOfExpression(TypeOfExpressionSyntax node)
         {
             // Reflection may create it: `[ClassData(typeof(X))]`, containers, serializers.
-            this.Record(this.model.GetTypeInfo(node.Type).Type, Use.Create);
+            var type = this.model.GetTypeInfo(node.Type).Type;
+            this.Record(type, Use.Create);
+            // Of a type that only a caller knows, `typeof(T).Name` and `typeof(T) == other` make none.
+            if (type is ITypeParameterSymbol && node.Parent is not (BinaryExpressionSyntax or MemberAccessExpressionSyntax)) this.Constructed(type, 3 | Flow.Filled);
+            this.reach.Searched(node);
             base.VisitTypeOfExpression(node);
         }
 
@@ -509,6 +531,12 @@ internal sealed class Usage
         {
             this.Operator(node);
             this.reach.Text(node);
+            if (node.IsKind(SyntaxKind.AsExpression))
+            {
+                this.reach.MakesHeir(this.model.GetTypeInfo(node).Type, node.Left);
+                this.reach.Looks.Asked(this.model.GetTypeInfo(node.Left).Type, this.model.GetTypeInfo(node).Type, node.Left);
+            }
+            if (node.Kind() is SyntaxKind.AsExpression or SyntaxKind.CoalesceExpression) this.reach.Looks.Widen(this.model.GetTypeInfo(node.Left).Type, this.model.GetTypeInfo(node).Type);
             if (node.Kind() is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && this.model.GetTypeInfo(node.Left).Type is { IsTupleType: true } pair) this.reach.Looks.At(Flow.Compared, pair);
             if (node.IsKind(SyntaxKind.LogicalAndExpression) || node.IsKind(SyntaxKind.LogicalOrExpression)) this.Condition(node.Left);
             base.VisitBinaryExpression(node);
@@ -530,6 +558,10 @@ internal sealed class Usage
         {
             this.Numbered(node);
             this.Operator(node);
+            this.reach.MakesHeir(this.model.GetTypeInfo(node.Type).Type, node.Expression);
+            if (this.model.GetTypeInfo(node.Expression).Type is { SpecialType: not SpecialType.System_Object } from) this.reach.Looks.Asked(from, this.model.GetTypeInfo(node.Type).Type, node.Expression);
+            // `(object)row == null` only asks whether there is one.
+            if (node.Ancestors().First(a => a is not ParenthesizedExpressionSyntax) is not BinaryExpressionSyntax) this.reach.Looks.Widen(this.model.GetTypeInfo(node.Expression).Type, this.model.GetTypeInfo(node).Type);
             base.VisitCastExpression(node);
         }
 
@@ -554,11 +586,42 @@ internal sealed class Usage
             base.VisitForEachVariableStatement(node);
         }
 
+        public override void VisitDeclarationPattern(DeclarationPatternSyntax node)
+        {
+            this.Named(node, node.Type);
+            base.VisitDeclarationPattern(node);
+        }
+
         public override void VisitRecursivePattern(RecursivePatternSyntax node)
         {
             if (node.PositionalPatternClause is not null && this.model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.IRecursivePatternOperation pattern)
                 this.Deconstructed(pattern.DeconstructSymbol);
+            if (node.Designation is not null) this.Named(node, node.Type);
             base.VisitRecursivePattern(node);
+        }
+
+        public override void VisitVarPattern(VarPatternSyntax node)
+        {
+            this.Named(node, null);
+            base.VisitVarPattern(node);
+        }
+
+        // `row is IAudited one`, also with `not`, `and` or `or` around it: from here on the row has another name.
+        private void Named(PatternSyntax node, TypeSyntax? asked)
+        {
+            SyntaxNode? around = node.Parent;
+            while (around is UnaryPatternSyntax or BinaryPatternSyntax or ParenthesizedPatternSyntax) around = around.Parent;
+            var value = around switch
+            {
+                IsPatternExpressionSyntax one => one.Expression,
+                CasePatternSwitchLabelSyntax { Parent.Parent: SwitchStatementSyntax one } => one.Expression,
+                SwitchExpressionArmSyntax { Parent: SwitchExpressionSyntax one } => one.GoverningExpression,
+                _ => null,
+            };
+            if (asked is not null && value is not null) this.reach.MakesHeir(this.model.GetTypeInfo(asked).Type, value);
+            if (this.model.GetOperation(node) is not Microsoft.CodeAnalysis.Operations.IPatternOperation wider) return;
+            this.reach.Looks.Widen(wider.InputType, wider.NarrowedType);
+            this.reach.Looks.Asked(wider.InputType, wider.NarrowedType, value);
         }
 
         public override void VisitAwaitExpression(AwaitExpressionSyntax node)
@@ -616,6 +679,7 @@ internal sealed class Usage
         private void ForEach(CommonForEachStatementSyntax node)
         {
             var info = this.model.GetForEachStatementInfo(node);
+            if (node is ForEachStatementSyntax plain) this.reach.Looks.Widen(info.ElementType, this.model.GetDeclaredSymbol(plain)?.Type);
             this.Record(info.GetEnumeratorMethod, Use.Call | Use.ResultUsed);
             this.Record(info.MoveNextMethod, Use.Call | Use.ResultUsed);
             this.Record(info.CurrentProperty, Use.Read);
