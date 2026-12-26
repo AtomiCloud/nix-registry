@@ -83,6 +83,19 @@ internal sealed class Libraries(Compilation compilation, Names names)
         _ => false,
     };
 
+    /// <summary>`Publish(order)`: nothing with an order in it comes back, and nobody else brings one along, so the library itself looks at it. `Validate(rules, order)` leaves that to the rules.</summary>
+    public static bool Keeps(IMethodSymbol method, IParameterSymbol parameter) => !Frameworks.OnlyChecks(method)
+        && method.TypeParameters.Any(t => Holds(parameter.Type, t) && !Carries(method.ReturnType, t) && !method.Parameters.Any(p => !SymbolEqualityComparer.Default.Equals(p, parameter) && Mentions(p.Type)));
+
+    /// <summary>A type parameter is in it.</summary>
+    public static bool Mentions(ITypeSymbol type) => type switch
+    {
+        ITypeParameterSymbol => true,
+        IArrayTypeSymbol array => Mentions(array.ElementType),
+        INamedTypeSymbol named => named.TypeArguments.Any(Mentions),
+        _ => false,
+    };
+
     // What a delegate takes, the library has to come up with. What it gives back is the caller's.
     private static bool Carries(ITypeSymbol type, ITypeParameterSymbol of) => type switch
     {

@@ -1,0 +1,95 @@
+namespace DnCheck;
+
+/// <summary>
+/// Generic code of ours, and a method with a parameter of type `object`, says what happens to a value but not to which type. The callers say which type, but not what happens.
+/// Each project writes down its half, and here both come together: what is done with the parameter is done with every type that a caller gives.
+/// </summary>
+internal static class Flow
+{
+    /// <summary>Somebody reads every property, as JSON does.</summary>
+    public const string Shown = "shown";
+
+    /// <summary>It becomes text, as `$"{value}"` does.</summary>
+    public const string Printed = "printed";
+
+    /// <summary>It is compared with another one.</summary>
+    public const string Compared = "compared";
+
+    /// <summary>A library gets it. What that library or another had filled is then read there.</summary>
+    public const string Passed = "passed";
+
+    /// <summary>`Enum.Parse&lt;T>(text)`: any of its members can come out.</summary>
+    public const string Parsed = "parsed";
+
+    private const string Made = "made:";
+
+    public static readonly string[] OfValues = [Shown, Printed, Compared, Passed];
+
+    /// <summary>That something happens to a value or a type.</summary>
+    public static string Mark(string of, string what) => $"{of}!{what}";
+
+    /// <summary>A type parameter as such, apart from the values that have its type: what holds for it holds also where nobody gives a value.</summary>
+    public static string Bound(string of) => of + "?";
+
+    /// <summary>What a type holds, for when a framework makes one from data.</summary>
+    public static string Inside(string of) => of + "?in";
+
+    /// <summary>A constructor among these.</summary>
+    public static string Constructor(string of) => "=" + of;
+
+    /// <summary>A framework makes one.</summary>
+    /// <param name="inside">How it makes what is inside.</param>
+    public static string IsMade(Use how, Use inside) => $"{Made}{(int)how}:{(int)inside}";
+
+    /// <summary>All that follows, as uses of types and members.</summary>
+    /// <param name="known">One name for what two projects declare in a file that they share.</param>
+    public static List<(string Name, Use Use)> Follow(List<Sheet> sheets, Func<string, string> known)
+    {
+        var found = new List<(string, Use)>();
+        var left = new Stack<string>(sheets.SelectMany(s => s.Uses.Keys).Where(n => n.Contains('!')).Select(Known));
+        if (left.Count == 0) return found;
+        var edges = sheets.SelectMany(s => s.Flows).Select(f => (From: Known(f.From), To: Known(f.To))).Distinct().ToLookup(f => f.From, f => f.To, StringComparer.Ordinal);
+        // Who calls `IStore.Save` can reach what `JsonStore.Save` does.
+        var contracts = sheets.SelectMany(s => s.Types).SelectMany(t => t.Contracts.Where(c => c.Contract.Length > 0).Select(c => (Of: c.Implementation, Is: c.Contract)).Concat(t.Members.Where(m => m.Overrides is not null).Select(m => (Of: m.Id, Is: m.Overrides!))))
+            .Select(c => (Of: known(c.Of), Is: known(c.Is))).Distinct().ToLookup(c => c.Of, c => c.Is, StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        while (left.TryPop(out var state))
+        {
+            if (!seen.Add(state)) continue;
+            var at = state.LastIndexOf('!');
+            var (of, what) = (state[..at], state[(at + 1)..]);
+            foreach (var to in edges[state])
+            {
+                if (to.Contains('!')) left.Push(to);
+                else found.Add((to, what switch { Passed => Use.Pass, Parsed => Use.Mention | Use.Framework, _ => Use.Read | Use.Framework }));
+            }
+            foreach (var to in edges[of]) left.Push(Mark(to, what));
+            if (what.StartsWith(Made, StringComparison.Ordinal)) MakeOne(of, what);
+            if (!of.StartsWith('~') && of.LastIndexOf('#') is > 0 and var part)
+            {
+                foreach (var contract in contracts[of[..part]]) left.Push(Mark(contract + of[part..], what));
+            }
+        }
+        return found;
+
+        void MakeOne(string of, string what)
+        {
+            var type = of[..^1];
+            var how = what[Made.Length..].Split(':').Select(n => (Use)int.Parse(n, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+            if (!type.StartsWith('~') && !type.Contains('#')) found.Add((type, Use.Create | Use.Mention | how[0]));
+            foreach (var to in edges[Inside(type)])
+            {
+                if (to.StartsWith('=')) found.Add((to[1..], Use.Call | Use.ResultUsed | Use.Mention));
+                else left.Push(Mark(to, IsMade(how[1], how[1])));
+            }
+        }
+
+        string Known(string name)
+        {
+            if (name[0] is '~') return name;
+            var start = name[0] is '=' ? 1 : 0;
+            var end = name.IndexOfAny(['!', '?']);
+            return end < 0 ? name[..start] + known(name[start..]) : name[..start] + known(name[start..end]) + name[end..];
+        }
+    }
+}

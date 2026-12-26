@@ -153,7 +153,10 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
 
     // Counted up with every change of what is written and how, so that facts of another dncheck are made again and not misread.
     // One that does not know of this number takes it for the count of the texts, and then the file is too short for it.
-    private const int Format = 1_000_001;
+    private const int Format = 1_000_002;
+
+    /// <summary>What is done with the first is done with the second. See <see cref="Flow"/>.</summary>
+    public List<(string From, string To)> Flows { get; init; } = [];
 
     /// <summary>All that the project's code is in, with the pages that the compiler only sees as generated code.</summary>
     public IEnumerable<string> Files() => this.Read.Select(r => r.Path).Concat(this.Types.SelectMany(t => t.Members.Prepend(t.Self)).Concat(this.Inner).Select(m => m.Place.File).OfType<string>()).Distinct();
@@ -229,6 +232,11 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
             Text(r.Path);
             Text(r.Sum);
         });
+        All(this.Flows, f =>
+        {
+            Text(f.From);
+            Text(f.To);
+        });
         All(this.Lint, f =>
         {
             Text(f.Rule);
@@ -287,11 +295,12 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
         Member OfMember() => new((Kind)from.ReadByte(), Text(), Text(), (Is)Number(), At(), Maybe(), All(OfParameter), All(OfParameter)) { Accessors = All(OfMember), Parts = All(OfParameter) };
 
         var read = All(() => (Text(), Text(), Text()));
+        var flows = All(() => (Text(), Text()));
         return new Sheet(
             All(() => new Finding("lint", Text(), Text(), Number(), Text())),
             All(() => new TypeSheet(OfMember(), Maybe(), All(Text), All(() => (Text(), Text())), All(Text), All(OfMember))),
             All(OfMember),
             All(() => KeyValuePair.Create(Text(), Number())).ToDictionary(StringComparer.Ordinal),
-            All(() => KeyValuePair.Create(Text(), All(() => (Number(), Text())))).ToDictionary(StringComparer.Ordinal)) { Read = read };
+            All(() => KeyValuePair.Create(Text(), All(() => (Number(), Text())))).ToDictionary(StringComparer.Ordinal)) { Read = read, Flows = flows };
     }
 }

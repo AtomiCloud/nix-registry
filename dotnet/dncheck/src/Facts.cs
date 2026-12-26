@@ -60,11 +60,11 @@ public sealed class Facts : DiagnosticAnalyzer
         var lint = found.Where(d => d.Severity != DiagnosticSeverity.Hidden && !d.IsSuppressed && (d.Id == "AD0001" || (d.Id.StartsWith("IDE", StringComparison.Ordinal) && d.Location.IsInSource && !about.IsGenerated(d.Location.SourceTree!.FilePath))))
             .Select(d => new Finding("lint", d.Id, d.Location.SourceTree?.FilePath ?? about.Project, d.Location.GetLineSpan().StartLinePosition.Line + 1, d.GetMessage()));
         var imports = await Imports.Run(compilation, settings.Values, t => about.IsGenerated(t.FilePath) || settings.IsLeftOut(t));
-        var (uses, inner) = walk.Usage!.Collect();
+        var (uses, inner, flows) = walk.Usage!.Collect();
         var comments = compilation.SyntaxTrees.Where(t => !about.IsGenerated(t.FilePath)).Select(t => (t.FilePath, Text: t.GetText()))
             .Concat(options.AdditionalFiles.Where(f => Web.IsPage(f.Path)).Select(f => (FilePath: f.Path, Text: f.GetText(stop)!)))
             .Select(t => (t.FilePath, Words: DeadCode.Comments(t.Text.Lines.Select(l => l.ToString())))).Where(c => c.Words.Count > 0);
-        return new Sheet([.. lint, .. imports], walk.Declarations!.Types(), inner, uses, comments.ToDictionary(c => c.FilePath, c => c.Words, StringComparer.Ordinal)) { Read = Read(compilation) };
+        return new Sheet([.. lint, .. imports], walk.Declarations!.Types(), inner, uses, comments.ToDictionary(c => c.FilePath, c => c.Words, StringComparer.Ordinal)) { Read = Read(compilation), Flows = flows };
     }
 
     // The checksums that the compiler itself puts into its debug information, so of the bytes that it read.

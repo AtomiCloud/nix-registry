@@ -794,7 +794,7 @@ only_dead() { # <file>: in its code the names that start with Dead are reported,
 }
 
 record_as_text_for_anything() {
-  printf 'namespace Lib;\n\npublic record Shown(int Number);\n\npublic record Hidden(int DeadUnread);\n\npublic static class Used\n{\n    public static int Run() => Take($"{new Shown(1)}") + Take(new Hidden(1));\n\n    private static int Take(object value) => value.GetHashCode();\n}\n' >src/Lib/Used.cs
+  printf 'namespace Lib;\n\npublic record Shown(int Number);\n\npublic record Hidden(int DeadUnread);\n\npublic static class Used\n{\n    public static int Run() => Take($"{new Shown(1)}") + Take(new Hidden(1));\n\n    private static int Take(object value) => value is null ? 1 : 2;\n}\n' >src/Lib/Used.cs
   lib 'Used.Run()' && only_dead src/Lib/Used.cs
 }
 
@@ -907,6 +907,17 @@ EOF
   lib 'Used.Run()' && only_dead src/Lib/Used.cs
 
 }
+# Generic code of ours says what happens, and its callers to what. They can be in different projects.
+inside_own_code() {
+  cp "$here/library/Inside.cs" src/Lib/Used.cs && lib 'Used.Run()' && only_dead src/Lib/Used.cs
+  mkdir src/Rows && project src/Rows/Rows.csproj '' && project src/Lib/Lib.csproj '' '<ProjectReference Include="../Rows/Rows.csproj" />' && solution all src/App/App.csproj src/Lib/Lib.csproj src/Rows/Rows.csproj
+  { echo 'namespace Lib;' && grep -E '^public (class [A-Za-z]+ \{|record (Same|Equaled|Text|Untold)|enum)' src/Lib/Used.cs; } >src/Rows/Rows.cs
+  grep -vE '^public (class [A-Za-z]+ \{|record (Same|Equaled|Text|Untold)|enum)' src/Lib/Used.cs >other && cat other >src/Lib/Used.cs
+  want 1 'dead-code/all' . --dead-code
+  grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort >"$out.found"
+  grep -ho 'Dead[A-Z][A-Za-z]*' src/Rows/Rows.cs | sort -u | diff - "$out.found" || fail 'the names that start with Dead, and no others, must be reported'
+}
+
 # After an update the facts of the old one lie there, and in Nix every file is from 1970.
 facts_of_another_dncheck() {
   dead src/Lib/B.cs Lib B && want 1 "'B' is never used" . --dead-code && cp "$out" before
@@ -2043,7 +2054,7 @@ environment_in_a_response_file after_a_delete killed_with_a_build_running no_bui
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
-file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on compared_records tuple_parts facts_of_another_dncheck filter_and_pages
+file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on compared_records tuple_parts facts_of_another_dncheck inside_own_code filter_and_pages
 switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file
