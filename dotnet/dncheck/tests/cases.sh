@@ -1695,6 +1695,42 @@ file_that_a_comment_includes() {
   green
 }
 
+# When dncheck itself fails it says so, and where. Here it is told of one library twice.
+says_that_it_failed() {
+  want 0 'no issues found' .
+  cp src/Lib/Lib.csproj good
+  # shellcheck disable=SC2016 # these are for MSBuild
+  sed 's#</Project>#<Target Name="Twice" AfterTargets="DnCheckPrepare"><WriteLinesToFile File="$(DnCheckFacts).given" Lines="reference=/a|/b;reference=/a|/b" /></Target></Project>#' good >src/Lib/Lib.csproj
+  want 2 'dncheck itself failed at src/Lib/Lib.csproj' .
+  { grep -q 'same key' "$out" && grep -q 'at DnCheck\.About\.Owners' "$out"; } || fail 'the first cause is not there'
+  cat good >src/Lib/Lib.csproj && want 0 'no issues found' .
+}
+
+# The keys of a dictionary are a type inside it, without a type argument of its own.
+keys_of_a_dictionary() {
+  cat >src/Lib/Keys.cs <<'EOF'
+using System.Collections.Immutable;
+
+namespace Lib;
+
+public record Key(int Number, int Other);
+
+public class Unasked { public int DeadValue { get; set; } }
+
+public static class Keys
+{
+    public static bool Run()
+    {
+        var all = new Dictionary<Key, int> { [new Key(1, 2)] = 1 };
+        var names = new Dictionary<string, Unasked> { ["a"] = new Unasked { DeadValue = 1 } };
+        var some = ImmutableHashSet.CreateBuilder<Key>();
+        return all.Keys.Contains(new Key(1, 2)) && names.Keys.Contains("a") && some.Contains(new Key(1, 2));
+    }
+}
+EOF
+  lib '(Keys.Run() ? 1 : 0)' && only_dead src/Lib/Keys.cs
+}
+
 only_debug_lacks_a_file() {
   project src/Lib/Lib.csproj '' '<EmbeddedResource Include="gone.txt" Condition="'"'\$(Configuration)'"' == '"'Debug'"'" />'
   want 3 CS1566 .
@@ -2654,7 +2690,7 @@ environment_in_a_response_file after_a_delete killed_with_a_build_running no_bui
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
-file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on seen_as_something_else compared_records tuple_parts facts_of_another_dncheck inside_own_code made_through_own_code found_by_reflection found_by_a_search filter_and_pages injected_by_an_import_file
+file_that_a_comment_includes only_debug_lacks_a_file says_that_it_failed keys_of_a_dictionary used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on seen_as_something_else compared_records tuple_parts facts_of_another_dncheck inside_own_code made_through_own_code found_by_reflection found_by_a_search filter_and_pages injected_by_an_import_file
 switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file

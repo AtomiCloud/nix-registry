@@ -113,6 +113,10 @@ public static class Program
         if (options.DeadCode && records.SelectMany(r => r["library"].Select(l => (By: r, Library: l, Of: records.Find(o => IsFrom(o, l) && o["project"].First() != r["project"].First())))).FirstOrDefault(l => l.Of is not null) is { Of: not null } file)
             return ([], [], $"{Name(file.By)} uses the file {Shown(options.Root, file.Library)}, and {Name(file.Of)} makes it. Please refer to that project: a file does not say whose code it is, so what is used in it would be called unused.", false);
 
+        // Without this it looks as if a file had changed.
+        if (records.Find(r => File.Exists(r["facts"].First() + Facts.Failed)) is { } failed)
+            throw new InvalidOperationException($"dncheck itself failed at {Name(failed)}. That is a fault of dncheck, not of your code. Please report it with this:\n{File.ReadAllText(failed["facts"].First() + Facts.Failed)}");
+
         var read = records.DistinctBy(r => r["facts"].First()).AsParallel().AsOrdered().Select(r => (Of: r, Facts: Load(r, compiled.Contains(r["facts"].First()), passed))).ToList();
         var others = read.Where(r => r.Facts.Difference is not null).Select(r => $"   {Name(r.Of)}: {r.Facts.Difference}").ToList();
         // Those that the solution leaves out, and those that use our way in for themselves.

@@ -809,7 +809,9 @@ internal sealed class Usage
             if (symbol is null) return;
             this.TypeArguments(symbol);
             if (symbol is IMethodSymbol { Name: "op_Equality" or "op_Inequality" or "Equals" or "GetHashCode" } compares && Names.ByCompiler(compares) && Names.IsRecord(compares.ContainingType)) this.reach.Looks.At(Flow.Compared, compares.ContainingType);
-            else if (symbol is IMethodSymbol { IsGenericMethod: false, ContainingType: { IsGenericType: true } many } finds && Frameworks.Compares(finds, "")) this.reach.Looks.At(Flow.Compared, many.TypeArguments[0]);
+            else if (symbol is IMethodSymbol { IsGenericMethod: false, ContainingType: { IsGenericType: true } many } finds && Frameworks.Compares(finds, "")) 
+                // The keys of a `Dictionary<K, V>` are a type inside it, and have no type argument of their own.
+                this.reach.Looks.At(Flow.Compared, many.TypeArguments is [var one, ..] ? one : Reach.Element(many));
             symbol = Canonical(symbol);
             if (symbol is IArrayTypeSymbol or IPointerTypeSymbol or IDynamicTypeSymbol) return;
             if (!this.names.IsOurs(symbol)) return;
