@@ -19,6 +19,7 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
     {
         if (method is { Name: "ToString", Parameters.Length: 0 }) this.Looks.At(Flow.Printed, method.ContainingType);
         this.Handed(method, node);
+        if ((node.Expression as MemberAccessExpressionSyntax)?.Expression is { } receiver) this.Receiver(method, receiver);
         if (names.IsOurs(method)) return;
         this.Compare(node, method);
         if (method.ContainingType is { Name: "Type" or "RuntimeReflectionExtensions" or "TypeExtensions" } && Frameworks.LooksInside(method.Name) && (node.Expression as MemberAccessExpressionSyntax)?.Expression is { } from)
@@ -123,13 +124,20 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
         }
     }
 
-    /// <summary>`Send(cat)` for a parameter of type `Animal`. What a library does with an `object` is known elsewhere.</summary>
-    public void Widen(ArgumentSyntax node)
+    /// <summary>`Animal one = cat`, `Send(cat)`, `b ? cat : dog`: any place where a value becomes something wider.</summary>
+    public void Widen(ExpressionSyntax node)
     {
-        var info = model.GetTypeInfo(node.Expression);
-        if (SymbolEqualityComparer.Default.Equals(info.Type, info.ConvertedType)) return;
-        if (info.ConvertedType?.SpecialType == SpecialType.System_Object && node.Parent?.Parent is { } call && model.GetSymbolInfo(call).Symbol is IMethodSymbol method && !names.IsOurs(method) && method.OriginalDefinition.Parameters.Any(IsObject)) return;
-        this.Looks.Widen(info.Type, info.ConvertedType);
+        // Comparing and joining texts looks at the value first, and is known elsewhere. So is what a method does with an `object`.
+        if (node.Parent is BinaryExpressionSyntax both && !both.IsKind(SyntaxKind.CoalesceExpression)) return;
+        if (node.Parent is ArgumentSyntax { Parent.Parent: { } call } && model.GetTypeInfo(node).ConvertedType?.SpecialType == SpecialType.System_Object && model.GetSymbolInfo(call).Symbol is IMethodSymbol method && method.OriginalDefinition.Parameters.Any(IsObject)) return;
+        this.Looks.Widen(node);
+    }
+
+    // `cat.Ship()` with `Ship(this Animal one)`, and `cat.Save()` with `Animal.Save() => Db.Insert(this)`.
+    private void Receiver(IMethodSymbol method, ExpressionSyntax value)
+    {
+        var to = method.ReducedFrom is { Parameters: [var first, ..] } ? first.Type : names.IsOurs(method) && !method.IsStatic ? method.ContainingType : null;
+        if (to is not null && to.SpecialType != SpecialType.System_Object && !Libraries.Mentions(to)) this.Looks.Widen(model.GetTypeInfo(value).Type, to);
     }
 
     /// <summary>`new Message&lt;Order> { Value = order }`.</summary>

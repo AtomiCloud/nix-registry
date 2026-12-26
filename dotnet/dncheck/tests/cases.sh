@@ -879,6 +879,36 @@ public class Hen : Animal { public int OfHen { get; set; } }
 
 public class Pig : Animal { public int OfPig { get; set; } }
 
+public class InBranch : Animal { public int OfInBranch { get; set; } }
+
+public class InArm { public int OfInArm { get; set; } }
+
+public class OrElse : Animal { public int OfOrElse { get; set; } }
+
+public class Lambda : Animal { public int OfLambda { get; set; } }
+
+public class AsAnimal : Animal { public int OfAsAnimal { get; set; } }
+
+public class IsAnimal : Animal { public int OfIsAnimal { get; set; } }
+
+public class Extended : Animal { public int OfExtended { get; set; } }
+
+public class Spread : Animal { public int OfSpread { get; set; } }
+
+public class ToList : Animal { public int OfToList { get; set; } }
+
+public class InGroup : Animal { public int OfInGroup { get; set; } }
+
+public class Casted { public int OfCasted { get; set; } }
+
+public abstract class Entity { public void Save() => Bus.Publish(this); }
+
+public class Row : Entity { public int OfRow { get; set; } }
+
+public class Shape { public int Corners { get; set; } }
+
+public class Square : Shape { public int DeadInSquare { get; set; } }
+
 public interface INamed;
 
 public class ByInterface : INamed { public int OfByInterface { get; set; } }
@@ -927,6 +957,25 @@ public static class Used
         Bus.Publish(Born());
         Send(Rows.Read<Hen>("")!);
         foreach (Animal pig in Rows.Read<List<Pig>>("")!) Bus.Publish(pig);
+        Bus.Publish(Queue.Count > 1 ? Rows.Read<InBranch>("")! : cat);
+        object arm = Queue.Count switch { 1 => Rows.Read<InArm>("")!, _ => "" };
+        Bus.Publish(arm);
+        Bus.Publish(Rows.Read<OrElse>("") ?? later);
+        Func<Animal> make = () => Rows.Read<Lambda>("")!;
+        Bus.Publish(make());
+        Bus.Publish((Rows.Read<AsAnimal>("") as Animal)!);
+        if (Rows.Read<IsAnimal>("") is Animal it) Bus.Publish(it);
+        Rows.Read<Extended>("")!.Ship();
+        Animal[] spread = [.. Rows.Read<List<Spread>>("")!];
+        Bus.Publish(spread);
+        Bus.Publish(Rows.Read<List<ToList>>("")!.ToList<Animal>());
+        Func<Animal> group = Group;
+        Bus.Publish(group());
+        Bus.Publish(Rows.Read<List<Casted>>("")!.Cast<object>().ToList());
+        Rows.Read<Row>("")!.Save();
+        // Nobody hands on a Shape.
+        Shape shape = Rows.Read<Square>("")!;
+        Console.WriteLine(shape.Corners);
         INamed named = Rows.Read<ByInterface>("")!;
         Bus.Publish(named);
         var plain = (object)Rows.Read<ByObject>("")!;
@@ -949,6 +998,10 @@ public static class Used
         var child = (Child?)Rows.Read<Parent>("");
         return many.Count() + (child is null ? 1 : 2) + (Rows.Read<Child>("") is null ? 1 : 2) + ((object?)Rows.Read<Tested>("") == null ? 1 : 2);
     }
+
+    private static InGroup Group() => Rows.Read<InGroup>("")!;
+
+    private static void Ship(this Animal one) => Bus.Publish(one);
 
     private static Animal Born() => Rows.Read<Cow>("")!;
 
@@ -1017,6 +1070,107 @@ inside_own_code() {
   want 1 'dead-code/all' . --dead-code
   grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort >"$out.found"
   grep -ho 'Dead[A-Z][A-Za-z]*' src/Rows/Rows.cs | sort -u | diff - "$out.found" || fail 'the names that start with Dead, and no others, must be reported'
+}
+
+# `Add<T>()` of our own hands T to the container, or keeps typeof(T) until there is some JSON for it.
+made_through_own_code() {
+  project src/Lib/Lib.csproj '' '<FrameworkReference Include="Microsoft.AspNetCore.App" />'
+  cat >src/Lib/Used.cs <<'EOF'
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+
+namespace Lib;
+
+public interface IPart { int Weigh(); }
+
+public class Module<T>(IServiceCollection services) where T : class { public void Load() => services.AddSingleton<T>(); }
+
+public class Builder(IServiceCollection services)
+{
+    private readonly List<Type> asked = [];
+
+    public void Add<T>() where T : class => services.AddScoped<T>();
+
+    public void Provide<TContract, T>() where TContract : class where T : class, TContract => services.AddScoped<TContract, T>();
+
+    public void Enlist<T>() where T : class, IPart => services.TryAddEnumerable(ServiceDescriptor.Scoped<IPart, T>());
+
+    public void Again<T>() where T : class => this.Add<T>();
+
+    public void Work<T>() where T : class, IHostedService => services.AddHostedService<T>();
+
+    public void Ask<T>() => this.asked.Add(typeof(T));
+
+    public object? Answer(string json) => JsonSerializer.Deserialize(json, this.asked[0]);
+
+    public static int Name<T>() => typeof(T).Name.Length;
+
+    public static bool Test<T>(object value) => value is T;
+
+    public static bool Same<T>(Type type) => typeof(T) == type;
+}
+
+// What it is given.
+public class Alone : IPart { public int Weigh() => 1; }
+
+public class Behind(TimeProvider clock) : IPart { public int Weigh() => clock.GetHashCode(); }
+
+public class Listed : IPart { public int Weigh() => 3; }
+
+public class TwoSteps : IPart { public int Weigh() => 4; }
+
+public class InModule : IPart { public int Weigh() => 5; }
+
+public class Handler<T> : IPart { public int Weigh() => typeof(T).Name.Length; }
+
+public class Night : IHostedService
+{
+    public Task StartAsync(CancellationToken cancellationToken) => Task.Delay(1, cancellationToken);
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.Delay(1, cancellationToken);
+}
+
+public class Asked { public int Limit { get; set; } }
+
+public class DeadNamed : IPart { public int Weigh() => 6; }
+
+public class DeadTested : IPart { public int Weigh() => 7; }
+
+public class DeadCompared : IPart { public int Weigh() => 8; }
+
+public static class Used
+{
+    public static int Run()
+    {
+        var services = new ServiceCollection();
+        var builder = new Builder(services);
+        builder.Add<Alone>();
+        builder.Provide<IPart, Behind>();
+        builder.Enlist<Listed>();
+        builder.Again<TwoSteps>();
+        new Module<InModule>(services).Load();
+        builder.Add<Handler<Asked>>();
+        builder.Work<Night>();
+        builder.Ask<Asked>();
+        var asked = builder.Answer("{}") as Asked;
+        return services.Sum(s => s.ImplementationInstance is IPart part ? part.Weigh() : 1) + (asked?.Limit ?? 1)
+            + Builder.Name<DeadNamed>() + (Builder.Test<DeadTested>(services) ? 1 : 2) + (Builder.Same<DeadCompared>(typeof(int)) ? 1 : 2);
+    }
+}
+EOF
+  lib 'Used.Run()' && only_dead src/Lib/Used.cs
+  # The method in one project, the classes in another, and a filter that only names the second.
+  mkdir src/Kit && project src/Kit/Kit.csproj '' '<FrameworkReference Include="Microsoft.AspNetCore.App" />'
+  sed '/^\/\/ What it is given/,$d' src/Lib/Used.cs >src/Kit/Kit.cs
+  sed '/^public interface IPart/,/^\/\/ What it is given/d' src/Lib/Used.cs >other && cat other >src/Lib/Used.cs
+  project src/Lib/Lib.csproj '' '<FrameworkReference Include="Microsoft.AspNetCore.App" /><ProjectReference Include="../Kit/Kit.csproj" />'
+  solution all src/App/App.csproj src/Lib/Lib.csproj src/Kit/Kit.csproj && only_dead src/Lib/Used.cs
+  cp "$out.found" before
+  printf '{ "solution": { "path": "all.%s", "projects": [ "src/App/App.csproj", "src/Lib/Lib.csproj" ] } }\n' "$sln" >some.slnf
+  want 1 'dead-code/all' some.slnf --dead-code
+  grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort | diff before - || fail 'the filter changes nothing for them'
 }
 
 # After an update the facts of the old one lie there, and in Nix every file is from 1970.
@@ -2170,7 +2324,7 @@ environment_in_a_response_file after_a_delete killed_with_a_build_running no_bui
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
-file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on seen_as_something_else compared_records tuple_parts facts_of_another_dncheck inside_own_code filter_and_pages injected_by_an_import_file
+file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on seen_as_something_else compared_records tuple_parts facts_of_another_dncheck inside_own_code made_through_own_code filter_and_pages injected_by_an_import_file
 switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file

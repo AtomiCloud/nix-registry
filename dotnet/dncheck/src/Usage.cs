@@ -94,6 +94,7 @@ internal sealed class Usage
             this.Declare(node, declared);
             if (this.usage.conversions && node is ExpressionSyntax expression && this.model.GetConversion(expression).MethodSymbol is { } convert)
                 this.Record(convert, Use.Call | Use.ResultUsed | Use.Read);
+            if (node is ExpressionSyntax and not LiteralExpressionSyntax and not PredefinedTypeSyntax) this.reach.Widen((ExpressionSyntax)node);
             base.Visit(node);
             if (declared is not null) this.inside.Pop();
         }
@@ -213,6 +214,7 @@ internal sealed class Usage
         /// <param name="marks">As in DynamicallyAccessedMemberTypes: 1 the public one without parameters, 2 the other public ones, 4 those that are not public.</param>
         private void Constructed(ITypeSymbol type, int marks)
         {
+            if (type is ITypeParameterSymbol && this.names.Of(type) is { } open) this.usage.Add(Flow.Mark(Flow.Bound(open), Flow.IsBuilt(marks)), Use.Read);
             if (type is not INamedTypeSymbol named || this.names.Of(named) is not { } name) return;
             if ((marks & 4) != 0) this.usage.Add(Names.Hidden(name), Use.Call | Use.Mention);
             foreach (var constructor in named.InstanceConstructors.Where(c => (marks & (c.DeclaredAccessibility != Accessibility.Public ? 4 : c.Parameters.IsEmpty ? 1 : 2)) != 0)) this.usage.Add(constructor, Use.Call | Use.ResultUsed | Use.Mention);
@@ -244,6 +246,7 @@ internal sealed class Usage
                 else if (arguments[i] is ITypeParameterSymbol && !makes && (marks & Properties) != 0) this.CreatedByFramework(arguments[i], named);
                 if (makes && !Web.IsComponent(arguments[i])) this.CreatedByFramework(arguments[i], named, inside);
                 if (symbol is IMethodSymbol { ContainingType.Name: "FilterCollection" }) marks |= Constructors;
+                if (arguments[i] is ITypeParameterSymbol && ((marks & Constructors) != 0 || parameters[i].HasConstructorConstraint)) this.Constructed(arguments[i], marks | (parameters[i].HasConstructorConstraint ? 1 : 0));
                 if (arguments[i] is not INamedTypeSymbol argument || ((marks & Constructors) == 0 && !parameters[i].HasConstructorConstraint && !makes)) continue;
                 if (!this.names.IsOurs(argument)) continue;
                 this.Constructed(argument, makes && symbol is IMethodSymbol looks && Libraries.Reflects(looks) ? -1 : marks | (parameters[i].HasConstructorConstraint ? 1 : 0));
@@ -392,6 +395,7 @@ internal sealed class Usage
 
         public override void VisitSpreadElement(SpreadElementSyntax node)
         {
+            if (this.model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.ISpreadOperation spread && node.Parent is ExpressionSyntax list && this.model.GetTypeInfo(list).ConvertedType is { } into) this.reach.Looks.Widen(spread.ElementType, Reach.Element(into));
             this.Pattern(node.Expression, node.SpanStart, WellKnownMemberNames.GetEnumeratorMethodName);
             base.VisitSpreadElement(node);
         }
@@ -487,7 +491,10 @@ internal sealed class Usage
         public override void VisitTypeOfExpression(TypeOfExpressionSyntax node)
         {
             // Reflection may create it: `[ClassData(typeof(X))]`, containers, serializers.
-            this.Record(this.model.GetTypeInfo(node.Type).Type, Use.Create);
+            var type = this.model.GetTypeInfo(node.Type).Type;
+            this.Record(type, Use.Create);
+            // Of a type that only a caller knows, `typeof(T).Name` and `typeof(T) == other` make none.
+            if (type is ITypeParameterSymbol && node.Parent is not (BinaryExpressionSyntax or MemberAccessExpressionSyntax)) this.Constructed(type, 3 | Flow.Filled);
             base.VisitTypeOfExpression(node);
         }
 
@@ -509,6 +516,7 @@ internal sealed class Usage
         {
             this.Operator(node);
             this.reach.Text(node);
+            if (node.Kind() is SyntaxKind.AsExpression or SyntaxKind.CoalesceExpression) this.reach.Looks.Widen(this.model.GetTypeInfo(node.Left).Type, this.model.GetTypeInfo(node).Type);
             if (node.Kind() is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && this.model.GetTypeInfo(node.Left).Type is { IsTupleType: true } pair) this.reach.Looks.At(Flow.Compared, pair);
             if (node.IsKind(SyntaxKind.LogicalAndExpression) || node.IsKind(SyntaxKind.LogicalOrExpression)) this.Condition(node.Left);
             base.VisitBinaryExpression(node);
@@ -531,7 +539,7 @@ internal sealed class Usage
             this.Numbered(node);
             this.Operator(node);
             // `(object)row == null` only asks whether there is one.
-            if (node.Parent is not BinaryExpressionSyntax) this.reach.Looks.Widen(this.model.GetTypeInfo(node.Expression).Type, this.model.GetTypeInfo(node).Type);
+            if (node.Ancestors().First(a => a is not ParenthesizedExpressionSyntax) is not BinaryExpressionSyntax) this.reach.Looks.Widen(this.model.GetTypeInfo(node.Expression).Type, this.model.GetTypeInfo(node).Type);
             base.VisitCastExpression(node);
         }
 
@@ -539,48 +547,8 @@ internal sealed class Usage
         {
             if (!node.IsKind(SyntaxKind.SimpleAssignmentExpression)) this.Operator(node);
             else if (node.Left is TupleExpressionSyntax or DeclarationExpressionSyntax) this.Deconstruct(this.model.GetDeconstructionInfo(node));
-            else
-            {
-                this.reach.Put(node);
-                this.reach.Looks.Widen(node.Right);
-            }
+            else this.reach.Put(node);
             base.VisitAssignmentExpression(node);
-        }
-
-        public override void VisitEqualsValueClause(EqualsValueClauseSyntax node)
-        {
-            this.reach.Looks.Widen(node.Value);
-            base.VisitEqualsValueClause(node);
-        }
-
-        public override void VisitReturnStatement(ReturnStatementSyntax node)
-        {
-            this.reach.Looks.Widen(node.Expression);
-            base.VisitReturnStatement(node);
-        }
-
-        public override void VisitYieldStatement(YieldStatementSyntax node)
-        {
-            this.reach.Looks.Widen(node.Expression);
-            base.VisitYieldStatement(node);
-        }
-
-        public override void VisitArrowExpressionClause(ArrowExpressionClauseSyntax node)
-        {
-            this.reach.Looks.Widen(node.Expression);
-            base.VisitArrowExpressionClause(node);
-        }
-
-        public override void VisitExpressionElement(ExpressionElementSyntax node)
-        {
-            this.reach.Looks.Widen(node.Expression);
-            base.VisitExpressionElement(node);
-        }
-
-        public override void VisitArgument(ArgumentSyntax node)
-        {
-            this.reach.Widen(node);
-            base.VisitArgument(node);
         }
 
         public override void VisitForEachStatement(ForEachStatementSyntax node)
@@ -594,6 +562,12 @@ internal sealed class Usage
             this.ForEach(node);
             this.Deconstruct(this.model.GetDeconstructionInfo(node));
             base.VisitForEachVariableStatement(node);
+        }
+
+        public override void VisitDeclarationPattern(DeclarationPatternSyntax node)
+        {
+            if (this.model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.IPatternOperation wider) this.reach.Looks.Widen(wider.InputType, wider.NarrowedType);
+            base.VisitDeclarationPattern(node);
         }
 
         public override void VisitRecursivePattern(RecursivePatternSyntax node)
@@ -618,7 +592,6 @@ internal sealed class Usage
             {
                 foreach (var item in node.Expressions) this.Record(this.model.GetCollectionInitializerSymbolInfo(item).Symbol, Use.Call);
             }
-            if (!node.IsKind(SyntaxKind.ObjectInitializerExpression)) foreach (var item in node.Expressions) this.reach.Looks.Widen(item);
             base.VisitInitializerExpression(node);
         }
 

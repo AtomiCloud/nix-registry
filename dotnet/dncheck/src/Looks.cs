@@ -51,6 +51,8 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
         }
         if (!this.seen.TryGetValue((what, from), out var types)) this.seen[(what, from)] = types = new(SymbolEqualityComparer.Default);
         if (!types.Add(type)) return;
+        // Behind it can stand another type, see Widen.
+        if (from is null && type is INamedTypeSymbol { TypeKind: TypeKind.Interface or TypeKind.Class, IsSealed: false } && names.IsOurs(type) && Flow.OfValues.Contains(what) && this.Plain(type) is { } open) this.Mark(open, what, null);
         switch (what)
         {
             case Flow.Shown: this.Shown(type, from); break;
@@ -69,12 +71,15 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
         }
     }
 
-    /// <summary>`Animal one = cat;`: from here on the code does not say what it is. What a library had filled may be read there.</summary>
+    /// <summary>`Animal one = cat;`: from here on the code does not say what it is. What a library had filled is read where somebody hands on an `Animal`; an `object` can go anywhere.</summary>
     public void Widen(ExpressionSyntax? value)
     {
         if (value is null) return;
+        // A parameter that its method puts away. What the method itself does with it is known.
+        if (this.Given(value) is { } parameter && Reach.IsObject(parameter)) this.At(Flow.Passed, value);
         var info = model.GetTypeInfo(value);
-        this.Widen(info.Type, info.ConvertedType);
+        if (info.ConvertedType is INamedTypeSymbol { DelegateInvokeMethod: { } asked } && value is not AnonymousFunctionExpressionSyntax && model.GetSymbolInfo(value).Symbol is IMethodSymbol given) this.Widen(given.ReturnType, asked.ReturnType);
+        else this.Widen(info.Type, info.ConvertedType);
     }
 
     public void Widen(ITypeSymbol? type, ITypeSymbol? to)
@@ -86,8 +91,14 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
         {
             // Of a `CountStore<Order>` as an `IStore<Order>` everybody still knows what is in it.
             var inside = one is INamedTypeSymbol named ? named.TypeArguments.SelectMany(this.Ours).ToList() : [];
-            if (inside.Count == 0 || inside.Exists(i => lost.Contains(i, SymbolEqualityComparer.Default))) this.Follow(Flow.Passed, one, null);
+            if (inside.Count == 0 || inside.Exists(i => lost.Contains(i, SymbolEqualityComparer.Default))) this.Widen(one, this.Ours(to).Where(w => model.Compilation.HasImplicitConversion(one, w)).Select(this.Name).OfType<string>().ToList());
         }
+    }
+
+    private void Widen(ITypeSymbol one, List<string> wider)
+    {
+        if (wider.Count == 0 || this.Name(one) is not { } name) this.Follow(Flow.Passed, one, null);
+        else foreach (var from in wider.SelectMany(w => Flow.OfValues, Flow.Mark)) usage.Leads(from, Flow.Mark(name, Flow.Passed));
     }
 
     // A delegate names types, but holds no object of them.
@@ -318,7 +329,14 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
             return name;
         }
         usage.Leads(Flow.Inside(name), Flow.Constructor(Names.Hidden(name)));
-        foreach (var constructor in own.InstanceConstructors.Select(names.Of).OfType<string>()) usage.Leads(Flow.Inside(name), Flow.Constructor(constructor));
+        if (names.Of(own.OriginalDefinition) is { } self) usage.Leads(Flow.BuiltBy(name, 0), self);
+        usage.Leads(Flow.BuiltBy(name, 4), Names.Hidden(name));
+        foreach (var constructor in own.InstanceConstructors)
+        {
+            if (names.Of(constructor) is not { } one) continue;
+            usage.Leads(Flow.Inside(name), Flow.Constructor(one));
+            usage.Leads(Flow.BuiltBy(name, constructor.DeclaredAccessibility != Accessibility.Public ? 4 : constructor.Parameters.IsEmpty ? 1 : 2), one);
+        }
         for (var t = own; t is not null && names.IsOurs(t); t = t.BaseType)
         {
             foreach (var property in t.GetMembers().OfType<IPropertySymbol>().Where(p => p is { IsStatic: false, DeclaredAccessibility: Accessibility.Public })) this.Hold(name, property.Type);

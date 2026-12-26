@@ -23,6 +23,7 @@ internal static class Flow
 
     private const string Made = "made:";
     private const string Has = "has:";
+    private const string Built = "built:";
 
     public static readonly string[] OfValues = [Shown, Printed, Compared, Passed];
 
@@ -41,6 +42,16 @@ internal static class Flow
     /// <summary>A framework makes one.</summary>
     /// <param name="inside">How it makes what is inside.</param>
     public static string IsMade(Use how, Use inside) => $"{Made}{(int)how}:{(int)inside}";
+
+    /// <summary>A container makes one.</summary>
+    /// <param name="marks">Which constructors it can take, as in DynamicallyAccessedMemberTypes, and <see cref="Filled"/>.</param>
+    public static string IsBuilt(int marks) => $"{Built}{marks & 15}";
+
+    /// <summary>`typeof(T)`: JSON may set the properties as well.</summary>
+    public const int Filled = 8;
+
+    /// <summary>The constructors that such a mark means, and with 0 the type itself.</summary>
+    public static string BuiltBy(string of, int mark) => $"{of}?by{mark}";
 
     /// <summary>`typeof(T).GetProperty("Id")`: this one is read, and no other.</summary>
     public static string OneOf(string member) => Has + member;
@@ -75,6 +86,7 @@ internal static class Flow
             }
             foreach (var to in edges[of]) left.Push(Mark(to, what));
             if (what.StartsWith(Made, StringComparison.Ordinal)) MakeOne(of, what);
+            if (what.StartsWith(Built, StringComparison.Ordinal)) BuildOne(of[..^1], int.Parse(what[Built.Length..], System.Globalization.CultureInfo.InvariantCulture));
             if (One(what) is { } one) ReadOne(of, one);
             if (!of.StartsWith('~') && of.LastIndexOf('#') is > 0 and var part)
             {
@@ -88,11 +100,21 @@ internal static class Flow
             for (var type = of; type is not null; type = bases.GetValueOrDefault(type)) found.AddRange(members[type].Where(m => m.Name == member).Select(m => (m.Id, Use.Read | Use.Framework)));
         }
 
+        void BuildOne(string type, int marks)
+        {
+            foreach (var made in edges[BuiltBy(type, 0)]) found.Add((made, Use.Create | Use.Mention));
+            foreach (var to in new[] { 1, 2, 4 }.Where(m => (marks & m) != 0).SelectMany(m => edges[BuiltBy(type, m)])) found.Add((to, Use.Call | Use.ResultUsed | Use.Mention));
+            if ((marks & Filled) == 0) return;
+            for (var t = type; t is not null; t = bases.GetValueOrDefault(t)) found.AddRange(members[t].Where(m => m.Kind == Kind.Property).Select(m => (m.Id, Use.Write | Use.Framework)));
+            foreach (var to in edges[Inside(type)].Where(e => !e.StartsWith('='))) left.Push(Mark(to, IsMade(Use.Fill, Use.Fill)));
+        }
+
         void MakeOne(string of, string what)
         {
             var type = of[..^1];
             var how = what[Made.Length..].Split(':').Select(n => (Use)int.Parse(n, System.Globalization.CultureInfo.InvariantCulture)).ToList();
             if (!type.StartsWith('~') && !type.Contains('#')) found.Add((type, Use.Create | Use.Mention | how[0]));
+            else foreach (var made in edges[BuiltBy(type, 0)]) found.Add((made, Use.Create | Use.Mention | how[0]));
             foreach (var to in edges[Inside(type)])
             {
                 if (to.StartsWith('=')) found.Add((to[1..], Use.Call | Use.ResultUsed | Use.Mention));
