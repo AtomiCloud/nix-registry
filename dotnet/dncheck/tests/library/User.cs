@@ -20,6 +20,8 @@ public record Shown(string Text, Nested Nested);
 
 public record Nested(int Depth);
 
+public record AsText(int Number);
+
 public record Silent(string DeadUnread);
 
 public record OwnText(string DeadIgnored)
@@ -43,12 +45,12 @@ public class EntityValidator : IValidator<DeadEntity>;
 
 internal class DeadInternalValidator : IValidator<DeadEntity>;
 
-// Nobody gives the library one of these, so it makes them. It gives a Row back, so what is inside a Row is ours to read.
+// Nobody gives the library one of these, so it makes them. It gives a Row back, so the Row and what is inside are ours to read.
 public class Row
 {
     public string? Name { get; set; }
 
-    public string? Unread { get; set; }
+    public string? DeadInRow { get; set; }
 
     public List<Cell> Cells { get; set; } = [];
 
@@ -80,9 +82,57 @@ public class InArray
     public int DeadUnreadInArray { get; set; }
 }
 
+// A library fills these too, but then it gets them back, and with them what is inside.
+public class Order
+{
+    public int Number { get; set; }
+
+    public List<Line> Lines { get; set; } = [];
+}
+
+public class Line
+{
+    public int Count { get; set; }
+}
+
+public class InBatch
+{
+    public int Number { get; set; }
+}
+
+public class ToJson
+{
+    public int Number { get; set; }
+}
+
+public class AsObject
+{
+    public int Number { get; set; }
+}
+
+// Only wrapped, and nobody opens it.
+public class Wrapped
+{
+    public int DeadWrapped { get; set; }
+}
+
+// The library gives it to our code, and that does not look.
 public class Joined
 {
-    public int Left { get; set; }
+    public int DeadLeft { get; set; }
+}
+
+public class Option
+{
+    public int Number { get; set; }
+
+    public int DeadInOption { get; set; }
+}
+
+// What the library makes of it can store one, too.
+public class Stored
+{
+    public int Number { get; set; }
 }
 
 public class ByType
@@ -204,8 +254,14 @@ public static class Used
         var row = Rows.Read<Row>("{}")!;
         Console.WriteLine(row.Name + row.Cells[0].Width);
         Console.WriteLine(Rows.Read<List<Listed>>("")![0].Number + Rows.Read<InArray[]>("")![0].Number);
+        Bus.Publish(Rows.Read<Order>("")!);
+        Bus.PublishAll(Rows.Read<List<InBatch>>("")!);
+        Console.WriteLine(JsonSerializer.Serialize(Rows.Read<ToJson>("")) + Rows.Write(Rows.Read<AsObject>("")!) + Bus.Some(Rows.Read<Wrapped>("")!));
         Console.WriteLine(Rows.Join<Joined, int>("", j => j.GetHashCode()));
         Console.WriteLine(Rows.Read("", typeof(ByType)));
+        Rows.Register<Option>("");
+        Rows.Write($"{new AsText(1)}");
+        Console.WriteLine(Rows.Table<Stored>("").GetHashCode() + Asked<Option>()!.Number);
         Console.WriteLine(Rows.Write(new Written { Total = 1 }));
         Console.WriteLine(Outcome<Kept>.Of(new Kept(1)).Map<DeadOutcome?>(_ => null));
         Finds.AddHandlers(typeof(Used).Assembly);
@@ -218,6 +274,8 @@ public static class Used
         Scans.AddValidatorsFromAssembly(Assembly.GetExecutingAssembly());
         return silent.GetHashCode();
     }
+
+    private static T? Asked<T>() => default;
 }
 
 // The library makes one, and takes the constructor without parameters.

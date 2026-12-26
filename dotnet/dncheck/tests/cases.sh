@@ -781,6 +781,14 @@ libraries() {
   grep -o 'Dead[A-Z][A-Za-z]*' "$here/library/User.cs" | sort -u | diff - "$out.found" || fail 'the names that start with Dead, and no others, must be reported'
 }
 
+# In the assembly of another project nothing says at once that nobody wrote a member.
+record_of_another_project() {
+  printf 'namespace Lib;\n\npublic record Pair(int First, int Second);\n\npublic record Matched(int Left, int Right);\n\npublic record Shown(int Depth);\n\npublic record Other(int DeadUnread);\n' >src/Lib/Records.cs
+  printf 'using Lib;\n\nnamespace App;\n\npublic static class Program\n{\n    public static int Main()\n    {\n        var (first, second) = new Pair(1, 2);\n        object matched = new Matched(1, 2);\n        Console.WriteLine($"{new Shown(1)}{new Other(1).GetHashCode()}");\n        return matched is Matched(1, 2) ? first : second + Calc.One();\n    }\n}\n' >src/App/Program.cs
+  want 1 DeadUnread . --dead-code
+  [ "$(grep -c 'dead-code/all' "$out")" -eq 1 ] || fail 'only DeadUnread is dead'
+}
+
 scan_with_a_filter() {
   mkdir library && project library/Library.csproj '' && cp "$here/library/Library.cs" library/
   dotnet build library -c Release -o library/out -v quiet
@@ -1089,13 +1097,76 @@ controller_by_name() {
   green . --dead-code
 }
 
-# Options and JSON: the program names the type once, and a library makes it, with all that it holds.
+# Options and JSON: the program names the type once, and a library makes it, with all that it holds. Who reads it is our own code.
 made_from_settings() {
-  web 'Console.WriteLine(builder.Configuration.GetSection("a").Get<Mail>()?.Hosts[0].Name);\nbuilder.Services.Configure<Shop>(builder.Configuration.GetSection("b"));\nbuilder.Services.AddOptions<Bank>().Bind(builder.Configuration.GetSection("c"));\nvar bound = new Bound();\nbuilder.Configuration.Bind(bound);\nConsole.WriteLine(builder.Configuration.GetSection("d").Get(typeof(ByType)));'
-  printf 'namespace App;\n\npublic class Mail\n{\n    public List<Server> Hosts { get; set; } = [];\n}\n\npublic class Server\n{\n    public string? Name { get; set; }\n\n    public string? DeadSetting { get; set; }\n\n    public int DeadMethod() => 1;\n}\n\npublic class Shop\n{\n    public int Size { get; set; }\n}\n\npublic class Bank\n{\n    public int Rate { get; set; }\n}\n\npublic class Bound\n{\n    public int Value { get; set; }\n}\n\npublic class ByType\n{\n    public int Number { get; set; }\n}\n' >src/App/Options.cs
+  web 'Console.WriteLine(builder.Configuration.GetSection("a").Get<Mail>()?.Hosts[0].Name);\nbuilder.Services.Configure<Shop>(builder.Configuration.GetSection("b"));\nbuilder.Services.AddOptions<Bank>().Bind(builder.Configuration.GetSection("c")).ValidateDataAnnotations();\nvar bound = new Bound();\nbuilder.Configuration.Bind(bound);\nConsole.WriteLine(builder.Configuration.GetSection("d").Get(typeof(ByType)));\nusing var log = LoggerFactory.Create(_ => { });\nlog.CreateLogger("a").LogInformation("{@Logged}", builder.Configuration.Get<Logged>());'
+  cat >src/App/Options.cs <<'EOF'
+using Microsoft.Extensions.Options;
+
+namespace App;
+
+public class Mail
+{
+    public List<Server> Hosts { get; set; } = [];
+
+    public int DeadPort { get; set; }
+}
+
+public class Server
+{
+    public string? Name { get; set; }
+
+    public string? DeadSetting { get; set; }
+
+    public int DeadMethod() => 1;
+}
+
+public class Shop
+{
+    public int Size { get; set; }
+
+    public int DeadSize { get; set; }
+
+    public Room? Room { get; set; }
+}
+
+public class Room
+{
+    public int DeadInside { get; set; }
+}
+
+public class Bank
+{
+    [System.ComponentModel.DataAnnotations.Range(1, 2)]
+    public int DeadRate { get; set; }
+}
+
+public class Bound
+{
+    public int DeadValue { get; set; }
+}
+
+public class ByType
+{
+    public int DeadNumber { get; set; }
+}
+
+public class Logged
+{
+    public int Number { get; set; }
+}
+
+[Microsoft.AspNetCore.Mvc.ApiController]
+[Microsoft.AspNetCore.Mvc.Route("a")]
+public class ShopController(IOptions<Shop> shop) : Microsoft.AspNetCore.Mvc.ControllerBase
+{
+    [Microsoft.AspNetCore.Mvc.HttpGet]
+    public string Get() => $"{shop.Value.Size}{shop.Value.Room}";
+}
+EOF
   want 1 DeadMethod . --dead-code
-  grep -q "Getter of 'DeadSetting' is never used" "$out" || fail 'nobody reads DeadSetting, inside what the settings give back'
-  [ "$(grep -c 'dead-code/all' "$out")" -eq 2 ] || fail 'only DeadMethod and DeadSetting are dead'
+  grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort >"$out.found"
+  grep -o 'Dead[A-Z][A-Za-z]*' src/App/Options.cs | sort -u | diff - "$out.found" || fail 'the names that start with Dead, and no others, must be reported'
 }
 
 # A project of Microsoft.Build.Traversal compiles nothing itself. That package cannot be downloaded here, so this one does what it does.
@@ -1800,7 +1871,7 @@ environment_in_a_response_file after_a_delete killed_with_a_build_running no_bui
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
-file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code
+file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project
 switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file

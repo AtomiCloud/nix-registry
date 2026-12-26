@@ -31,6 +31,9 @@ internal enum Use
 
     /// <summary>On a type: a library sets every property and public field and gives the object to our code, which has to read them.</summary>
     Give = 4096,
+
+    /// <summary>On a type: our code hands an object of it to a library. What a library had filled is then read there.</summary>
+    Pass = 8192,
 }
 
 /// <summary>What the rules need to know about a declaration.</summary>
@@ -94,6 +97,9 @@ internal enum Kind
     Local,
     LocalFunction,
     LambdaParameter,
+
+    /// <summary>The parameter list of a `delegate (int a) { }` that would compile without it.</summary>
+    Signature,
 }
 
 /// <param name="File">Null for code that no person wrote.</param>

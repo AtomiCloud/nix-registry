@@ -15,6 +15,7 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
 {
     private readonly HashSet<ITypeSymbol> written = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ITypeSymbol> printed = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<ITypeSymbol> passed = new(SymbolEqualityComparer.Default);
 
     public void Call(InvocationExpressionSyntax node, IMethodSymbol method)
     {
@@ -29,6 +30,10 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
             foreach (var value in values) this.Written(model.GetTypeInfo(value).Type);
         }
         else this.GivenAsObject(method, node);
+        if (method.IsGenericMethod && libraries.IsPackage(method.ContainingAssembly) && !Frameworks.IsForTests(method))
+        {
+            foreach (var argument in Arguments(model.GetOperation(node)).Where(a => a.Parameter is { } p && Libraries.Takes(method.ReducedFrom ?? method.OriginalDefinition, p.OriginalDefinition))) this.Passed(Unboxed(argument.Value));
+        }
         // Middleware by convention. The generic form says by itself what it calls.
         if (method.Name == "UseMiddleware")
         {
@@ -40,6 +45,8 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
             foreach (var value in values.Select(v => model.GetTypeInfo(v).Type))
             {
                 this.Printed(value);
+                // A log can take an object apart.
+                if (type == "LoggerExtensions") this.Passed(value);
                 if (method.Name == "Join" && value is not null) this.Printed(Element(value));
             }
         }
@@ -64,7 +71,7 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
         {
             construct(type, marks);
             if (!looks) continue;
-            if (!Frameworks.IsForTests(method)) create(type, Use.Track);
+            if (!Frameworks.IsForTests(method)) create(type, Libraries.OnlyFills(method) ? Use.Give : Use.Track);
             else if (method.MethodKind == MethodKind.Constructor) usage.Add(type, Use.Create | Use.Mention);
         }
     }
@@ -75,21 +82,41 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
         if (!method.Parameters.Any(IsObject) || !this.LooksAtTypes(method)) return;
         // `Assert.NotNull(x)` looks at nothing in x, `Assert.Equivalent(x, y)` at everything.
         if (Frameworks.IsForTests(method) && !method.Name.Contains("Equivalent", StringComparison.Ordinal)) return;
-        var arguments = model.GetOperation(node) switch
-        {
-            IInvocationOperation call => call.Arguments,
-            IObjectCreationOperation creation => creation.Arguments,
-            _ => [],
-        };
-        foreach (var argument in arguments.Where(a => a.Parameter is { } p && IsObject(p)))
+        foreach (var argument in Arguments(model.GetOperation(node)).Where(a => a.Parameter is { } p && IsObject(p)))
         {
             foreach (var value in argument.Value is IArrayCreationOperation { Initializer: { } list } ? list.ElementValues : [argument.Value])
             {
-                var type = (value is IConversionOperation { IsImplicit: true } boxed ? boxed.Operand : value).Type;
+                var type = Unboxed(value);
                 // It says so itself when it also sets what it finds, as `Bind` does.
-                if (type is not null && Libraries.Reflects(method)) create(type, Use.Track);
+                if (type is not null && Libraries.Reflects(method)) create(type, Libraries.OnlyFills(method) ? Use.Give : Use.Track);
                 else this.Written(type);
             }
+        }
+    }
+
+    private static IEnumerable<IArgumentOperation> Arguments(IOperation? operation) => operation switch
+    {
+        IInvocationOperation call => call.Arguments,
+        IObjectCreationOperation creation => creation.Arguments,
+        _ => [],
+    };
+
+    private static ITypeSymbol? Unboxed(IOperation value) => (value is IConversionOperation { IsImplicit: true } boxed ? boxed.Operand : value).Type;
+
+    // With all that it holds.
+    private void Passed(ITypeSymbol? type)
+    {
+        if (type is null) return;
+        if (Element(type) is { } element)
+        {
+            this.Passed(element);
+            return;
+        }
+        if (!names.IsOurs(type) || !this.passed.Add(type)) return;
+        usage.Add(type, Use.Pass);
+        for (var t = type; t is not null && names.IsOurs(t); t = t.BaseType)
+        {
+            foreach (var property in t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic)) this.Passed(property.Type);
         }
     }
 
@@ -111,7 +138,7 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
     {
         // Other handlers, such as a query's, may keep the value as it is.
         if (node.Parent is InterpolatedStringExpressionSyntax text && model.GetTypeInfo(text).ConvertedType is { } target
-            && (target.SpecialType == SpecialType.System_String || target.Name is "DefaultInterpolatedStringHandler" or "AppendInterpolatedStringHandler")) this.Printed(model.GetTypeInfo(node.Expression).Type);
+            && (target.SpecialType is SpecialType.System_String or SpecialType.System_Object || target.Name is "DefaultInterpolatedStringHandler" or "AppendInterpolatedStringHandler")) this.Printed(model.GetTypeInfo(node.Expression).Type);
     }
 
     public void Text(BinaryExpressionSyntax node)
@@ -169,7 +196,7 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
         if (type is not INamedTypeSymbol { IsRecord: true } named || !names.IsOurs(type) || !this.printed.Add(type)) return;
         for (var t = named; t is not null && names.IsOurs(t); t = t.BaseType)
         {
-            if (t.GetMembers("ToString").Concat(t.GetMembers("PrintMembers")).Any(m => !m.IsImplicitlyDeclared && !Has(m, "CompilerGeneratedAttribute"))) return;
+            if (t.GetMembers("ToString").Concat(t.GetMembers("PrintMembers")).Any(m => !Names.ByCompiler(m))) return;
             foreach (var member in t.GetMembers().Where(m => m is IPropertySymbol { GetMethod: not null, Parameters.IsEmpty: true } or IFieldSymbol && m is { DeclaredAccessibility: Accessibility.Public, IsStatic: false }))
             {
                 usage.Add(member, Use.Read | Use.Framework);

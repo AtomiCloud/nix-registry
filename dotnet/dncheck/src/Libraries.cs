@@ -47,6 +47,19 @@ internal sealed class Libraries(Compilation compilation, Names names)
         return IsValue(type, of) && (type is not INamedTypeSymbol many || many.ContainingNamespace.ToDisplayString().StartsWith("System", StringComparison.Ordinal));
     }
 
+    /// <summary>.NET's settings only fill an object. It is our code that reads it.</summary>
+    public static bool OnlyFills(ISymbol symbol) => symbol.ContainingAssembly?.Name is { } name && (name.StartsWith("Microsoft.Extensions.Configuration", StringComparison.Ordinal) || name.StartsWith("Microsoft.Extensions.Options", StringComparison.Ordinal));
+
+    /// <summary>
+    /// What becomes of the type argument itself. A package that gets `RegisterOption&lt;T>(key)` makes one for our code to read. When it answers with something of its own for this type,
+    /// as in `GetCollection&lt;T>()`, or marks what it looks at, as EF Core does, it may read as well. .NET's JSON is as in JetBrains: the type that is named counts as read.
+    /// </summary>
+    public Use Named(IMethodSymbol method, ITypeParameterSymbol of) =>
+        OnlyFills(method) || (this.IsPackage(method.ContainingAssembly) && (HandsOut(method, of) || (Marks(of) == 0 && (OnlyFills(method.ReturnType) || !Carries(method.ReturnType, of))))) ? Use.Give : Use.Track;
+
+    /// <summary>Whether it takes an object under a type parameter of its own and gives none back, as in `Publish(order)`. `Some(order)` only wraps it.</summary>
+    public static bool Takes(IMethodSymbol method, IParameterSymbol parameter) => method.TypeParameters.Any(t => IsValue(parameter.Type, t) && !Carries(method.ReturnType, t));
+
     // One of them, or many.
     private static bool IsValue(ITypeSymbol type, ITypeParameterSymbol of) => type switch
     {

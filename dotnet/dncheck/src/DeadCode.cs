@@ -99,6 +99,7 @@ internal sealed class DeadCode
         if (type.Scans.Any(s => this.Has(Frameworks.Scan(type.Self.Id.Split('|')[0], s), Use.Call))) this.Add(type.Self.Id, Use.Create | Use.Mention);
         var use = (this.Has(type.Self.Id, Use.Fill | Use.Give) ? Use.Write | Use.Framework : Use.None) | (this.Has(type.Self.Id, Use.Track) ? Use.Write | Use.Read | Use.Framework : Use.None);
         if (use == Use.None) return;
+        if (this.Has(type.Self.Id, Use.Pass)) use |= Use.Read;
         for (var t = type; t is not null; t = t.Base is { } b ? types.GetValueOrDefault(this.Known(b)) : null)
         {
             foreach (var member in t.Members.Where(m => !m.Is.HasFlag(Is.Static)).Where(m => m.Kind == Kind.Property || (m.Kind == Kind.Field && m.Is.HasFlag(Is.Public) && this.Has(type.Self.Id, Use.Track | Use.Give)))) this.Add(member.Id, use);
@@ -298,6 +299,11 @@ internal sealed class DeadCode
             if (ReturnIgnored(member, used)) this.Found("UnusedLocalFunctionReturnValue", member.Place, $"Return value of '{member.Name}' is never used");
             this.CheckParameters(member, "Local");
             this.CheckTypeParameters(member);
+            return;
+        }
+        if (member.Kind == Kind.Signature)
+        {
+            if (member.Parameters.TrueForAll(p => this.Of(p.Id) == Use.None)) this.Found("UnusedAnonymousMethodSignature", member.Place, "The parameter list of this 'delegate' is never used");
             return;
         }
         if (member.Name.Trim('_').Length == 0) return;

@@ -108,7 +108,7 @@ public class Lambdas
         this.Fired += (sender, e) => Console.WriteLine(1); // UnusedParameter.Local UnusedParameter.Local
         this.Fired += (sender2, e2) => Console.WriteLine(e2); // UnusedParameter.Local
         this.Fired += (sender3, e3) => Console.WriteLine(sender3); // UnusedParameter.Local
-        this.Fired += delegate (object? sender4, EventArgs e4) { Console.WriteLine(1); }; // UnusedParameter.Local UnusedParameter.Local
+        this.Fired += delegate (object? sender4, EventArgs e4) { Console.WriteLine(1); }; // UnusedParameter.Local UnusedParameter.Local UnusedAnonymousMethodSignature
         EventHandler here = (sender5, e5) => Console.WriteLine(1); // UnusedParameter.Local UnusedParameter.Local
         here(null, EventArgs.Empty);
         Three three = (a, b, c) => Console.WriteLine(b); // UnusedParameter.Local UnusedParameter.Local

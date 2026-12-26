@@ -114,6 +114,9 @@ internal sealed class Usage
                     // A loop sets it.
                     if (node.Parent?.Parent is ForStatementSyntax) this.usage.Add(variable, Use.Write);
                     break;
+                case AnonymousMethodExpressionSyntax nameless:
+                    if (this.model.GetSymbolInfo(nameless).Symbol is IMethodSymbol method && this.WorksWithoutList(nameless, method)) this.usage.Declare(method);
+                    break;
                 // A lambda that becomes a query expression has its shape dictated by the query API.
                 case ParameterSyntax parameter when Lambda(parameter) is { } owner && this.model.GetTypeInfo(owner).ConvertedType?.Name != "Expression":
                     if (this.model.GetDeclaredSymbol(node) is IParameterSymbol { IsDiscard: false } lambda) this.usage.Declare(lambda);
@@ -220,9 +223,11 @@ internal sealed class Usage
                 const int Constructors = 0x1 | 0x3 | 0x4, Methods = 0x8, Properties = 0x200;
                 // A mark on the parameter says all, unless one on the method says that there is more.
                 var makes = symbol is IMethodSymbol made && (marks == 0 || Libraries.Reflects(made)) && this.usage.libraries.Makes(made.ReducedFrom ?? made.OriginalDefinition, parameters[i]);
-                // What the library gives back, our code has to read. As in JetBrains that goes for the types inside, and the one that is named counts as read.
-                var inside = symbol is IMethodSymbol { ReducedFrom: var reduced } giving && Libraries.HandsOut(reduced ?? giving.OriginalDefinition, parameters[i]) ? Use.Give : Use.Track;
-                if (makes && !Web.IsComponent(arguments[i])) this.CreatedByFramework(arguments[i], Use.Track, inside);
+                // What the library gives back, our code has to read.
+                var giving = symbol is IMethodSymbol { ReducedFrom: var reduced } call ? reduced ?? call.OriginalDefinition : null;
+                var named = giving is null ? Use.Track : this.usage.libraries.Named(giving, parameters[i]);
+                var inside = giving is not null && Libraries.HandsOut(giving, parameters[i]) ? Use.Give : named;
+                if (makes && !Web.IsComponent(arguments[i])) this.CreatedByFramework(arguments[i], named, inside);
                 if (symbol is IMethodSymbol { ContainingType.Name: "FilterCollection" }) marks |= Constructors;
                 if (arguments[i] is not INamedTypeSymbol argument || ((marks & Constructors) == 0 && !parameters[i].HasConstructorConstraint && !makes)) continue;
                 if (!this.names.IsOurs(argument)) continue;
@@ -233,7 +238,7 @@ internal sealed class Usage
                     this.usage.Add(argument, Use.Create | Use.Mention);
                     continue;
                 }
-                this.usage.Add(argument, Use.Create | Use.Mention | ((marks & Properties) != 0 ? Use.Track : Use.None));
+                this.usage.Add(argument, Use.Create | Use.Mention | ((marks & Properties) != 0 ? named : Use.None));
                 if ((marks & Methods) == 0) continue;
                 var isMiddleware = symbol.Name == "UseMiddleware";
                 for (var t = argument; t is not null && this.names.IsOurs(t); t = t.BaseType)
@@ -590,7 +595,7 @@ internal sealed class Usage
         private void Deconstructed(ISymbol? method)
         {
             this.Record(method, Use.Call | Use.ResultUsed);
-            if (method is not IMethodSymbol { IsImplicitlyDeclared: true, ContainingType: { IsRecord: true } type } own) return;
+            if (method is not IMethodSymbol { ContainingType: { IsRecord: true } type } own || !Names.ByCompiler(own)) return;
             foreach (var property in own.Parameters.SelectMany(p => type.GetMembers(p.Name)).OfType<IPropertySymbol>()) this.Record(property, Use.Read);
         }
 
@@ -611,6 +616,20 @@ internal sealed class Usage
 
         private static AnonymousFunctionExpressionSyntax? Lambda(ParameterSyntax parameter) =>
             parameter.Parent as LambdaExpressionSyntax ?? (parameter.Parent as ParameterListSyntax)?.Parent as AnonymousFunctionExpressionSyntax;
+
+        // Whether `delegate { }` would mean the same here: another overload may fit as well, and `var` has only the list to go by.
+        private bool WorksWithoutList(AnonymousMethodExpressionSyntax node, IMethodSymbol method)
+        {
+            if (node.ParameterList is null || method.Parameters.Any(p => p.RefKind == RefKind.Out)) return false;
+            SyntaxNode at = node;
+            while (at.Parent is ParenthesizedExpressionSyntax or ConditionalExpressionSyntax) at = at.Parent;
+            if (at.Parent is ArgumentSyntax { Parent.Parent: { } call })
+            {
+                return call is InvocationExpressionSyntax or ObjectCreationExpressionSyntax && this.model.GetSymbolInfo(call).Symbol is { } called
+                    && SymbolEqualityComparer.Default.Equals(called, this.model.GetSpeculativeSymbolInfo(call.SpanStart, call.ReplaceNode(node, node.WithParameterList(null)), SpeculativeBindingOption.BindAsExpression).Symbol);
+            }
+            return at.Parent is not EqualsValueClauseSyntax { Parent.Parent: VariableDeclarationSyntax { Type.IsVar: true } } && this.model.GetTypeInfo(node).ConvertedType is { TypeKind: TypeKind.Delegate };
+        }
 
         private static bool IsNameOf(SyntaxNode node)
         {
