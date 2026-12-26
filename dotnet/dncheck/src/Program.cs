@@ -76,6 +76,7 @@ public static class Program
         var users = Users.Of(outside, facts);
         var isJudged = options.DeadCode && users.Unclear is null;
         if (users.Projects.Count > 0) Console.Error.WriteLine($"ℹ️ Projects outside this filter use {users.Projects.Count} of these. Dead code there is only looked for in what is private; the whole solution shows the rest: {string.Join(", ", users.Projects.Take(5).Select(p => Shown(options.Root, p)))}{(users.Projects.Count > 5 ? " and others" : "")}");
+        if (users.Linked.Count > 0) Console.Error.WriteLine($"ℹ️ Projects outside this filter compile {users.Linked.Count} of these files too, so dead code is not looked for there: {string.Join(", ", users.Linked.Order(StringComparer.Ordinal).Take(5).Select(f => Shown(options.Root, f)))}{(users.Linked.Count > 5 ? " and others" : "")}");
 
         var findings = (options.Lint ? facts.SelectMany(f => f.Sheet.Lint) : [])
             .Concat(isJudged ? DeadCode.Report("dead-code/all", [.. facts.Select(f => f.Sheet)], users) : [])

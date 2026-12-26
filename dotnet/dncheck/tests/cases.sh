@@ -1688,7 +1688,9 @@ users_outside_a_filter() {
   style && want 1 'Calc.cs:5: \[lint\] IDE0044' some.slnf && lib 1
   # Nobody outside sees what is private, except a library that takes a constructor.
   printf 'namespace Lib;\n\npublic class Row\n{\n    private Row() { }\n\n    public Row(int one) => this.One = one;\n\n    public int One { get; }\n\n    private static int Hidden() => 1;\n\n    private class Inner;\n}\n' >src/Lib/Row.cs
-  want 1 "'Hidden' is never used" some.slnf && grep -q "'Inner'" "$out" && ! grep "'Row'\|'One'" "$out" && rm src/Lib/Row.cs
+  want 1 "'Hidden' is never used" some.slnf && grep -q "'Inner'" "$out"
+  ! grep "'Row'\|'One'" "$out" || fail 'a library outside can use these'
+  rm src/Lib/Row.cs
   # Through one that is inside.
   project src/Mid/Mid.csproj '' '<ProjectReference Include="../Lib/Lib.csproj" />' && project src/Far/Far.csproj '' '<ProjectReference Include="../Mid/Mid.csproj" />'
   project src/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../Mid/Mid.csproj" />'
@@ -1705,6 +1707,25 @@ users_outside_a_filter() {
   project src/Far/Far.csproj '' '<Reference Include="Lib, Version=1.0.0.0" />' && silent
   echo '<Project><ItemGroup><ProjectReference Include="../Lib/Lib.csproj" /></ItemGroup></Project>' >src/Far/Directory.Build.targets && project src/Far/Far.csproj '' && silent && rm src/Far/Directory.Build.targets
   project src/Far/Far.csproj '' '<Reference Include="Lib"><HintPath>..\Lib\bin\Release\Lib.dll</HintPath></Reference>' && silent
+  # A name with a space, a condition with a `>`, and files above that are asked for in ways that are not followed.
+  mkdir "src/My Lib" && project "src/My Lib/My Lib.csproj" '' && printf 'namespace My;\n\npublic class Spaced;\n' >"src/My Lib/Spaced.cs"
+  solution all src/App/App.csproj src/Lib/Lib.csproj "src/My Lib/My Lib.csproj" src/Far/Far.csproj
+  filter '"src/App/App.csproj", "src/My Lib/My Lib.csproj"'
+  project src/Far/Far.csproj '' '<ProjectReference Include="../My Lib/My Lib.csproj" /><ProjectReference Include="../Lib/Lib.csproj" />' && green some.slnf --dead-code
+  filter '"src/App/App.csproj"' && solution all src/App/App.csproj src/Lib/Lib.csproj src/Far/Far.csproj
+  echo '<Project Sdk="Microsoft.NET.Sdk"><Import Condition="'"'"'$(V)'"'"' > '"'"'14'"'"'" Project="../../build/lib.props" /></Project>' >src/Far/Far.csproj && silent
+  echo '<Project Sdk="Microsoft.NET.Sdk"><Import Condition="&quot;$(V)&quot; != &quot;&quot;" Project="../../build/lib.props" /></Project>' >src/Far/Far.csproj && silent
+  echo '<Project Sdk="Microsoft.NET.Sdk"><Import Project="$([MSBuild]::GetDirectoryNameOfFileAbove($(MSBuildThisFileDirectory), '"'"'some.slnf'"'"'))/build/lib.props" /></Project>' >src/Far/Far.csproj && unclear GetDirectoryNameOfFileAbove
+  echo '<Project Sdk="Microsoft.NET.Sdk"><Import Project="$([MSBuild]::GetPathOfFileAbove($(Wanted)))" /></Project>' >src/Far/Far.csproj && unclear Wanted
+  cp build/lib.props src/lib.props && sed -i.bak 's|../src/Lib|Lib|' src/lib.props && rm src/lib.props.bak
+  echo '<Project Sdk="Microsoft.NET.Sdk"><Import Project="$([MSBuild]::GetPathOfFileAbove('"'"'lib.props'"'"', '"'"'$(MSBuildThisFileDirectory)../'"'"'))" /></Project>' >src/Far/Far.csproj && silent
+  # Only the project outside hands the type to a library, and that one reads what is private.
+  printf 'namespace Lib;\n\npublic class Kept\n{\n    [System.Text.Json.Serialization.JsonInclude]\n    private int Secret { get; set; } = 1;\n}\n' >src/Lib/Kept.cs
+  printf 'namespace Far;\n\npublic static class Away\n{\n    public static string Three() => $"{System.Text.Json.JsonSerializer.Deserialize<Lib.Kept>("{}")}{Lib.Shared.Two()}";\n}\n' >src/Far/Away.cs
+  project src/Far/Far.csproj '' '<ProjectReference Include="../Lib/Lib.csproj" />' && silent
+  want 1 "'Away' is never used" .
+  ! grep "'Secret'" "$out" || fail 'the whole solution sees that'
+  rm src/Lib/Kept.cs
   # Nobody outside uses it any more. A comment is no use.
   project src/Far/Far.csproj '' '<!-- <ProjectReference Include="../Lib/Lib.csproj" /> -->' && want 1 "'Shared' is never used" some.slnf
   ! grep -q 'outside this filter' "$out" || fail 'nobody outside uses anything'

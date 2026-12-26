@@ -151,7 +151,8 @@ internal sealed class DeadCode
     private void Check(TypeSheet type)
     {
         var self = type.Self;
-        this.isPrivate = self.Is.HasFlag(Is.Private);
+        // Unless a library that somebody outside starts could make one.
+        this.isPrivate = self.Is.HasFlag(Is.Private) && type.Scans.Count == 0;
         if (self.Kind == Kind.Extension)
         {
             foreach (var member in type.Members) this.CheckMember(type, member);
@@ -184,8 +185,8 @@ internal sealed class DeadCode
     private void CheckMember(TypeSheet type, Member member)
     {
         if (member.Is.HasFlag(Is.Outside) || member.Is.HasFlag(Is.Entry)) return;
-        // A library can take a private constructor.
-        this.isPrivate = member.Is.HasFlag(Is.Private) && (member.Kind != Kind.Constructor || type.Self.Is.HasFlag(Is.Private));
+        // A library can take a private constructor, and a private property.
+        this.isPrivate = member.Is.HasFlag(Is.Private) && member.Kind != Kind.Property && (member.Kind != Kind.Constructor || type.Self.Is.HasFlag(Is.Private)) && (type.Scans.Count == 0 || !type.Self.Is.HasFlag(Is.Private));
         var scope = Scope(member);
         var isContract = this.viaInterface.Contains(this.Known(member.Id)) || member.Is.HasFlag(Is.Override);
         var isBase = this.implementations.ContainsKey(this.Known(member.Id));

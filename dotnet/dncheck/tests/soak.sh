@@ -39,6 +39,8 @@ code() { # <project> <class>
   if [ "$1" = Core ] && is 3; then body+="#if WINDOWS"$'\n'"    public static int W() => C1.M0();"$'\n'"#endif"$'\n'; fi
   if [ "$1" = Lib ] && is 3; then body+="    public static int G() => Made.Two();"$'\n'; fi
   if [ "$1" = App ] && is 3; then body+="    public static int T() { try { return 1; } catch (System.Exception e) { throw e; } }"$'\n'; fi
+  # A library reads what is private in it.
+  if [ -n "${FILTER:-}" ] && [ "$1" != Core ] && is 3; then body+='    public static object J() => System.Text.Json.JsonSerializer.Deserialize<Core.Row>("{}");'$'\n'; fi
   if is 6; then echo "using System.Text;"; fi
   if is 8; then echo "#warning later"; fi
   if is 25; then line=internal; else line=public; fi
@@ -73,6 +75,7 @@ for p in "${names[@]}"; do
   for c in C0 C1; do code "$p" "$c" >"src/$p/$c.cs"; done
 done
 printf 'namespace App;\n\npublic static class Program\n{\n    public static int Main() => Lib.C0.M0();\n}\n' >src/App/Program.cs
+[ -z "${FILTER:-}" ] || printf 'namespace Core;\n\npublic class Row\n{\n    [System.Text.Json.Serialization.JsonInclude]\n    private int Secret { get; set; } = 1;\n\n    private static int Unused() => 1;\n}\n' >src/Core/Row.cs
 solution all src/{Core,Util,Lib,App,Tests,Gen}/*.csproj
 
 run() { "${dncheck[@]}" "all.$sln" "$@"; }

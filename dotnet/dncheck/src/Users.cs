@@ -16,6 +16,9 @@ internal sealed class Users
     // Where MSBuild, the SDK and packages lie. They know nothing of a project in this repository.
     private static readonly Regex NotOurs = new(@"^\$\((MSBuildExtensionsPath|MSBuildExtensionsPath32|MSBuildExtensionsPath64|MSBuildToolsPath|MSBuildBinPath|MSBuildSDKsPath|VSToolsPath|NuGetPackageRoot|Pkg\w+)\)", Loose);
 
+    // `$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))`, and nothing else of that kind.
+    private static readonly Regex FileAbove = new(@"^\$\(\[MSBuild\]::GetPathOfFileAbove\(\s*['""`]?([\w.-]+)['""`]?\s*(,\s*['""`]?\$\((MSBuildThisFileDirectory|MSBuildProjectDirectory)\)[./\\]*['""`]?\s*)?\)\)$", Loose);
+
     private static readonly string[] Always = ["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"];
 
     private readonly ConcurrentDictionary<string, Lazy<(List<string> Compiled, List<string> Imported)?>> texts = new(StringComparer.Ordinal);
@@ -64,7 +67,7 @@ internal sealed class Users
             foreach (var one in compiled) this.Source(one, file, folder);
             foreach (var one in imported)
             {
-                if (one.Contains("OfFileAbove", StringComparison.OrdinalIgnoreCase)) foreach (Match name in Regex.Matches(one, @"[\w.-]+\.(props|targets)", Loose)) foreach (var above in Above(folder, name.Value)) next.Push(above);
+                if (FileAbove.Match(one) is { Success: true } name) foreach (var above in Above(folder, name.Groups[1].Value).Concat(Above(Path.GetDirectoryName(file)!, name.Groups[1].Value))) next.Push(above);
                 else if (Resolve(one, file, folder, Path.GetDirectoryName(file)!) is var path && path.IndexOfAny(['$', '@', '%', '*', '?']) < 0) next.Push(path);
                 else if (!NotOurs.IsMatch(one)) this.unclear ??= $"{file} imports {one}";
             }
@@ -74,14 +77,15 @@ internal sealed class Users
     private (List<string>, List<string>)? Load(string file)
     {
         if (!File.Exists(file)) return null;
-        var text = WebUtility.HtmlDecode(Regex.Replace(File.ReadAllText(file), "<!--.*?-->", "", RegexOptions.Singleline));
+        var text = Regex.Replace(File.ReadAllText(file), "<!--.*?-->", "", RegexOptions.Singleline);
         // Wherever it stands: as a reference, as a file, or in a property.
-        foreach (Match name in Regex.Matches(text, @"[^\\/""';<>|\s=]+\.(\w*proj|dll)\b", Loose)) this.names.TryAdd(name.Value, true);
+        foreach (Match name in Regex.Matches(WebUtility.HtmlDecode(text), @"[^\\/""';<>|\s=]+\.(\w*proj|dll)\b", Loose)) this.names.TryAdd(name.Value, true);
         if (Regex.IsMatch(text, @"DirectoryBuild(Props|Targets)Path|Custom(Before|After)\w+>", Loose)) this.unclear ??= $"{file} brings in files in a way that dncheck does not follow";
         var assemblies = Values(text, "Reference", "Include").ToList();
         foreach (var one in assemblies) this.names.TryAdd(one.Split(',')[0].Trim() + ".dll", true);
-        foreach (var one in Values(text, "ProjectReference", "Include").Concat(assemblies).Concat(Regex.Matches(text, "<HintPath>([^<]*)<", Loose).Select(m => m.Groups[1].Value)))
+        foreach (var one in Values(text, "ProjectReference", "Include").Concat(assemblies).Concat(Regex.Matches(text, "<HintPath>([^<]*)<", Loose).Select(m => WebUtility.HtmlDecode(m.Groups[1].Value).Trim())))
         {
+            this.names.TryAdd(Name(one), true);
             if (Name(one).IndexOfAny(['$', '@', '%', '*', '?', ')']) >= 0) this.unclear ??= $"{file} refers to {one}";
         }
         return (Values(text, "Compile", "Include").ToList(), Values(text, "Import", "Project").ToList());
@@ -106,8 +110,9 @@ internal sealed class Users
         return path.Contains("$(", StringComparison.Ordinal) ? path : Path.GetFullPath(path, from);
     }
 
+    // A condition can hold a `>`.
     private static IEnumerable<string> Values(string text, string element, string attribute) =>
-        Regex.Matches(text, $@"<{element}\s[^>]*?\b{attribute}\s*=\s*(?:""([^""]*)""|'([^']*)')", Loose).SelectMany(m => (m.Groups[1].Value + m.Groups[2].Value).Split(';')).Select(v => v.Trim()).Where(v => v.Length > 0);
+        Regex.Matches(text, $@"<{element}\s(?:[^>""']|""[^""]*""|'[^']*')*?\b{attribute}\s*=\s*(?:""([^""]*)""|'([^']*)')", Loose).SelectMany(m => WebUtility.HtmlDecode(m.Groups[1].Value + m.Groups[2].Value).Split(';')).Select(v => v.Trim()).Where(v => v.Length > 0);
 
     private static IEnumerable<string> Above(string folder, string name)
     {

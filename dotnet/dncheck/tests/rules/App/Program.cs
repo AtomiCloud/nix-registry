@@ -8,6 +8,7 @@ UseGiven.Run();
 UseRefs.Run();
 UseConstructors.Run();
 UsePartial.Run();
+UseIncluded.Run();
 #if NET10_0_OR_GREATER
 UseField.Run();
 UsePartialMembers.Run();

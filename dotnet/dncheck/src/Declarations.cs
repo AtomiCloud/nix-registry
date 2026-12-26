@@ -152,7 +152,7 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
         }
         if (symbol.DeclaredAccessibility == Accessibility.Public) about |= Is.Public;
         if (symbol.IsStatic) about |= Is.Static;
-        if (symbol.GetAttributes().Any(IsOutsideUse) || IsNamedByType(symbol)) about |= Is.Outside;
+        if (symbol.GetAttributes().Any(a => IsOutsideUse(a) || a.AttributeClass?.Name == "JsonIncludeAttribute") || IsNamedByType(symbol)) about |= Is.Outside;
         if (SymbolEqualityComparer.Default.Equals(symbol, this.entry)) about |= Is.Entry;
         if (symbol is not INamedTypeSymbol type) return about;
         if (type.GetMembers().Any(m => SymbolEqualityComparer.Default.Equals(m, this.entry))) about |= Is.Entry;

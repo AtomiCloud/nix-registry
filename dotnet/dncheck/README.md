@@ -23,11 +23,11 @@ answer says which. Use one after an edit; use both for a commit and in CI.
 
 `dncheck Some.slnf` builds and checks the projects of a solution filter, and those that they use. The projects that the filter leaves out may use this code too, and they are not built. So:
 
-- dncheck reads the project files of the whole solution, with what they import and the `Directory.Build` files above them. **In a project that somebody outside the filter uses, directly or through others, only private code is called unused.** A condition on a reference does not matter, and a file that is also compiled outside is not judged at all.
+- dncheck reads the project files of the whole solution, with what they import and the `Directory.Build` files above them. **In a project that somebody outside the filter uses, directly or through others, only private code is called unused**, and of that no constructor and no property, because a library can use those. A condition on a reference does not matter, and a file that is also compiled outside is not judged at all.
   A line says which projects these are. The last user of a public type may be gone there, and only the whole solution shows it.
 - To judge a project completely, put everybody who uses it into the filter, with its tests.
 - When a project file does not say plainly what it uses, as in `<ProjectReference Include="$(Needed)" />` or `<Import Project="$(Somewhere)/more.props" />`, the answer about dead code is exit code 2. `--lint` works all the same: it asks nobody else.
-- Not seen: a reference that a package or an SDK of your own adds, and a project that is not in the solution. The solution is the world, also without a filter, and of a single project it is that project.
+- Not seen: a reference that a package or an SDK of your own adds, a `PackageReference` to the package of one of these projects, an outside project whose folder lies above one of these and that compiles its files by the default pattern, and a project that is not in the solution. The solution is the world, also without a filter, and of a single project it is that project.
 
 ## Which SDK
 
@@ -83,6 +83,7 @@ Where it differs from JetBrains on purpose:
 - Milder than JetBrains: in the type that *you* name in `DeserializeObject<Row>(text)`, and in what it inherits, a property that nobody reads is not reported. The same goes for a type that a library gets as `typeof(Row)` or as an `object`, as in `new XmlSerializer(typeof(Row))` and `configuration.Bind(row)`.
   JetBrains reports these, except for `System.Text.Json`.
 - One place, one finding. A property that is only used through its implementations is named once, and its accessors are not named as well. Of a class that nobody creates the constructors are not named as well.
+- A class that nobody uses is named, also when a member of it has `[JsonInclude]`. For JetBrains such a member keeps its class alive.
 - A partial constructor or indexer with an unused parameter is named once, at the part with the code. JetBrains names both parts.
 - Not covered: `UnusedTupleComponentInReturnValue` and `UnusedAnonymousMethodSignature`.
 
