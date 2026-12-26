@@ -71,12 +71,15 @@ public static class Program
         bool IsTest(ILookup<string, string> project) => options.Production.Count > 0 ? !options.Production.Exists(glob => Matches(glob, project)) : project["test"].First().Equals("true", StringComparison.OrdinalIgnoreCase);
 
         // A filter leaves projects out, and they may use what nobody here uses.
-        var built = facts.Select(f => f.Of["project"].First()).ToHashSet(StringComparer.Ordinal);
-        var outside = options.DeadCode && Whole(options.Solution) is { } whole ? Named(whole).Where(p => !built.Contains(p)).ToList() : [];
-        var users = Users.Of(outside, facts);
+        var users = options.DeadCode && Whole(options.Solution) is { } whole ? Users.Of([.. Named(options.Solution)], [.. Named(whole)], facts) : Users.Nobody;
         var isJudged = options.DeadCode && users.Unclear is null;
-        if (users.Projects.Count > 0) Console.Error.WriteLine($"ℹ️ Projects outside this filter use {users.Projects.Count} of these. Dead code there is only looked for in what is private; the whole solution shows the rest: {string.Join(", ", users.Projects.Take(5).Select(p => Shown(options.Root, p)))}{(users.Projects.Count > 5 ? " and others" : "")}");
-        if (users.Linked.Count > 0) Console.Error.WriteLine($"ℹ️ Projects outside this filter compile {users.Linked.Count} of these files too, so dead code is not looked for there: {string.Join(", ", users.Linked.Order(StringComparer.Ordinal).Take(5).Select(f => Shown(options.Root, f)))}{(users.Linked.Count > 5 ? " and others" : "")}");
+        void Tell(string what, List<string> which)
+        {
+            if (which.Count > 0) Console.Error.WriteLine($"ℹ️ {what} ({which.Count}): {string.Join(", ", which.Take(5).Select(p => Shown(options.Root, p)))}{(which.Count > 5 ? " and others" : "")}");
+        }
+        Tell("Not looked at for dead code, because the filter does not name these projects", users.Unnamed);
+        Tell("Only looked at for private dead code, because projects outside the filter use these; the whole solution shows the rest", users.Projects);
+        Tell("Not looked at for dead code, because projects outside the filter compile these files too", users.Linked);
 
         var findings = (options.Lint ? facts.SelectMany(f => f.Sheet.Lint) : [])
             .Concat(isJudged ? DeadCode.Report("dead-code/all", [.. facts.Select(f => f.Sheet)], users) : [])

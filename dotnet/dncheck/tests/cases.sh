@@ -1677,10 +1677,18 @@ users_outside_a_filter() {
   printf 'namespace Far;\n\npublic static class Away\n{\n    public static int Three() => Lib.Shared.Two();\n}\n' >src/Far/Away.cs
   solution all src/App/App.csproj src/Lib/Lib.csproj src/Far/Far.csproj
   filter '"src/App/App.csproj", "src/Lib/Lib.csproj"'
-  silent() { green some.slnf && { grep -q 'outside this filter use.*src/Lib/Lib.csproj' "$out" || fail "did not say who is used outside"; }; }
+  silent() { green some.slnf && { grep -q 'outside the filter use.*src/Lib/Lib.csproj' "$out" || fail "did not say who is used outside"; }; }
   unclear() { want 2 "cannot tell. .*$1" some.slnf && want 0 'no issues' some.slnf --lint; }
   silent
-  filter '"src/App/App.csproj"' && silent
+  filter '"src/App/App.csproj"' && green some.slnf && grep -q 'does not name.*src/Lib/Lib.csproj' "$out"
+  # Of a project without a name here maybe not all is built.
+  project src/Far/Far.csproj '' && printf 'namespace Far;\n\npublic static class Away;\n' >src/Far/Away.cs
+  project src/Lib/Lib.csproj "<TargetFramework></TargetFramework><TargetFrameworks>$net;$net-windows</TargetFrameworks><EnableWindowsTargeting>true</EnableWindowsTargeting>"
+  printf 'namespace Lib;\n\npublic static class Calc\n{\n    public static int One() => 1;\n#if WINDOWS\n    public static int Two() => Shared.Two() + Hidden();\n#endif\n\n    private static int Hidden() => 1;\n}\n' >src/Lib/Calc.cs
+  green some.slnf && lib 1 && project src/Lib/Lib.csproj ''
+  printf 'namespace Far;\n\npublic static class Away\n{\n    public static int Three() => Lib.Shared.Two();\n}\n' >src/Far/Away.cs
+  project src/Far/Far.csproj '' '<ProjectReference Include="../Lib/Lib.csproj" />'
+  filter '"src/App/App.csproj", "src/Lib/Lib.csproj"'
   want 1 "'Away' is never used" .
   ! grep -q "'Shared'" "$out" || fail 'the whole solution sees the use'
   # What nobody outside uses is judged as ever, and lint asks nobody.
@@ -1695,6 +1703,7 @@ users_outside_a_filter() {
   project src/Mid/Mid.csproj '' '<ProjectReference Include="../Lib/Lib.csproj" />' && project src/Far/Far.csproj '' '<ProjectReference Include="../Mid/Mid.csproj" />'
   project src/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../Mid/Mid.csproj" />'
   solution all src/App/App.csproj src/Lib/Lib.csproj src/Mid/Mid.csproj src/Far/Far.csproj && silent
+  filter '"src/App/App.csproj", "src/Lib/Lib.csproj", "src/Mid/Mid.csproj"' && silent && filter '"src/App/App.csproj", "src/Lib/Lib.csproj"'
   project src/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../Lib/Lib.csproj" />'
   solution all src/App/App.csproj src/Lib/Lib.csproj src/Far/Far.csproj
   # By a file that it imports, by one above it, by a name in a property, by its assembly.
@@ -1711,8 +1720,8 @@ users_outside_a_filter() {
   mkdir "src/My Lib" && project "src/My Lib/My Lib.csproj" '' && printf 'namespace My;\n\npublic class Spaced;\n' >"src/My Lib/Spaced.cs"
   solution all src/App/App.csproj src/Lib/Lib.csproj "src/My Lib/My Lib.csproj" src/Far/Far.csproj
   filter '"src/App/App.csproj", "src/My Lib/My Lib.csproj"'
-  project src/Far/Far.csproj '' '<ProjectReference Include="../My Lib/My Lib.csproj" /><ProjectReference Include="../Lib/Lib.csproj" />' && green some.slnf --dead-code
-  filter '"src/App/App.csproj"' && solution all src/App/App.csproj src/Lib/Lib.csproj src/Far/Far.csproj
+  project src/Far/Far.csproj '' '<ProjectReference Include="../My Lib/My Lib.csproj" /><ProjectReference Include="../Lib/Lib.csproj" />' && green some.slnf --dead-code && grep -q 'outside the filter use.*src/My Lib' "$out"
+  filter '"src/App/App.csproj", "src/Lib/Lib.csproj"' && solution all src/App/App.csproj src/Lib/Lib.csproj src/Far/Far.csproj
   echo '<Project Sdk="Microsoft.NET.Sdk"><Import Condition="'"'"'$(V)'"'"' > '"'"'14'"'"'" Project="../../build/lib.props" /></Project>' >src/Far/Far.csproj && silent
   echo '<Project Sdk="Microsoft.NET.Sdk"><Import Condition="&quot;$(V)&quot; != &quot;&quot;" Project="../../build/lib.props" /></Project>' >src/Far/Far.csproj && silent
   echo '<Project Sdk="Microsoft.NET.Sdk"><Import Project="$([MSBuild]::GetDirectoryNameOfFileAbove($(MSBuildThisFileDirectory), '"'"'some.slnf'"'"'))/build/lib.props" /></Project>' >src/Far/Far.csproj && unclear GetDirectoryNameOfFileAbove
@@ -1728,7 +1737,7 @@ users_outside_a_filter() {
   rm src/Lib/Kept.cs
   # Nobody outside uses it any more. A comment is no use.
   project src/Far/Far.csproj '' '<!-- <ProjectReference Include="../Lib/Lib.csproj" /> -->' && want 1 "'Shared' is never used" some.slnf
-  ! grep -q 'outside this filter' "$out" || fail 'nobody outside uses anything'
+  ! grep -q 'outside the filter' "$out" || fail 'nobody outside uses anything'
   # In another language.
   mkdir src/Fs && echo '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="../Lib/Lib.csproj" /></ItemGroup></Project>' >src/Fs/Fs.fsproj
   solution all src/App/App.csproj src/Lib/Lib.csproj src/Far/Far.csproj src/Fs/Fs.fsproj && silent

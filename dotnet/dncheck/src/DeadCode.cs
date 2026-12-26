@@ -123,7 +123,7 @@ internal sealed class DeadCode
 
     private void Found(string rule, Place place, string message)
     {
-        if (place.File is null || this.users.Linked.Contains(place.File) || (!this.isPrivate && this.users.Used.Contains(place.File)) || this.IsDisabled(place, rule)) return;
+        if (place.File is null || this.users.Skipped.Contains(place.File) || (!this.isPrivate && this.users.Used.Contains(place.File)) || this.IsDisabled(place, rule)) return;
         this.findings.Add(new Finding(this.pass, rule, place.File, place.Line, message));
     }
 

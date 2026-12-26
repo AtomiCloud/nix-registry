@@ -26,18 +26,24 @@ internal sealed class Users
     private readonly ConcurrentDictionary<string, bool> sources = new(StringComparer.Ordinal);
     private volatile string? unclear;
 
-    /// <summary>The projects that somebody outside uses, their files, and the files that are also the code of a project outside.</summary>
+    /// <summary>What cannot be judged as if this were all.</summary>
+    /// <param name="Unnamed">Projects that are only built because another one needs them, and maybe not for all their target frameworks.</param>
+    /// <param name="Projects">Those that somebody outside uses.</param>
+    /// <param name="Linked">Files that are also the code of a project outside.</param>
+    /// <param name="Used">The files of Projects.</param>
+    /// <param name="Skipped">The files of Unnamed, and Linked.</param>
     /// <param name="Unclear">What dncheck does not understand. Then the rest says nothing.</param>
-    internal sealed record Answer(List<string> Projects, HashSet<string> Used, HashSet<string> Linked, string? Unclear);
+    internal sealed record Answer(List<string> Unnamed, List<string> Projects, List<string> Linked, HashSet<string> Used, HashSet<string> Skipped, string? Unclear);
 
     /// <summary>For a whole solution.</summary>
-    public static Answer Nobody { get; } = new([], [], [], null);
+    public static Answer Nobody { get; } = new([], [], [], [], [], null);
 
-    public static Answer Of(List<string> outside, List<(ILookup<string, string> Of, Sheet Sheet)> inside)
+    /// <param name="named">The projects that the filter names. All others are outside, also when they are built.</param>
+    public static Answer Of(HashSet<string> named, List<string> solution, List<(ILookup<string, string> Of, Sheet Sheet)> inside)
     {
-        if (outside.Count == 0) return Nobody;
+        var unnamed = inside.Select(p => p.Of["project"].First()).Where(p => !named.Contains(p)).Distinct().Order(StringComparer.Ordinal).ToList();
         var users = new Users();
-        Parallel.ForEach(outside, users.Read);
+        Parallel.ForEach(solution.Where(p => !named.Contains(p)).Union(unnamed), users.Read);
         var used = new HashSet<string>(StringComparer.Ordinal);
         if (users.unclear is not null) return Nobody with { Unclear = users.unclear };
 
@@ -52,7 +58,8 @@ internal sealed class Users
         var sources = users.sources.Keys.ToList();
         bool IsLinked(string file) => sources.Exists(s => s.EndsWith('/') ? file.StartsWith(s, StringComparison.Ordinal) : s == file || FileSystemName.MatchesSimpleExpression(s, Path.GetFileName(file)));
         HashSet<string> Files(Func<string, string, bool> which) => inside.SelectMany(p => p.Sheet.Read.Select(r => r.Path).Where(f => which(p.Of["project"].First(), f))).ToHashSet(StringComparer.Ordinal);
-        return new Answer([.. used.Order(StringComparer.Ordinal)], Files((project, _) => used.Contains(project)), sources.Count == 0 ? [] : Files((_, file) => IsLinked(file.Replace('\\', '/'))), null);
+        var linked = sources.Count == 0 ? [] : Files((project, file) => named.Contains(project) && IsLinked(file.Replace('\\', '/')));
+        return new Answer(unnamed, [.. used.Where(named.Contains).Order(StringComparer.Ordinal)], [.. linked.Order(StringComparer.Ordinal)], Files((project, _) => used.Contains(project)), [.. linked, .. Files((project, _) => !named.Contains(project))], null);
     }
 
     private void Read(string project)
