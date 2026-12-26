@@ -194,6 +194,9 @@ internal sealed class Usage
             for (var t = named; t is not null && this.names.IsOurs(t); t = t.BaseType)
             {
                 foreach (var property in t.GetMembers().OfType<IPropertySymbol>().Where(p => p is { IsStatic: false, DeclaredAccessibility: Accessibility.Public })) this.CreatedByFramework(property.Type, inside, inside);
+                // `AddType<Query>()`: it may call these, and show what comes back.
+                if (inside != Use.Tell) continue;
+                foreach (var method in t.GetMembers().OfType<IMethodSymbol>().Where(m => m is { IsStatic: false, MethodKind: MethodKind.Ordinary, DeclaredAccessibility: Accessibility.Public })) this.CreatedByFramework(method.ReturnType, inside, inside);
             }
         }
 
@@ -219,7 +222,7 @@ internal sealed class Usage
             };
             for (var i = 0; i < parameters.Length && i < arguments.Length; i++)
             {
-                if (Frameworks.Compares(symbol, parameters[i].Name)) this.reach.Compared(arguments[i]);
+                if (Frameworks.Compares(symbol, parameters[i].Name) || Frameworks.ComparesInTest(symbol)) this.reach.Compared(arguments[i]);
                 var marks = Libraries.Marks(parameters[i]);
                 const int Constructors = 0x1 | 0x3 | 0x4, Methods = 0x8, Properties = 0x200;
                 // A mark on the parameter says all, unless one on the method says that there is more.
@@ -477,6 +480,7 @@ internal sealed class Usage
         {
             this.Operator(node);
             this.reach.Text(node);
+            if (node.Kind() is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && this.model.GetTypeInfo(node.Left).Type is { IsTupleType: true } pair) this.reach.Compared(pair);
             if (node.IsKind(SyntaxKind.LogicalAndExpression) || node.IsKind(SyntaxKind.LogicalOrExpression)) this.Condition(node.Left);
             base.VisitBinaryExpression(node);
         }
@@ -569,7 +573,7 @@ internal sealed class Usage
                 this.reach.GivenAsObject(constructor, node);
             }
             var type = this.model.GetTypeInfo(node).Type;
-            this.Record(type, Use.Create | Use.Mention);
+            this.Record(type, Use.Create | Use.Mention | Use.Made);
             if (type is INamedTypeSymbol result && !this.names.IsOurs(result) && Web.IsResult(result) && node.ArgumentList is { Arguments: [var value, ..] }) this.reach.Reply(this.model.GetTypeInfo(value.Expression).Type);
         }
 

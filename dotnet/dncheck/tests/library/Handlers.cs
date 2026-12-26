@@ -35,6 +35,11 @@ public class Letter<T>
     public T? Value { get; set; }
 }
 
+public class Bulk<T>
+{
+    public List<T>? Items { get; set; }
+}
+
 public class Shelf<T>
 {
     public void Put(T value) => Console.WriteLine(value);

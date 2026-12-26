@@ -816,6 +816,12 @@ public class OnShelf { public int Number { get; set; } }
 
 public class InLetter { public int Number { get; set; } }
 
+public class InBulk { public int Number { get; set; } }
+
+public class Basket { public List<Line> Lines { get; set; } = []; public int DeadInBasket { get; set; } }
+
+public class Line { public int Number { get; set; } }
+
 public class ByHelper { public int Number { get; set; } }
 
 public class ByStore { public int Number { get; set; } }
@@ -839,6 +845,8 @@ public static class Used
         Bus.Publish(Rows.Read<Outer>(""));
         new Shelf<OnShelf>().Put(Rows.Read<OnShelf>("")!);
         Bus.Publish(new Letter<InLetter> { Value = Rows.Read<InLetter>("") });
+        Bus.Publish(new Bulk<InBulk> { Items = Rows.Read<List<InBulk>>("") });
+        Rows.Read<Basket>("")!.Lines.Add(new Line { Number = 1 });
         Ship(Rows.Read<ByHelper>("")!);
         new Store<ByStore>().Save(Rows.Read<ByStore>("")!);
         Console.WriteLine(Later.TryRead<ByOut>("", out var one) && one is not null);
@@ -872,6 +880,10 @@ public record InTuple(int Number);
 
 public record struct Small(int Number);
 
+public record InNameless(int Number);
+
+public record InPair(int Number);
+
 public record OnlyValue(int DeadInValue);
 
 public record OwnWay(int DeadInOwnWay)
@@ -886,6 +898,7 @@ public static class Used
     public static int Run()
     {
         var one = new ByOperator(1) == new ByOperator(2) || new ByMethod(1).Equals(new ByMethod(2)) || new Small(1) != new Small(2) || new OwnWay(1) == new OwnWay(2);
+        one |= (new InPair(1), 1) == (new InPair(2), 1) || new[] { 1 }.GroupBy(n => new { A = new InNameless(n) }).Any();
         var keys = new Dictionary<Key, OnlyValue> { [new(new(1))] = new(1) };
         return keys.Count + new HashSet<InSet> { new(1) }.Count + new[] { new Once(1) }.Distinct().Count() + new[] { 1 }.GroupBy(n => (new InTuple(n), 1)).Count() + (one ? 1 : 2);
     }

@@ -47,8 +47,8 @@ internal sealed class Libraries(Compilation compilation, Names names)
     private static bool MadeInto(IMethodSymbol method, IParameterSymbol parameter, ITypeParameterSymbol of) => (parameter.Type as INamedTypeSymbol)?.DelegateInvokeMethod is { ReturnType: ITypeParameterSymbol result } ours
         && !SymbolEqualityComparer.Default.Equals(result, of) && ours.Parameters.Any(p => Holds(p.Type, of)) && Holds(method.ReturnType, result);
 
-    // Only .NET is known to do nothing with it.
-    private static bool Holds(ITypeSymbol type, ITypeParameterSymbol of) => type switch
+    /// <summary>It is one, or something of .NET with some in it. Only .NET is known to do nothing with them.</summary>
+    public static bool Holds(ITypeSymbol type, ITypeParameterSymbol of) => type switch
     {
         ITypeParameterSymbol => SymbolEqualityComparer.Default.Equals(type, of),
         IArrayTypeSymbol array => Holds(array.ElementType, of),

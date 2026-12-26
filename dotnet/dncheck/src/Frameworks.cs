@@ -60,6 +60,9 @@ internal static class Frameworks
     public static bool Compares(ISymbol symbol, string parameter) => (parameter == "TKey" || symbol.Name is "HashSet" or "ISet" or "IReadOnlySet" or "FrozenSet" or "ImmutableHashSet" or "IImmutableSet" or "EqualityComparer" or "IEqualityComparer"
         or "Distinct" or "Union" or "Intersect" or "Except" or "SequenceEqual" or "ToHashSet" or "ToFrozenSet" or "ToImmutableHashSet" or "Contains" or "IndexOf" or "LastIndexOf" or "Remove") && IsOfNet(symbol);
 
+    /// <summary>`Assert.Equal(expected, order)`, `order.ShouldBe(expected)`.</summary>
+    public static bool ComparesInTest(ISymbol symbol) => (IsForTests(symbol) || symbol.ContainingNamespace?.Name == "Shouldly") && (symbol.Name.Contains("Equal", StringComparison.Ordinal) || symbol.Name.Contains("Contain", StringComparison.Ordinal) || symbol.Name.EndsWith("Be", StringComparison.Ordinal));
+
     /// <summary>The attribute names a member in a string, and the test framework reads it.</summary>
     public static bool NamesMember(string attribute) => attribute is "MemberDataAttribute" or "TestCaseSourceAttribute" or "ValueSourceAttribute" or "DynamicDataAttribute";
 

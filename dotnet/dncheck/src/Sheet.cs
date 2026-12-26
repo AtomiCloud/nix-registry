@@ -46,6 +46,9 @@ internal enum Use
 
     /// <summary>On a type: a library is told of it and does not say what for. It may show every property to somebody, but of a setting it can only show what there is to set.</summary>
     Tell = 131072,
+
+    /// <summary>On a type: our own code makes one with `new`.</summary>
+    Made = 524288,
 }
 
 /// <summary>What the rules need to know about a declaration.</summary>

@@ -22,6 +22,8 @@ public record Nested(int Depth);
 
 public record Silent(string DeadUnread);
 
+public record Expected(int Number);
+
 public record OwnText(string DeadIgnored)
 {
     public override string ToString() => "fixed";
@@ -118,6 +120,13 @@ public class Same
 public class Told
 {
     public int InTold { get; set; }
+
+    public FromTold DeadFind() => Rows.Read<FromTold>("")!;
+}
+
+public class FromTold
+{
+    public int InShown { get; set; }
 }
 
 // A session can store what our code has changed. Nobody has changed the other one.
@@ -273,6 +282,7 @@ public static class Used
         Console.WriteLine(Rows.Join<Joined, int>("", j => j.GetHashCode()));
         Console.WriteLine(Rows.Read("", typeof(ByType)));
         Rows.Register<Option>("");
+        Assert.Equal(new Expected(1), new Expected(2));
         Console.WriteLine(Schema.AddType<Told>(1));
         var watched = Rows.Read<InSession>("")!;
         watched.Changed = 1;

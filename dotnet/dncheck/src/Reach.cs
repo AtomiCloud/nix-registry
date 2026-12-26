@@ -112,7 +112,7 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
     /// <summary>`new Message&lt;Order> { Value = order }`.</summary>
     public void Put(AssignmentExpressionSyntax node)
     {
-        if (model.GetSymbolInfo(node.Left).Symbol is IPropertySymbol { ContainingType.IsGenericType: true, OriginalDefinition.Type: ITypeParameterSymbol } property && this.IsStrange(property)) this.Passed(model.GetTypeInfo(node.Right).Type);
+        if (model.GetSymbolInfo(node.Left).Symbol is IPropertySymbol { ContainingType.IsGenericType: true } property && property.ContainingType.OriginalDefinition.TypeParameters.Any(t => Libraries.Holds(property.OriginalDefinition.Type, t)) && this.IsStrange(property)) this.Passed(model.GetTypeInfo(node.Right).Type);
     }
 
     private bool IsStrange(ISymbol symbol) => names.IsOurs(symbol) || (libraries.IsPackage(symbol.ContainingAssembly) && !Frameworks.IsForTests(symbol));
@@ -121,6 +121,10 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
     public void Compared(ITypeSymbol? type)
     {
         if (type is not INamedTypeSymbol named || !this.compared.Add(type)) return;
+        if (named.IsAnonymousType)
+        {
+            foreach (var property in named.GetMembers().OfType<IPropertySymbol>()) this.Compared(property.Type);
+        }
         if (named.IsTupleType || named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
         {
             foreach (var argument in named.TypeArguments) this.Compared(argument);
