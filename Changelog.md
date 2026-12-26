@@ -1,3 +1,38 @@
+## [6.11.0](https://github.com/AtomiCloud/nix-registry/compare/v6.10.0...v6.11.0) (2026-12-26)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **dncheck:** a constructor that a library takes is not dead ([6decfb5](https://github.com/AtomiCloud/nix-registry/commit/6decfb56f9046c3138f2caaf08935bb8456aafe0))
+* **dncheck:** a filter asks who else uses the code ([4fca3c4](https://github.com/AtomiCloud/nix-registry/commit/4fca3c4ee2a87c14fd75a6887bb152aeff6bb943))
+* **dncheck:** a filter judges only the projects that it names ([547323e](https://github.com/AtomiCloud/nix-registry/commit/547323ee8ef914358f7bb6f7aa2bcf84bad592bb))
+* **dncheck:** a reference to a project that is not there is no error ([d602a8c](https://github.com/AtomiCloud/nix-registry/commit/d602a8cb542849e6ffdf5171d411736d2386d5f0))
+* **dncheck:** build from nothing where MSBuild makes errors of warnings ([e3fe8fb](https://github.com/AtomiCloud/nix-registry/commit/e3fe8fbd500965819e455e2aa8c744a13a5df458))
+* **dncheck:** dead-code rules as JetBrains has them, line by line ([04fb056](https://github.com/AtomiCloud/nix-registry/commit/04fb05631589fe874637edd5e989b670b7ccc3b9))
+* **dncheck:** facts count only after the whole build has passed ([91a30c3](https://github.com/AtomiCloud/nix-registry/commit/91a30c3e483adb1619060c5c420cf24ce590c027))
+* **dncheck:** four more ways to use code from outside a filter ([53cf996](https://github.com/AtomiCloud/nix-registry/commit/53cf99639db27b1d60f483531d2918b73dad7f69))
+* **dncheck:** leave builds alone that a build step starts ([a633165](https://github.com/AtomiCloud/nix-registry/commit/a63316593510e3a475c50f4b9829b97ab79ae900))
+* **dncheck:** say when the build of a killed run cannot be judged ([eb198e7](https://github.com/AtomiCloud/nix-registry/commit/eb198e7957983167bfe34318fbfcad110e9b6085))
+* **dncheck:** test frameworks and deserializers hide no unread property ([8935135](https://github.com/AtomiCloud/nix-registry/commit/89351359dab4e5f2d53f45417c55a8ff82692d6f))
+* **dncheck:** the build of a killed run can end while it is looked at ([947d3df](https://github.com/AtomiCloud/nix-registry/commit/947d3df15c0d50e4b8facdf9229fa8c6477c796b))
+* **dncheck:** the random test allows fewer errors of a red build ([9ff6f6f](https://github.com/AtomiCloud/nix-registry/commit/9ff6f6ffc885d5dee315ff6c367fe8ac21f6e3b3))
+* **dncheck:** wait for the build of a run that was killed ([198ad7f](https://github.com/AtomiCloud/nix-registry/commit/198ad7f1815f9a8aa55ddbe86fcefe27ae03aa7c))
+
+
+### ✨ New Packages ✨
+
+* **dncheck:** check inside the real build ([daa3151](https://github.com/AtomiCloud/nix-registry/commit/daa31519d9b14753bd38621794fc120195164e37))
+
+
+### ⬆️ Packages Updated ⬆️
+
+* **dncheck:** neutral name in a test ([8604c39](https://github.com/AtomiCloud/nix-registry/commit/8604c39fca4f10c54f846f503ea94be2f2e3efab))
+
+
+### Documentation Updates
+
+* **dncheck:** what JetBrains names and dncheck does not, and why ([3ac7459](https://github.com/AtomiCloud/nix-registry/commit/3ac7459638280bd0e15b15ed563924693ffb9e37))
+
 ## [6.10.0](https://github.com/AtomiCloud/nix-registry/compare/v6.9.0...v6.10.0) (2026-12-25)
 
 
