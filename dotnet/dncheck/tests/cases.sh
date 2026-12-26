@@ -1683,7 +1683,7 @@ users_outside_a_filter() {
   filter '"src/App/App.csproj"' && green some.slnf && grep -q 'does not name.*src/Lib/Lib.csproj' "$out"
   # Of a project without a name here maybe not all is built.
   project src/Far/Far.csproj '' && printf 'namespace Far;\n\npublic static class Away;\n' >src/Far/Away.cs
-  project src/Lib/Lib.csproj "<TargetFramework></TargetFramework><TargetFrameworks>$net;$net-windows</TargetFrameworks><EnableWindowsTargeting>true</EnableWindowsTargeting>"
+  project src/Lib/Lib.csproj "<TargetFramework></TargetFramework><TargetFrameworks>$net;$net-windows</TargetFrameworks><EnableWindowsTargeting>true</EnableWindowsTargeting><DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>"
   printf 'namespace Lib;\n\npublic static class Calc\n{\n    public static int One() => 1;\n#if WINDOWS\n    public static int Two() => Shared.Two() + Hidden();\n#endif\n\n    private static int Hidden() => 1;\n}\n' >src/Lib/Calc.cs
   green some.slnf --dead-code && lib 1 && project src/Lib/Lib.csproj ''
   printf 'namespace Far;\n\npublic static class Away\n{\n    public static int Three() => Lib.Shared.Two();\n}\n' >src/Far/Away.cs
