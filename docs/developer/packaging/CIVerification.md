@@ -39,6 +39,7 @@ The following packages are verified in CI with their respective commands:
 | bun-pin-contract            | (no execution command)             | Build fails unless `bun --version` equals the declared pin                    |
 | dotnetlint                  | `dotnetlint --version`             | .NET linting wrapper; `--version` also prints the SDK it resolved             |
 | dn-inspect                  | `dn-inspect --version`             | .NET inspection tool; `--version` also prints the SDK it resolved             |
+| dncheck                     | `dncheck --version`                | .NET lint and dead code from one build; `dncheck-tests` runs it on a fixture  |
 | deadcode                    | `deadcode --version`               | Dead code detector                                                            |
 | helmlint                    | `helmlint --version`               | Helm linting wrapper                                                          |
 | helm-schema                 | `helm-schema --version`            | helm schema plugin wrapper; ships `bin/helm-schema`, execs `helm schema`      |
@@ -223,6 +224,8 @@ this excerpt does not; read them, do not copy from here.
     .#codecov
     .#dotnetlint
     .#dn-inspect
+    .#dncheck
+    .#dncheck-tests
     .#helmlint
     .#attic
     .#cliproxyapi
@@ -248,6 +251,7 @@ this excerpt does not; read them, do not copy from here.
     codecov --version &&
     dotnetlint --version &&
     dn-inspect --version &&
+    dncheck --version &&
     deadcode --version &&
     coderabbit --version &&
     md-mermaid-lint --version &&
