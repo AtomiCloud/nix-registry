@@ -35,30 +35,44 @@ internal sealed class Libraries(Compilation compilation, Names names)
     public bool Makes(IMethodSymbol method, ITypeParameterSymbol of)
     {
         if (Frameworks.IsForTests(method)) return false;
-        if (Reflects(method)) return !method.Parameters.Any(p => IsValue(p.Type, of));
-        return this.IsPackage(method.ContainingAssembly) && !method.Parameters.Any(p => Carries(p.Type, of));
+        var given = method.Parameters.Where(p => p.RefKind != RefKind.Out);
+        if (Reflects(method)) return !given.Any(p => IsValue(p.Type, of));
+        return this.IsPackage(method.ContainingAssembly) && !given.Any(p => Carries(p.Type, of));
     }
 
-    /// <summary>Whether it gives back what it has made: one, or many in a collection of .NET. Then the caller is the one to read it.</summary>
-    public static bool HandsOut(IMethodSymbol method, ITypeParameterSymbol of)
+    /// <summary>Whether it gives back what it has made, as it is or in something of .NET, such as a list or a task. Then the caller is the one to read it.</summary>
+    public static bool HandsOut(IMethodSymbol method, ITypeParameterSymbol of) => Holds(method.ReturnType, of) || method.Parameters.Any(p => p.RefKind == RefKind.Out && Holds(p.Type, of)) || method.Parameters.Any(p => MadeInto(method, p, of));
+
+    // `Query&lt;A, B, R>(sql, (a, b) => ...)`: our code gets an A and makes the R of it that the caller gets.
+    private static bool MadeInto(IMethodSymbol method, IParameterSymbol parameter, ITypeParameterSymbol of) => (parameter.Type as INamedTypeSymbol)?.DelegateInvokeMethod is { ReturnType: ITypeParameterSymbol result } ours
+        && !SymbolEqualityComparer.Default.Equals(result, of) && ours.Parameters.Any(p => Holds(p.Type, of)) && Holds(method.ReturnType, result);
+
+    // Only .NET is known to do nothing with it.
+    private static bool Holds(ITypeSymbol type, ITypeParameterSymbol of) => type switch
     {
-        var type = method.ReturnType;
-        while (type is INamedTypeSymbol { Name: "Task" or "ValueTask" or "Nullable", TypeArguments: [var inner] }) type = inner;
-        return IsValue(type, of) && (type is not INamedTypeSymbol many || many.ContainingNamespace.ToDisplayString().StartsWith("System", StringComparison.Ordinal));
-    }
+        ITypeParameterSymbol => SymbolEqualityComparer.Default.Equals(type, of),
+        IArrayTypeSymbol array => Holds(array.ElementType, of),
+        INamedTypeSymbol { IsGenericType: true } many => Frameworks.IsOfNet(many) && many.TypeArguments.Any(a => Holds(a, of)),
+        _ => false,
+    };
 
     /// <summary>.NET's settings only fill an object. It is our code that reads it.</summary>
     public static bool OnlyFills(ISymbol symbol) => symbol.ContainingAssembly?.Name is { } name && (name.StartsWith("Microsoft.Extensions.Configuration", StringComparison.Ordinal) || name.StartsWith("Microsoft.Extensions.Options", StringComparison.Ordinal));
 
     /// <summary>
-    /// What becomes of the type argument itself. A package that gets `RegisterOption&lt;T>(key)` makes one for our code to read. When it answers with something of its own for this type,
-    /// as in `GetCollection&lt;T>()`, or marks what it looks at, as EF Core does, it may read as well. .NET's JSON is as in JetBrains: the type that is named counts as read.
+    /// What becomes of the type argument itself. A package that answers with one, or with .NET's options for it, has made it for our code to read.
+    /// Any other may be there to read it: `GetCollection&lt;T>()`, or `AddType&lt;T>()` of a server that shows every property. .NET's JSON is as in JetBrains: the type that is named counts as read.
     /// </summary>
     public Use Named(IMethodSymbol method, ITypeParameterSymbol of) =>
-        OnlyFills(method) || (this.IsPackage(method.ContainingAssembly) && (HandsOut(method, of) || (Marks(of) == 0 && (OnlyFills(method.ReturnType) || !Carries(method.ReturnType, of))))) ? Use.Give : Use.Track;
+        OnlyFills(method) || (this.IsPackage(method.ContainingAssembly) && OnlyFills(method.ReturnType)) ? Use.Give | Use.Setting
+        : this.IsPackage(method.ContainingAssembly) && HandsOut(method, of) ? Use.Give | Use.Watch
+        : this.IsPackage(method.ContainingAssembly) && Marks(of) == 0 && !Carries(method.ReturnType, of) ? Use.Tell : Use.Track;
 
-    /// <summary>Whether it takes an object under a type parameter of its own and gives none back, as in `Publish(order)`. `Some(order)` only wraps it.</summary>
-    public static bool Takes(IMethodSymbol method, IParameterSymbol parameter) => method.TypeParameters.Any(t => IsValue(parameter.Type, t) && !Carries(method.ReturnType, t));
+    /// <summary>
+    /// Whether an object goes in here under a type parameter, as in `Publish(order)` or `orders.Insert(order)`.
+    /// Generic code cannot name a property, so whatever it does it does with all of the object. That it gives the object back does not say that it has only looked at it.
+    /// </summary>
+    public static bool Takes(IMethodSymbol method, IParameterSymbol parameter) => parameter.RefKind != RefKind.Out && method.TypeParameters.Concat(method.ContainingType.TypeParameters).Any(t => Holds(parameter.Type, t));
 
     // One of them, or many.
     private static bool IsValue(ITypeSymbol type, ITypeParameterSymbol of) => type switch

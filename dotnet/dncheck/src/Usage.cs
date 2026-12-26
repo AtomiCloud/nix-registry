@@ -219,6 +219,7 @@ internal sealed class Usage
             };
             for (var i = 0; i < parameters.Length && i < arguments.Length; i++)
             {
+                if (Frameworks.Compares(symbol, parameters[i].Name)) this.reach.Compared(arguments[i]);
                 var marks = Libraries.Marks(parameters[i]);
                 const int Constructors = 0x1 | 0x3 | 0x4, Methods = 0x8, Properties = 0x200;
                 // A mark on the parameter says all, unless one on the method says that there is more.
@@ -226,7 +227,7 @@ internal sealed class Usage
                 // What the library gives back, our code has to read.
                 var giving = symbol is IMethodSymbol { ReducedFrom: var reduced } call ? reduced ?? call.OriginalDefinition : null;
                 var named = giving is null ? Use.Track : this.usage.libraries.Named(giving, parameters[i]);
-                var inside = giving is not null && Libraries.HandsOut(giving, parameters[i]) ? Use.Give : named;
+                var inside = giving is not null && named is Use.Track && Libraries.HandsOut(giving, parameters[i]) ? Use.Give : named;
                 if (makes && !Web.IsComponent(arguments[i])) this.CreatedByFramework(arguments[i], named, inside);
                 if (symbol is IMethodSymbol { ContainingType.Name: "FilterCollection" }) marks |= Constructors;
                 if (arguments[i] is not INamedTypeSymbol argument || ((marks & Constructors) == 0 && !parameters[i].HasConstructorConstraint && !makes)) continue;
@@ -502,6 +503,7 @@ internal sealed class Usage
         {
             if (!node.IsKind(SyntaxKind.SimpleAssignmentExpression)) this.Operator(node);
             else if (node.Left is TupleExpressionSyntax or DeclarationExpressionSyntax) this.Deconstruct(this.model.GetDeconstructionInfo(node));
+            else this.reach.Put(node);
             base.VisitAssignmentExpression(node);
         }
 
@@ -560,6 +562,7 @@ internal sealed class Usage
         {
             var constructor = this.model.GetSymbolInfo(node).Symbol as IMethodSymbol;
             this.Record(constructor, Use.Call | Use.ResultUsed);
+            if (constructor is not null) this.reach.Handed(constructor, node);
             if (constructor is not null && !this.names.IsOurs(constructor))
             {
                 this.reach.Given(constructor, node.ArgumentList?.Arguments.Select(a => a.Expression) ?? []);
@@ -595,7 +598,7 @@ internal sealed class Usage
         private void Deconstructed(ISymbol? method)
         {
             this.Record(method, Use.Call | Use.ResultUsed);
-            if (method is not IMethodSymbol { ContainingType: { IsRecord: true } type } own || !Names.ByCompiler(own)) return;
+            if (method is not IMethodSymbol { ContainingType: var type } own || !Names.ByCompiler(own)) return;
             foreach (var property in own.Parameters.SelectMany(p => type.GetMembers(p.Name)).OfType<IPropertySymbol>()) this.Record(property, Use.Read);
         }
 
@@ -606,6 +609,7 @@ internal sealed class Usage
             if (info.Symbol is IParameterSymbol parameter && PassedToItself(node, parameter)) use = Use.Mention;
             // `x.P++` and `x.P += 1` call the getter.
             if (info.Symbol is IPropertySymbol && (use & Use.Write) != 0 && Unwrap(node).Parent is PostfixUnaryExpressionSyntax or PrefixUnaryExpressionSyntax or AssignmentExpressionSyntax { RawKind: not (int)SyntaxKind.SimpleAssignmentExpression }) use |= Use.Read;
+            if (info.Symbol is IPropertySymbol or IFieldSymbol && (use & Use.Write) != 0 && !this.IsInMaking(node)) use |= Use.Change;
             // To write to one of these changes what it refers to.
             if (info.Symbol is ILocalSymbol { IsRef: true } or IFieldSymbol { RefKind: not RefKind.None } && (use & Use.Write) != 0) use |= Use.Read;
             if (IsNameOf(node)) use = Use.Mention | Use.Named;
@@ -613,6 +617,10 @@ internal sealed class Usage
             if (info.Symbol is { } symbol) this.Record(symbol, use);
             else foreach (var candidate in info.CandidateSymbols) this.Record(candidate, use | Use.Read | Use.ResultUsed | Use.Create);
         }
+
+        // `new Row { Total = 1 }`, `row with { Total = 1 }`, or its own constructor.
+        private bool IsInMaking(SimpleNameSyntax node) =>
+            Unwrap(node).Parent is AssignmentExpressionSyntax { Parent: InitializerExpressionSyntax } or NameEqualsSyntax || this.model.GetEnclosingSymbol(node.SpanStart) is IMethodSymbol { MethodKind: MethodKind.Constructor };
 
         private static AnonymousFunctionExpressionSyntax? Lambda(ParameterSyntax parameter) =>
             parameter.Parent as LambdaExpressionSyntax ?? (parameter.Parent as ParameterListSyntax)?.Parent as AnonymousFunctionExpressionSyntax;
@@ -622,13 +630,16 @@ internal sealed class Usage
         {
             if (node.ParameterList is null || method.Parameters.Any(p => p.RefKind == RefKind.Out)) return false;
             SyntaxNode at = node;
-            while (at.Parent is ParenthesizedExpressionSyntax or ConditionalExpressionSyntax) at = at.Parent;
+            while (at.Parent is ParenthesizedExpressionSyntax or ConditionalExpressionSyntax or SwitchExpressionArmSyntax or SwitchExpressionSyntax) at = at.Parent;
             if (at.Parent is ArgumentSyntax { Parent.Parent: { } call })
             {
                 return call is InvocationExpressionSyntax or ObjectCreationExpressionSyntax && this.model.GetSymbolInfo(call).Symbol is { } called
                     && SymbolEqualityComparer.Default.Equals(called, this.model.GetSpeculativeSymbolInfo(call.SpanStart, call.ReplaceNode(node, node.WithParameterList(null)), SpeculativeBindingOption.BindAsExpression).Symbol);
             }
-            return at.Parent is not EqualsValueClauseSyntax { Parent.Parent: VariableDeclarationSyntax { Type.IsVar: true } } && this.model.GetTypeInfo(node).ConvertedType is { TypeKind: TypeKind.Delegate };
+            // Only where something else than the code itself says which delegate it becomes.
+            var isTold = at.Parent is CastExpressionSyntax or AssignmentExpressionSyntax { Left: not DeclarationExpressionSyntax and not IdentifierNameSyntax { Identifier.ValueText: "_" } } || at.Parent is EqualsValueClauseSyntax { Parent.Parent: not VariableDeclarationSyntax { Type.IsVar: true } }
+                || (at.Parent is ReturnStatementSyntax or ArrowExpressionClauseSyntax && this.model.GetEnclosingSymbol(at.SpanStart) is IMethodSymbol { MethodKind: not MethodKind.AnonymousFunction });
+            return isTold && this.model.GetTypeInfo(node).ConvertedType is { TypeKind: TypeKind.Delegate };
         }
 
         private static bool IsNameOf(SyntaxNode node)
@@ -666,6 +677,8 @@ internal sealed class Usage
         {
             if (symbol is null) return;
             this.TypeArguments(symbol);
+            if (symbol is IMethodSymbol { Name: "op_Equality" or "op_Inequality" or "Equals" or "GetHashCode" } compares && Names.ByCompiler(compares) && Names.IsRecord(compares.ContainingType)) this.reach.Compared(compares.ContainingType);
+            else if (symbol is IMethodSymbol { IsGenericMethod: false, ContainingType: { IsGenericType: true } many } finds && Frameworks.Compares(finds, "")) this.reach.Compared(many.TypeArguments[0]);
             symbol = Canonical(symbol);
             if (symbol is IArrayTypeSymbol or IPointerTypeSymbol or IDynamicTypeSymbol) return;
             if (!this.names.IsOurs(symbol)) return;

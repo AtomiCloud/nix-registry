@@ -1,3 +1,5 @@
+using Microsoft.CodeAnalysis;
+
 namespace DnCheck;
 
 /// <summary>Library methods that use code without naming its members.</summary>
@@ -47,11 +49,22 @@ internal static class Frameworks
     /// <summary>The method takes a handler whose parameters come from a request and whose result becomes the response.</summary>
     public static bool Routes(string type, string method) => type == "EndpointRouteBuilderExtensions" && method.StartsWith("Map", StringComparison.Ordinal);
 
+    public static bool IsOfNet(ISymbol symbol)
+    {
+        var space = symbol.ContainingNamespace;
+        while (space is { ContainingNamespace.IsGlobalNamespace: false }) space = space.ContainingNamespace;
+        return space?.Name == "System";
+    }
+
+    /// <summary>.NET compares what it gets for this type parameter: a key, one of a set, or one to be found.</summary>
+    public static bool Compares(ISymbol symbol, string parameter) => (parameter == "TKey" || symbol.Name is "HashSet" or "ISet" or "IReadOnlySet" or "FrozenSet" or "ImmutableHashSet" or "IImmutableSet" or "EqualityComparer" or "IEqualityComparer"
+        or "Distinct" or "Union" or "Intersect" or "Except" or "SequenceEqual" or "ToHashSet" or "ToFrozenSet" or "ToImmutableHashSet" or "Contains" or "IndexOf" or "LastIndexOf" or "Remove") && IsOfNet(symbol);
+
     /// <summary>The attribute names a member in a string, and the test framework reads it.</summary>
     public static bool NamesMember(string attribute) => attribute is "MemberDataAttribute" or "TestCaseSourceAttribute" or "ValueSourceAttribute" or "DynamicDataAttribute";
 
     /// <summary>A test framework creates what an attribute names. It sets and reads nothing in it, and its methods make nothing.</summary>
-    public static bool IsForTests(Microsoft.CodeAnalysis.ISymbol symbol) =>
+    public static bool IsForTests(ISymbol symbol) =>
         symbol.ContainingNamespace?.ToDisplayString() is { } name && new[] { "Xunit", "NUnit", "TUnit", "Microsoft.VisualStudio.TestTools" }.Any(f => name == f || name.StartsWith(f + ".", StringComparison.Ordinal));
 
     /// <summary>The test framework creates the type argument.</summary>

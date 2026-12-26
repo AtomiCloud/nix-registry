@@ -20,8 +20,6 @@ public record Shown(string Text, Nested Nested);
 
 public record Nested(int Depth);
 
-public record AsText(int Number);
-
 public record Silent(string DeadUnread);
 
 public record OwnText(string DeadIgnored)
@@ -110,10 +108,24 @@ public class AsObject
     public int Number { get; set; }
 }
 
-// Only wrapped, and nobody opens it.
-public class Wrapped
+// It comes out again, but who knows what was done with it.
+public class Same
 {
-    public int DeadWrapped { get; set; }
+    public int InSame { get; set; }
+}
+
+// The library is only told of it, and may well show every property.
+public class Told
+{
+    public int InTold { get; set; }
+}
+
+// A session can store what our code has changed. Nobody has changed the other one.
+public class InSession
+{
+    public int Changed { get; set; }
+
+    public int DeadUnchanged { get; set; }
 }
 
 // The library gives it to our code, and that does not look.
@@ -122,11 +134,12 @@ public class Joined
     public int DeadLeft { get; set; }
 }
 
+// The library is only told of it, and does not say what for.
 public class Option
 {
     public int Number { get; set; }
 
-    public int DeadInOption { get; set; }
+    public int InOption { get; set; }
 }
 
 // What the library makes of it can store one, too.
@@ -256,11 +269,13 @@ public static class Used
         Console.WriteLine(Rows.Read<List<Listed>>("")![0].Number + Rows.Read<InArray[]>("")![0].Number);
         Bus.Publish(Rows.Read<Order>("")!);
         Bus.PublishAll(Rows.Read<List<InBatch>>("")!);
-        Console.WriteLine(JsonSerializer.Serialize(Rows.Read<ToJson>("")) + Rows.Write(Rows.Read<AsObject>("")!) + Bus.Some(Rows.Read<Wrapped>("")!));
+        Console.WriteLine(JsonSerializer.Serialize(Rows.Read<ToJson>("")) + Rows.Write(Rows.Read<AsObject>("")!) + Bus.Same(Rows.Read<Same>("")!));
         Console.WriteLine(Rows.Join<Joined, int>("", j => j.GetHashCode()));
         Console.WriteLine(Rows.Read("", typeof(ByType)));
         Rows.Register<Option>("");
-        Rows.Write($"{new AsText(1)}");
+        Console.WriteLine(Schema.AddType<Told>(1));
+        var watched = Rows.Read<InSession>("")!;
+        watched.Changed = 1;
         Console.WriteLine(Rows.Table<Stored>("").GetHashCode() + Asked<Option>()!.Number);
         Console.WriteLine(Rows.Write(new Written { Total = 1 }));
         Console.WriteLine(Outcome<Kept>.Of(new Kept(1)).Map<DeadOutcome?>(_ => null));
@@ -272,7 +287,7 @@ public static class Used
         var assembly = typeof(Used).Assembly;
         Scans.ApplyConfigurationsFromAssembly(assembly);
         Scans.AddValidatorsFromAssembly(Assembly.GetExecutingAssembly());
-        return silent.GetHashCode();
+        return silent is null ? 1 : 2;
     }
 
     private static T? Asked<T>() => default;

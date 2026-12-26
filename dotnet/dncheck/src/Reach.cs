@@ -16,10 +16,12 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
     private readonly HashSet<ITypeSymbol> written = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ITypeSymbol> printed = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ITypeSymbol> passed = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<ITypeSymbol> compared = new(SymbolEqualityComparer.Default);
 
     public void Call(InvocationExpressionSyntax node, IMethodSymbol method)
     {
         if (method is { Name: "ToString", Parameters.Length: 0 }) this.Printed(method.ContainingType);
+        this.Handed(method, node);
         if (names.IsOurs(method)) return;
         var type = (method.ReducedFrom ?? method).ContainingType?.Name ?? "";
         var values = node.ArgumentList.Arguments.Select(a => a.Expression).ToList();
@@ -30,10 +32,6 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
             foreach (var value in values) this.Written(model.GetTypeInfo(value).Type);
         }
         else this.GivenAsObject(method, node);
-        if (method.IsGenericMethod && libraries.IsPackage(method.ContainingAssembly) && !Frameworks.IsForTests(method))
-        {
-            foreach (var argument in Arguments(model.GetOperation(node)).Where(a => a.Parameter is { } p && Libraries.Takes(method.ReducedFrom ?? method.OriginalDefinition, p.OriginalDefinition))) this.Passed(Unboxed(argument.Value));
-        }
         // Middleware by convention. The generic form says by itself what it calls.
         if (method.Name == "UseMiddleware")
         {
@@ -71,7 +69,7 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
         {
             construct(type, marks);
             if (!looks) continue;
-            if (!Frameworks.IsForTests(method)) create(type, Libraries.OnlyFills(method) ? Use.Give : Use.Track);
+            if (!Frameworks.IsForTests(method)) create(type, Libraries.OnlyFills(method) ? Use.Give | Use.Setting : Use.Track);
             else if (method.MethodKind == MethodKind.Constructor) usage.Add(type, Use.Create | Use.Mention);
         }
     }
@@ -88,7 +86,7 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
             {
                 var type = Unboxed(value);
                 // It says so itself when it also sets what it finds, as `Bind` does.
-                if (type is not null && Libraries.Reflects(method)) create(type, Libraries.OnlyFills(method) ? Use.Give : Use.Track);
+                if (type is not null && Libraries.Reflects(method)) create(type, Libraries.OnlyFills(method) ? Use.Give | Use.Setting : Use.Track);
                 else this.Written(type);
             }
         }
@@ -103,6 +101,42 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
 
     private static ITypeSymbol? Unboxed(IOperation value) => (value is IConversionOperation { IsImplicit: true } boxed ? boxed.Operand : value).Type;
 
+    /// <summary>An object under a type parameter, in the hands of a library or of generic code of ours. .NET's lists and tasks only carry it.</summary>
+    public void Handed(IMethodSymbol method, ExpressionSyntax node)
+    {
+        var declared = method.ReducedFrom ?? method.OriginalDefinition;
+        if ((!method.IsGenericMethod && !method.ContainingType.IsGenericType) || !this.IsStrange(method) || !declared.Parameters.Any(p => Libraries.Takes(declared, p))) return;
+        foreach (var argument in Arguments(model.GetOperation(node)).Where(a => a.Parameter is { } p && Libraries.Takes(declared, p.OriginalDefinition))) this.Passed(Unboxed(argument.Value));
+    }
+
+    /// <summary>`new Message&lt;Order> { Value = order }`.</summary>
+    public void Put(AssignmentExpressionSyntax node)
+    {
+        if (model.GetSymbolInfo(node.Left).Symbol is IPropertySymbol { ContainingType.IsGenericType: true, OriginalDefinition.Type: ITypeParameterSymbol } property && this.IsStrange(property)) this.Passed(model.GetTypeInfo(node.Right).Type);
+    }
+
+    private bool IsStrange(ISymbol symbol) => names.IsOurs(symbol) || (libraries.IsPackage(symbol.ContainingAssembly) && !Frameworks.IsForTests(symbol));
+
+    /// <summary>The comparison that the compiler gives a record looks at all that an object of it stores.</summary>
+    public void Compared(ITypeSymbol? type)
+    {
+        if (type is not INamedTypeSymbol named || !this.compared.Add(type)) return;
+        if (named.IsTupleType || named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+        {
+            foreach (var argument in named.TypeArguments) this.Compared(argument);
+        }
+        for (var t = named; t is not null && Names.IsRecord(t) && names.IsOurs(t); t = t.BaseType)
+        {
+            if (t.GetMembers("Equals").OfType<IMethodSymbol>().Any(m => !Names.ByCompiler(m) && m.Parameters is [var other] && SymbolEqualityComparer.Default.Equals(other.Type, t))) return;
+            var fields = t.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic).ToList();
+            foreach (var stored in fields.Where(f => !f.IsImplicitlyDeclared).Concat<ISymbol>(t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && p.GetMethod is { } get && (Names.ByCompiler(get) || fields.Exists(f => SymbolEqualityComparer.Default.Equals(f.AssociatedSymbol, p))))))
+            {
+                usage.Add(stored, Use.Read | Use.Framework);
+                this.Compared((stored as IPropertySymbol)?.Type ?? ((IFieldSymbol)stored).Type);
+            }
+        }
+    }
+
     // With all that it holds.
     private void Passed(ITypeSymbol? type)
     {
@@ -111,6 +145,10 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
         {
             this.Passed(element);
             return;
+        }
+        if (type is INamedTypeSymbol { IsGenericType: true, TypeKind: not TypeKind.Delegate, Name: not "Expression" } holder && Frameworks.IsOfNet(holder))
+        {
+            foreach (var argument in holder.TypeArguments) this.Passed(argument);
         }
         if (!names.IsOurs(type) || !this.passed.Add(type)) return;
         usage.Add(type, Use.Pass);
@@ -193,7 +231,7 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
     private void Printed(ITypeSymbol? type)
     {
         if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable) type = nullable.TypeArguments[0];
-        if (type is not INamedTypeSymbol { IsRecord: true } named || !names.IsOurs(type) || !this.printed.Add(type)) return;
+        if (type is not INamedTypeSymbol named || !Names.IsRecord(named) || !names.IsOurs(type) || !this.printed.Add(type)) return;
         for (var t = named; t is not null && names.IsOurs(t); t = t.BaseType)
         {
             if (t.GetMembers("ToString").Concat(t.GetMembers("PrintMembers")).Any(m => !Names.ByCompiler(m))) return;

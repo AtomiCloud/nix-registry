@@ -22,6 +22,9 @@ internal sealed class Names(string project, Dictionary<IAssemblySymbol, string> 
     /// <summary>Nobody wrote it. In the assembly of another project only the attribute says so.</summary>
     public static bool ByCompiler(ISymbol symbol) => symbol.IsImplicitlyDeclared || symbol.GetAttributes().Any(a => a.AttributeClass?.Name == "CompilerGeneratedAttribute");
 
+    /// <summary>In the assembly of another project a `record struct` is a struct for the compiler. Only a record gets its `==` for free.</summary>
+    public static bool IsRecord(INamedTypeSymbol type) => type.IsRecord || (type.IsValueType && type.GetMembers(WellKnownMemberNames.EqualityOperatorName).Any(ByCompiler));
+
     private string? Make(ISymbol symbol)
     {
         if (!this.IsOurs(symbol)) return null;

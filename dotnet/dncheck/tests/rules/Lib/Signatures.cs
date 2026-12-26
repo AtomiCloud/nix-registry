@@ -57,6 +57,12 @@ public static class Signatures
         Action none = delegate () { Console.WriteLine(1); }; // UnusedAnonymousMethodSignature
         Take(delegate (int a14) { Take(delegate (int a15) { Console.WriteLine(a14); }); }); // UnusedParameter.Local UnusedAnonymousMethodSignature
         Func<int, int> fixedOne = static delegate (int a16) { return 1; }; // UnusedParameter.Local UnusedAnonymousMethodSignature
+        Action<int> arm = yes switch { true => delegate (int b1) { Console.WriteLine(1); }, _ => null! }; // UnusedParameter.Local UnusedAnonymousMethodSignature
+        var many = new[] { delegate (int b3) { Console.WriteLine(1); } }; // UnusedParameter.Local
+        var maker = () => delegate (int b4) { Console.WriteLine(1); }; // UnusedParameter.Local
+        many[0](1);
+        maker()(1);
+        arm(1);
         Action<int> named = delegate (int a17) { Console.WriteLine(nameof(a17)); };
         Action<int> written = delegate (int a18) { a18 = 1; };
         new Holder(delegate (int a19) { Console.WriteLine(1); }).Run(); // UnusedParameter.Local UnusedAnonymousMethodSignature
