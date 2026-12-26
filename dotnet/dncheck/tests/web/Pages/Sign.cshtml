@@ -1,3 +1,12 @@
 @page
 @model All.Pages.SignModel
-<p>@Model.Shown</p>
+@functions {
+    private static int Two() => 2;
+
+    private static int DeadInPage() => 2;
+}
+@{
+    var shown = Two();
+    int DeadLocal;
+}
+<p>@Model.Shown @shown</p>

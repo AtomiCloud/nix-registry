@@ -158,6 +158,9 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
     /// <summary>What is done with the first is done with the second. See <see cref="Flow"/>.</summary>
     public List<(string From, string To)> Flows { get; init; } = [];
 
+    /// <summary>All that the project's code is in, with the pages that the compiler only sees as generated code.</summary>
+    public IEnumerable<string> Files() => this.Read.Select(r => r.Path).Concat(this.Types.SelectMany(t => t.Members.Prepend(t.Self)).Concat(this.Inner).Select(m => m.Place.File).OfType<string>()).Distinct();
+
     /// <summary>How a library is told apart: by the number that the compiler gives each version.</summary>
     public const string Version = "version";
 

@@ -1,4 +1,7 @@
 @page "/counter"
+@inject IConfiguration Settings
+@inject IConfiguration DeadService
+<p>@this.Settings["a"]</p>
 <button @onclick="Up">@count</button>
 <Label Text="hi" />
 
@@ -16,4 +19,7 @@
     private void Up() => this.count++;
 
     private void DeadInMarkup() => this.count++;
+
+    // ReSharper disable once UnusedMember.Local
+    private void NotToldOf() => this.count++;
 }
