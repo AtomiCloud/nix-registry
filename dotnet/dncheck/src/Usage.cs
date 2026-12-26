@@ -17,6 +17,7 @@ internal sealed class Usage
     private readonly ConcurrentDictionary<SyntaxTree, bool> walked = new();
     private readonly ConcurrentDictionary<string, int> uses = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Member> inner = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string From, string To), bool> flows = new();
 
     public Usage(Compilation compilation, Names names, Declarations declarations)
     {
@@ -35,11 +36,11 @@ internal sealed class Usage
         this.walked[model.SyntaxTree] = true;
     }
 
-    public (Dictionary<string, int> Uses, List<Member> Inner) Collect()
+    public (Dictionary<string, int> Uses, List<Member> Inner, List<(string From, string To)> Flows) Collect()
     {
         // A file that the rules left out, or where the walk failed.
         this.compilation.SyntaxTrees.Where(t => !this.walked.ContainsKey(t)).AsParallel().ForAll(tree => this.Walk(this.compilation.GetSemanticModel(tree)));
-        return (new(this.uses, StringComparer.Ordinal), [.. this.inner.OrderBy(i => i.Key, StringComparer.Ordinal).Select(i => i.Value)]);
+        return (new(this.uses, StringComparer.Ordinal), [.. this.inner.OrderBy(i => i.Key, StringComparer.Ordinal).Select(i => i.Value)], [.. this.flows.Keys.OrderBy(f => f.From, StringComparer.Ordinal).ThenBy(f => f.To, StringComparer.Ordinal)]);
     }
 
     private static bool HasConversion(INamespaceOrTypeSymbol container) =>
@@ -52,6 +53,9 @@ internal sealed class Usage
     {
         if (this.names.Of(symbol) is { } name) this.Add(name, use);
     }
+
+    /// <summary>What is done with the first is done with the second.</summary>
+    public void Leads(string from, string to) => this.flows[(from, to)] = true;
 
     // Parameters of lambdas, locals and local functions: only the walk over method bodies sees these.
     private void Declare(ISymbol symbol)
@@ -97,6 +101,7 @@ internal sealed class Usage
         private void Declare(SyntaxNode node, ISymbol? declared)
         {
             if (declared is INamedTypeSymbol { TypeKind: TypeKind.Class } found) this.FoundByWeb(found);
+            if (declared is INamedTypeSymbol { IsImplicitlyDeclared: false } heir) this.reach.Looks.Inherits(heir);
             if (declared is IPropertySymbol property && Web.Fills(property) is not Use.None and var fills)
             {
                 this.usage.Add(property, fills);
@@ -184,9 +189,12 @@ internal sealed class Usage
         private void CreatedByFramework(ITypeSymbol type, Use how, Use inside)
         {
             if (type is IArrayTypeSymbol array) this.CreatedByFramework(array.ElementType, inside, inside);
+            if (type is ITypeParameterSymbol && this.names.Of(type) is { } open) this.usage.Add(Flow.Mark(Flow.Bound(open), Flow.IsMade(inside, inside)), Use.Read);
             if (type is not INamedTypeSymbol named) return;
             foreach (var argument in named.TypeArguments) this.CreatedByFramework(argument, inside, inside);
             if (this.names.Of(named) is not { } name || !this.frameworkTypes.Add((name, how, inside))) return;
+            // Any of them can stand in the data.
+            if (named.TypeKind == TypeKind.Enum) this.Parsed(named);
             this.usage.Add(named, Use.Create | Use.Mention | how);
             // Which one it takes is not known, so the others stay as they are.
             foreach (var constructor in named.InstanceConstructors.Where(c => c.Parameters.IsEmpty)) this.usage.Add(constructor, Use.Mention);
@@ -222,7 +230,7 @@ internal sealed class Usage
             };
             for (var i = 0; i < parameters.Length && i < arguments.Length; i++)
             {
-                if (Frameworks.Compares(symbol, parameters[i].Name) || Frameworks.ComparesInTest(symbol)) this.reach.Compared(arguments[i]);
+                if (Frameworks.Compares(symbol, parameters[i].Name) || Frameworks.ComparesInTest(symbol)) this.reach.Looks.At(Flow.Compared, arguments[i]);
                 var marks = Libraries.Marks(parameters[i]);
                 const int Constructors = 0x1 | 0x3 | 0x4, Methods = 0x8, Properties = 0x200;
                 // A mark on the parameter says all, unless one on the method says that there is more.
@@ -231,6 +239,9 @@ internal sealed class Usage
                 var giving = symbol is IMethodSymbol { ReducedFrom: var reduced } call ? reduced ?? call.OriginalDefinition : null;
                 var named = giving is null ? Use.Track : this.usage.libraries.Named(giving, parameters[i]);
                 var inside = giving is not null && named is Use.Track && Libraries.HandsOut(giving, parameters[i]) ? Use.Give : named;
+                if (this.names.IsOurs(symbol)) this.reach.Looks.Bind(parameters[i], arguments[i]);
+                else if (symbol is IMethodSymbol { ContainingType.SpecialType: SpecialType.System_Enum }) this.Parsed(arguments[i]);
+                else if (arguments[i] is ITypeParameterSymbol && !makes && (marks & Properties) != 0) this.CreatedByFramework(arguments[i], named);
                 if (makes && !Web.IsComponent(arguments[i])) this.CreatedByFramework(arguments[i], named, inside);
                 if (symbol is IMethodSymbol { ContainingType.Name: "FilterCollection" }) marks |= Constructors;
                 if (arguments[i] is not INamedTypeSymbol argument || ((marks & Constructors) == 0 && !parameters[i].HasConstructorConstraint && !makes)) continue;
@@ -256,9 +267,27 @@ internal sealed class Usage
             }
         }
 
+        // `Enum.Parse<Fruit>(text)` or `(Fruit)number`: any of them can come out.
+        private void Parsed(ITypeSymbol type)
+        {
+            if (type is ITypeParameterSymbol && this.names.Of(type) is { } open) this.usage.Add(Flow.Mark(Flow.Bound(open), Flow.Parsed), Use.Read);
+            else if (this.names.IsOurs(type)) foreach (var member in type.GetMembers().OfType<IFieldSymbol>()) this.usage.Add(member, Use.Mention | Use.Framework);
+        }
+
+        private void Numbered(CastExpressionSyntax node)
+        {
+            var type = this.model.GetTypeInfo(node.Type).Type;
+            if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable) type = nullable.TypeArguments[0];
+            if (type is { TypeKind: TypeKind.Enum } && this.model.GetTypeInfo(node.Expression).Type is { TypeKind: not TypeKind.Enum, SpecialType: not SpecialType.System_Object } && !this.model.GetConstantValue(node.Expression).HasValue) this.Parsed(type);
+        }
+
         public override void VisitInvocationExpression(InvocationExpressionSyntax node)
         {
-            if (this.model.GetSymbolInfo(node).Symbol is IMethodSymbol method) this.reach.Call(node, method);
+            if (this.model.GetSymbolInfo(node).Symbol is IMethodSymbol method)
+            {
+                this.reach.Call(node, method);
+                if (method.ContainingType.SpecialType == SpecialType.System_Enum) foreach (var of in node.ArgumentList.Arguments.Select(a => a.Expression).OfType<TypeOfExpressionSyntax>()) this.Parsed(this.model.GetTypeInfo(of.Type).Type!);
+            }
             base.VisitInvocationExpression(node);
         }
 
@@ -480,7 +509,7 @@ internal sealed class Usage
         {
             this.Operator(node);
             this.reach.Text(node);
-            if (node.Kind() is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && this.model.GetTypeInfo(node.Left).Type is { IsTupleType: true } pair) this.reach.Compared(pair);
+            if (node.Kind() is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && this.model.GetTypeInfo(node.Left).Type is { IsTupleType: true } pair) this.reach.Looks.At(Flow.Compared, pair);
             if (node.IsKind(SyntaxKind.LogicalAndExpression) || node.IsKind(SyntaxKind.LogicalOrExpression)) this.Condition(node.Left);
             base.VisitBinaryExpression(node);
         }
@@ -499,6 +528,7 @@ internal sealed class Usage
 
         public override void VisitCastExpression(CastExpressionSyntax node)
         {
+            this.Numbered(node);
             this.Operator(node);
             base.VisitCastExpression(node);
         }
@@ -614,10 +644,15 @@ internal sealed class Usage
             // `x.P++` and `x.P += 1` call the getter.
             if (info.Symbol is IPropertySymbol && (use & Use.Write) != 0 && Unwrap(node).Parent is PostfixUnaryExpressionSyntax or PrefixUnaryExpressionSyntax or AssignmentExpressionSyntax { RawKind: not (int)SyntaxKind.SimpleAssignmentExpression }) use |= Use.Read;
             if (info.Symbol is IPropertySymbol or IFieldSymbol && (use & Use.Write) != 0 && !this.IsInMaking(node)) use |= Use.Change;
+            if (info.Symbol is IPropertySymbol or IFieldSymbol && info.Symbol.ContainingType is { IsGenericType: true } && this.names.IsOurs(info.Symbol) && ((info.Symbol.OriginalDefinition as IPropertySymbol)?.Type ?? (info.Symbol.OriginalDefinition as IFieldSymbol)?.Type) is { } held and not ITypeParameterSymbol && Libraries.Mentions(held)) this.reach.Looks.Reached(info.Symbol, held);
             // To write to one of these changes what it refers to.
             if (info.Symbol is ILocalSymbol { IsRef: true } or IFieldSymbol { RefKind: not RefKind.None } && (use & Use.Write) != 0) use |= Use.Read;
             if (IsNameOf(node)) use = Use.Mention | Use.Named;
-            else if (info.Symbol is IMethodSymbol && Unwrap(node) is var given && (given.Parent as InvocationExpressionSyntax)?.Expression != given) use |= Use.Subscribe;
+            else if (info.Symbol is IMethodSymbol && Unwrap(node) is var given && (given.Parent as InvocationExpressionSyntax)?.Expression != given)
+            {
+                use |= Use.Subscribe;
+                if (this.names.IsOurs(info.Symbol)) this.reach.Looks.Handle((IMethodSymbol)info.Symbol);
+            }
             if (info.Symbol is { } symbol) this.Record(symbol, use);
             else foreach (var candidate in info.CandidateSymbols) this.Record(candidate, use | Use.Read | Use.ResultUsed | Use.Create);
         }
@@ -681,8 +716,8 @@ internal sealed class Usage
         {
             if (symbol is null) return;
             this.TypeArguments(symbol);
-            if (symbol is IMethodSymbol { Name: "op_Equality" or "op_Inequality" or "Equals" or "GetHashCode" } compares && Names.ByCompiler(compares) && Names.IsRecord(compares.ContainingType)) this.reach.Compared(compares.ContainingType);
-            else if (symbol is IMethodSymbol { IsGenericMethod: false, ContainingType: { IsGenericType: true } many } finds && Frameworks.Compares(finds, "")) this.reach.Compared(many.TypeArguments[0]);
+            if (symbol is IMethodSymbol { Name: "op_Equality" or "op_Inequality" or "Equals" or "GetHashCode" } compares && Names.ByCompiler(compares) && Names.IsRecord(compares.ContainingType)) this.reach.Looks.At(Flow.Compared, compares.ContainingType);
+            else if (symbol is IMethodSymbol { IsGenericMethod: false, ContainingType: { IsGenericType: true } many } finds && Frameworks.Compares(finds, "")) this.reach.Looks.At(Flow.Compared, many.TypeArguments[0]);
             symbol = Canonical(symbol);
             if (symbol is IArrayTypeSymbol or IPointerTypeSymbol or IDynamicTypeSymbol) return;
             if (!this.names.IsOurs(symbol)) return;

@@ -35,6 +35,12 @@ internal static class Frameworks
     /// <summary>It is made for one type, whose members it sets and reads. Only the newest .NET marks these.</summary>
     public static bool Serializes(string type) => type is "XmlSerializer" or "DataContractSerializer" or "DataContractJsonSerializer";
 
+    /// <summary>`typeof(T).GetProperties()` and what is like it.</summary>
+    public static bool LooksInside(string method) => method.StartsWith("GetPropert", StringComparison.Ordinal) || method.StartsWith("GetField", StringComparison.Ordinal) || method.StartsWith("GetMember", StringComparison.Ordinal) || method.StartsWith("GetRuntime", StringComparison.Ordinal);
+
+    /// <summary>It only says whether something is in order, as in `Guard.NotNull(order)`.</summary>
+    public static bool OnlyChecks(ISymbol method) => new[] { method.Name, method.ContainingType.Name }.Any(n => n.Contains("Null", StringComparison.Ordinal) || new[] { "Guard", "Ensure", "Throw", "Check", "Require", "Verify", "Assert", "Validate" }.Any(w => n.StartsWith(w, StringComparison.Ordinal)));
+
     /// <summary>The method makes text of the objects it is given.</summary>
     public static bool Prints(string type, string method) => type switch
     {
