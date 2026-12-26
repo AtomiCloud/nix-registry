@@ -77,7 +77,7 @@ The names are JetBrains' own, so filters and `// ReSharper disable` comments kee
 `UnusedType`, `UnusedMember`, `UnusedMemberInSuper`, `UnusedParameter`, `UnusedParameterInPartialMethod`, `UnusedVariable`,
 `UnusedTypeParameter`, `UnusedMethodReturnValue`, `UnusedAutoPropertyAccessor`,
 `ClassNeverInstantiated`, `NotAccessedField`, `NotAccessedPositionalProperty`,
-`UnassignedField`, `EventNeverSubscribedTo`, `UnusedAnonymousMethodSignature` and their local variants.
+`UnassignedField`, `EventNeverSubscribedTo`, `UnusedAnonymousMethodSignature`, `UnusedTupleComponentInReturnValue` and their local variants.
 
 Where it differs from JetBrains on purpose:
 
@@ -87,10 +87,10 @@ Where it differs from JetBrains on purpose:
   JetBrains reports these. In the type that `System.Text.Json` is told to make, both are silent.
 - Milder than JetBrains, too: `x.Count++` and `x.Count += 1` read the property, also when nobody else does. So does `a = x.Last = b`.
 - dncheck looks inside your own generic code, and inside a method with a parameter of type `object`; JetBrains does not. What such code does with the value, it does with what each caller gives: see below.
+- Stricter than JetBrains: a part of a returned tuple is reported when nobody reads it, also after `await` and where the calls say `Load().Row`. JetBrains only looks at `var (row, _) = Load()`. One call that takes the tuple as a whole keeps all of it, as in `var both = Load()`.
 - One place, one finding. A property that is only used through its implementations is named once, and its accessors are not named as well. Of a class that nobody creates the constructors are not named as well.
 - A class that nobody uses is named, also when a member of it has `[JsonInclude]`. For JetBrains such a member keeps its class alive.
 - A partial constructor or indexer with an unused parameter is named once, at the part with the code. JetBrains names both parts.
-- Not covered: `UnusedTupleComponentInReturnValue`.
 
 As in JetBrains, a method that is given to somebody as a delegate can have unused parameters: the delegate says which there are. And `nameof(x)` is a use of x, except that a positional property must also be read.
 

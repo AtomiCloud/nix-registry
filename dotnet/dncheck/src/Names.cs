@@ -19,6 +19,13 @@ internal sealed class Names(string project, Dictionary<IAssemblySymbol, string> 
     /// <summary>The constructors of a type that are not public: another project cannot see them, and a library can call them all the same.</summary>
     public static string Hidden(string type) => $"{type}#private";
 
+    /// <summary>The name of one part of the tuple that a method gives back.</summary>
+    public static string Part(string method, int number) => $"{method}#r{number}";
+
+    /// <summary>The tuple that a method gives back, now or later.</summary>
+    public static INamedTypeSymbol? Tuple(IMethodSymbol method) =>
+        (method.ReturnType is INamedTypeSymbol { Name: "Task" or "ValueTask", TypeArguments: [var later] } ? later : method.ReturnType) is INamedTypeSymbol { IsTupleType: true } tuple ? tuple : null;
+
     /// <summary>Nobody wrote it. In the assembly of another project only the attribute says so.</summary>
     public static bool ByCompiler(ISymbol symbol) => symbol.IsImplicitlyDeclared || symbol.GetAttributes().Any(a => a.AttributeClass?.Name == "CompilerGeneratedAttribute");
 
