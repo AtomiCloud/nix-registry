@@ -113,6 +113,7 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
                 {
                     Accessors = [.. accessors.Where(a => !about.HasFlag(Is.Auto) && a.Syntax is AccessorDeclarationSyntax).Select(a => new Member(Kind.Method, "", ((AccessorDeclarationSyntax)a.Syntax!).Keyword.ValueText, this.About(a.Symbol), this.At(a.Symbol), null, [], []))],
                 };
+            case IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } nameless: return new(Kind.Signature, id, "delegate", about, place, null, this.Parameters(nameless.Parameters), []);
             case IMethodSymbol method:
                 Kind? kind = method.MethodKind switch
                 {

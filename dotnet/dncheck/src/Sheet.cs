@@ -31,6 +31,24 @@ internal enum Use
 
     /// <summary>On a type: a library sets every property and public field and gives the object to our code, which has to read them.</summary>
     Give = 4096,
+
+    /// <summary>On a type: our code hands an object of it to a library. What a library had filled is then read there.</summary>
+    Pass = 8192,
+
+    /// <summary>On a type: the library that gives it may keep an eye on it, as a database session does, and store what our code changes.</summary>
+    Watch = 16384,
+
+    /// <summary>Our code changes it after the object was made.</summary>
+    Change = 32768,
+
+    /// <summary>On a type: .NET's settings fill it.</summary>
+    Setting = 65536,
+
+    /// <summary>On a type: a library is told of it and does not say what for. It may show every property to somebody, but of a setting it can only show what there is to set.</summary>
+    Tell = 131072,
+
+    /// <summary>On a type: our own code makes one with `new`.</summary>
+    Made = 524288,
 }
 
 /// <summary>What the rules need to know about a declaration.</summary>
@@ -94,6 +112,9 @@ internal enum Kind
     Local,
     LocalFunction,
     LambdaParameter,
+
+    /// <summary>The parameter list of a `delegate (int a) { }` that would compile without it.</summary>
+    Signature,
 }
 
 /// <param name="File">Null for code that no person wrote.</param>

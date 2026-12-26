@@ -22,6 +22,8 @@ public record Nested(int Depth);
 
 public record Silent(string DeadUnread);
 
+public record Expected(int Number);
+
 public record OwnText(string DeadIgnored)
 {
     public override string ToString() => "fixed";
@@ -43,12 +45,12 @@ public class EntityValidator : IValidator<DeadEntity>;
 
 internal class DeadInternalValidator : IValidator<DeadEntity>;
 
-// Nobody gives the library one of these, so it makes them. It gives a Row back, so what is inside a Row is ours to read.
+// Nobody gives the library one of these, so it makes them. It gives a Row back, so the Row and what is inside are ours to read.
 public class Row
 {
     public string? Name { get; set; }
 
-    public string? Unread { get; set; }
+    public string? DeadInRow { get; set; }
 
     public List<Cell> Cells { get; set; } = [];
 
@@ -80,9 +82,79 @@ public class InArray
     public int DeadUnreadInArray { get; set; }
 }
 
+// A library fills these too, but then it gets them back, and with them what is inside.
+public class Order
+{
+    public int Number { get; set; }
+
+    public List<Line> Lines { get; set; } = [];
+}
+
+public class Line
+{
+    public int Count { get; set; }
+}
+
+public class InBatch
+{
+    public int Number { get; set; }
+}
+
+public class ToJson
+{
+    public int Number { get; set; }
+}
+
+public class AsObject
+{
+    public int Number { get; set; }
+}
+
+// It comes out again, but who knows what was done with it.
+public class Same
+{
+    public int InSame { get; set; }
+}
+
+// The library is only told of it, and may well show every property.
+public class Told
+{
+    public int InTold { get; set; }
+
+    public FromTold DeadFind() => Rows.Read<FromTold>("")!;
+}
+
+public class FromTold
+{
+    public int InShown { get; set; }
+}
+
+// A session can store what our code has changed. Nobody has changed the other one.
+public class InSession
+{
+    public int Changed { get; set; }
+
+    public int DeadUnchanged { get; set; }
+}
+
+// The library gives it to our code, and that does not look.
 public class Joined
 {
-    public int Left { get; set; }
+    public int DeadLeft { get; set; }
+}
+
+// The library is only told of it, and does not say what for.
+public class Option
+{
+    public int Number { get; set; }
+
+    public int InOption { get; set; }
+}
+
+// What the library makes of it can store one, too.
+public class Stored
+{
+    public int Number { get; set; }
 }
 
 public class ByType
@@ -204,8 +276,17 @@ public static class Used
         var row = Rows.Read<Row>("{}")!;
         Console.WriteLine(row.Name + row.Cells[0].Width);
         Console.WriteLine(Rows.Read<List<Listed>>("")![0].Number + Rows.Read<InArray[]>("")![0].Number);
+        Bus.Publish(Rows.Read<Order>("")!);
+        Bus.PublishAll(Rows.Read<List<InBatch>>("")!);
+        Console.WriteLine(JsonSerializer.Serialize(Rows.Read<ToJson>("")) + Rows.Write(Rows.Read<AsObject>("")!) + Bus.Same(Rows.Read<Same>("")!));
         Console.WriteLine(Rows.Join<Joined, int>("", j => j.GetHashCode()));
         Console.WriteLine(Rows.Read("", typeof(ByType)));
+        Rows.Register<Option>("");
+        Assert.Equal(new Expected(1), new Expected(2));
+        Console.WriteLine(Schema.AddType<Told>(1));
+        var watched = Rows.Read<InSession>("")!;
+        watched.Changed = 1;
+        Console.WriteLine(Rows.Table<Stored>("").GetHashCode() + Asked<Option>()!.Number);
         Console.WriteLine(Rows.Write(new Written { Total = 1 }));
         Console.WriteLine(Outcome<Kept>.Of(new Kept(1)).Map<DeadOutcome?>(_ => null));
         Finds.AddHandlers(typeof(Used).Assembly);
@@ -216,8 +297,10 @@ public static class Used
         var assembly = typeof(Used).Assembly;
         Scans.ApplyConfigurationsFromAssembly(assembly);
         Scans.AddValidatorsFromAssembly(Assembly.GetExecutingAssembly());
-        return silent.GetHashCode();
+        return silent is null ? 1 : 2;
     }
+
+    private static T? Asked<T>() => default;
 }
 
 // The library makes one, and takes the constructor without parameters.

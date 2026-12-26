@@ -15,10 +15,13 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
 {
     private readonly HashSet<ITypeSymbol> written = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ITypeSymbol> printed = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<ITypeSymbol> passed = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<ITypeSymbol> compared = new(SymbolEqualityComparer.Default);
 
     public void Call(InvocationExpressionSyntax node, IMethodSymbol method)
     {
         if (method is { Name: "ToString", Parameters.Length: 0 }) this.Printed(method.ContainingType);
+        this.Handed(method, node);
         if (names.IsOurs(method)) return;
         var type = (method.ReducedFrom ?? method).ContainingType?.Name ?? "";
         var values = node.ArgumentList.Arguments.Select(a => a.Expression).ToList();
@@ -40,6 +43,8 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
             foreach (var value in values.Select(v => model.GetTypeInfo(v).Type))
             {
                 this.Printed(value);
+                // A log can take an object apart.
+                if (type == "LoggerExtensions") this.Passed(value);
                 if (method.Name == "Join" && value is not null) this.Printed(Element(value));
             }
         }
@@ -64,7 +69,7 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
         {
             construct(type, marks);
             if (!looks) continue;
-            if (!Frameworks.IsForTests(method)) create(type, Use.Track);
+            if (!Frameworks.IsForTests(method)) create(type, Libraries.OnlyFills(method) ? Use.Give | Use.Setting : Use.Track);
             else if (method.MethodKind == MethodKind.Constructor) usage.Add(type, Use.Create | Use.Mention);
         }
     }
@@ -75,21 +80,85 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
         if (!method.Parameters.Any(IsObject) || !this.LooksAtTypes(method)) return;
         // `Assert.NotNull(x)` looks at nothing in x, `Assert.Equivalent(x, y)` at everything.
         if (Frameworks.IsForTests(method) && !method.Name.Contains("Equivalent", StringComparison.Ordinal)) return;
-        var arguments = model.GetOperation(node) switch
-        {
-            IInvocationOperation call => call.Arguments,
-            IObjectCreationOperation creation => creation.Arguments,
-            _ => [],
-        };
-        foreach (var argument in arguments.Where(a => a.Parameter is { } p && IsObject(p)))
+        foreach (var argument in Arguments(model.GetOperation(node)).Where(a => a.Parameter is { } p && IsObject(p)))
         {
             foreach (var value in argument.Value is IArrayCreationOperation { Initializer: { } list } ? list.ElementValues : [argument.Value])
             {
-                var type = (value is IConversionOperation { IsImplicit: true } boxed ? boxed.Operand : value).Type;
+                var type = Unboxed(value);
                 // It says so itself when it also sets what it finds, as `Bind` does.
-                if (type is not null && Libraries.Reflects(method)) create(type, Use.Track);
+                if (type is not null && Libraries.Reflects(method)) create(type, Libraries.OnlyFills(method) ? Use.Give | Use.Setting : Use.Track);
                 else this.Written(type);
             }
+        }
+    }
+
+    private static IEnumerable<IArgumentOperation> Arguments(IOperation? operation) => operation switch
+    {
+        IInvocationOperation call => call.Arguments,
+        IObjectCreationOperation creation => creation.Arguments,
+        _ => [],
+    };
+
+    private static ITypeSymbol? Unboxed(IOperation value) => (value is IConversionOperation { IsImplicit: true } boxed ? boxed.Operand : value).Type;
+
+    /// <summary>An object under a type parameter, in the hands of a library or of generic code of ours. .NET's lists and tasks only carry it.</summary>
+    public void Handed(IMethodSymbol method, ExpressionSyntax node)
+    {
+        var declared = method.ReducedFrom ?? method.OriginalDefinition;
+        if ((!method.IsGenericMethod && !method.ContainingType.IsGenericType) || !this.IsStrange(method) || !declared.Parameters.Any(p => Libraries.Takes(declared, p))) return;
+        foreach (var argument in Arguments(model.GetOperation(node)).Where(a => a.Parameter is { } p && Libraries.Takes(declared, p.OriginalDefinition))) this.Passed(Unboxed(argument.Value));
+    }
+
+    /// <summary>`new Message&lt;Order> { Value = order }`.</summary>
+    public void Put(AssignmentExpressionSyntax node)
+    {
+        if (model.GetSymbolInfo(node.Left).Symbol is IPropertySymbol { ContainingType.IsGenericType: true } property && property.ContainingType.OriginalDefinition.TypeParameters.Any(t => Libraries.Holds(property.OriginalDefinition.Type, t)) && this.IsStrange(property)) this.Passed(model.GetTypeInfo(node.Right).Type);
+    }
+
+    private bool IsStrange(ISymbol symbol) => names.IsOurs(symbol) || (libraries.IsPackage(symbol.ContainingAssembly) && !Frameworks.IsForTests(symbol));
+
+    /// <summary>The comparison that the compiler gives a record looks at all that an object of it stores.</summary>
+    public void Compared(ITypeSymbol? type)
+    {
+        if (type is not INamedTypeSymbol named || !this.compared.Add(type)) return;
+        if (named.IsAnonymousType)
+        {
+            foreach (var property in named.GetMembers().OfType<IPropertySymbol>()) this.Compared(property.Type);
+        }
+        if (named.IsTupleType || named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+        {
+            foreach (var argument in named.TypeArguments) this.Compared(argument);
+        }
+        for (var t = named; t is not null && Names.IsRecord(t) && names.IsOurs(t); t = t.BaseType)
+        {
+            if (t.GetMembers("Equals").OfType<IMethodSymbol>().Any(m => !Names.ByCompiler(m) && m.Parameters is [var other] && SymbolEqualityComparer.Default.Equals(other.Type, t))) return;
+            var fields = t.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic).ToList();
+            foreach (var stored in fields.Where(f => !f.IsImplicitlyDeclared).Concat<ISymbol>(t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && p.GetMethod is { } get && (Names.ByCompiler(get) || fields.Exists(f => SymbolEqualityComparer.Default.Equals(f.AssociatedSymbol, p))))))
+            {
+                usage.Add(stored, Use.Read | Use.Framework);
+                this.Compared((stored as IPropertySymbol)?.Type ?? ((IFieldSymbol)stored).Type);
+            }
+        }
+    }
+
+    // With all that it holds.
+    private void Passed(ITypeSymbol? type)
+    {
+        if (type is null) return;
+        if (Element(type) is { } element)
+        {
+            this.Passed(element);
+            return;
+        }
+        if (type is INamedTypeSymbol { IsGenericType: true, TypeKind: not TypeKind.Delegate, Name: not "Expression" } holder && Frameworks.IsOfNet(holder))
+        {
+            foreach (var argument in holder.TypeArguments) this.Passed(argument);
+        }
+        if (!names.IsOurs(type) || !this.passed.Add(type)) return;
+        usage.Add(type, Use.Pass);
+        for (var t = type; t is not null && names.IsOurs(t); t = t.BaseType)
+        {
+            foreach (var property in t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic)) this.Passed(property.Type);
         }
     }
 
@@ -111,7 +180,7 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
     {
         // Other handlers, such as a query's, may keep the value as it is.
         if (node.Parent is InterpolatedStringExpressionSyntax text && model.GetTypeInfo(text).ConvertedType is { } target
-            && (target.SpecialType == SpecialType.System_String || target.Name is "DefaultInterpolatedStringHandler" or "AppendInterpolatedStringHandler")) this.Printed(model.GetTypeInfo(node.Expression).Type);
+            && (target.SpecialType is SpecialType.System_String or SpecialType.System_Object || target.Name is "DefaultInterpolatedStringHandler" or "AppendInterpolatedStringHandler")) this.Printed(model.GetTypeInfo(node.Expression).Type);
     }
 
     public void Text(BinaryExpressionSyntax node)
@@ -166,10 +235,10 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
     private void Printed(ITypeSymbol? type)
     {
         if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable) type = nullable.TypeArguments[0];
-        if (type is not INamedTypeSymbol { IsRecord: true } named || !names.IsOurs(type) || !this.printed.Add(type)) return;
+        if (type is not INamedTypeSymbol named || !Names.IsRecord(named) || !names.IsOurs(type) || !this.printed.Add(type)) return;
         for (var t = named; t is not null && names.IsOurs(t); t = t.BaseType)
         {
-            if (t.GetMembers("ToString").Concat(t.GetMembers("PrintMembers")).Any(m => !m.IsImplicitlyDeclared && !Has(m, "CompilerGeneratedAttribute"))) return;
+            if (t.GetMembers("ToString").Concat(t.GetMembers("PrintMembers")).Any(m => !Names.ByCompiler(m))) return;
             foreach (var member in t.GetMembers().Where(m => m is IPropertySymbol { GetMethod: not null, Parameters.IsEmpty: true } or IFieldSymbol && m is { DeclaredAccessibility: Accessibility.Public, IsStatic: false }))
             {
                 usage.Add(member, Use.Read | Use.Framework);

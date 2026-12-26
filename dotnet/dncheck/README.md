@@ -77,18 +77,20 @@ The names are JetBrains' own, so filters and `// ReSharper disable` comments kee
 `UnusedType`, `UnusedMember`, `UnusedMemberInSuper`, `UnusedParameter`, `UnusedParameterInPartialMethod`, `UnusedVariable`,
 `UnusedTypeParameter`, `UnusedMethodReturnValue`, `UnusedAutoPropertyAccessor`,
 `ClassNeverInstantiated`, `NotAccessedField`, `NotAccessedPositionalProperty`,
-`UnassignedField`, `EventNeverSubscribedTo` and their local variants.
+`UnassignedField`, `EventNeverSubscribedTo`, `UnusedAnonymousMethodSignature` and their local variants.
 
 Where it differs from JetBrains on purpose:
 
 - What a serializer, a log line or a framework uses counts as used: see below. JetBrains does not know most of it. In a web service that is about half of what JetBrains names, and it is of these kinds:
   what a response holds, what a request or somebody else's JSON fills, a validator that a scan finds, a class that a library makes for a type argument, and a record that is written to the log.
-- Milder than JetBrains: in the type that *you* name in `DeserializeObject<Row>(text)`, and in what it inherits, a property that nobody reads is not reported. The same goes for a type that a library gets as `typeof(Row)` or as an `object`, as in `new XmlSerializer(typeof(Row))` and `configuration.Bind(row)`.
-  JetBrains reports these, except for `System.Text.Json`.
+- Milder than JetBrains: in a type that a library gets as `typeof(Row)` or as an `object`, as in `new XmlSerializer(typeof(Row))`, a property that nobody reads is not reported. The same goes for a type that a library fills and that your code hands to a library again, as in `Publish(order)` or a log line.
+  JetBrains reports these. In the type that `System.Text.Json` is told to make, both are silent.
+- Milder than JetBrains, too: `x.Count++` and `x.Count += 1` read the property, also when nobody else does. So does `a = x.Last = b`.
+- **Two false alarms that JetBrains has as well.** Your own code reads an object by reflection, and dncheck does not see it: a method of yours with a parameter of type `object` that writes it with `JsonSerializer.Serialize(value, value.GetType())`, and a generic method of yours with `typeof(T).GetProperties()`. `[UsedImplicitly]` or `// ReSharper disable` silences it.
 - One place, one finding. A property that is only used through its implementations is named once, and its accessors are not named as well. Of a class that nobody creates the constructors are not named as well.
 - A class that nobody uses is named, also when a member of it has `[JsonInclude]`. For JetBrains such a member keeps its class alive.
 - A partial constructor or indexer with an unused parameter is named once, at the part with the code. JetBrains names both parts.
-- Not covered: `UnusedTupleComponentInReturnValue` and `UnusedAnonymousMethodSignature`.
+- Not covered: `UnusedTupleComponentInReturnValue`.
 
 As in JetBrains, a method that is given to somebody as a delegate can have unused parameters: the delegate says which there are. And `nameof(x)` is a use of x, except that a positional property must also be read.
 
@@ -100,7 +102,9 @@ every project that is not a test project counts. A pattern that matches nothing 
 Code that only a library reaches is not reported where a call in your code hands it over. dncheck knows no package by name. It goes by what the library's method says about itself:
 
 - **it makes one**: a type argument that no argument brings along, as in `DeserializeObject<Row>(text)`, `Query<Row>(sql)` or `Map<Target>(source)`, or `typeof(Row)` given to it. The type counts as created, and its public properties and fields as set, and so do the types inside it.
-  They count as read as well, with one exception: when the library gives back what it made, as `DeserializeObject` and `Query` do, the types *inside* `Row` are yours to read, and so is `Row` in `DeserializeObject<List<Row>>`. A property there that nobody reads is reported, as in JetBrains.
+  Reading them is up to you when the library gives back what it made, as `DeserializeObject` and `Query` do, also in a list, a task or an `out` parameter, and when it is about .NET's settings: `Get<Options>()`, `Bind(options)`, `Configure<Options>(section)`, or a method of a package that answers with an `OptionsBuilder<Options>`. A property that nobody reads is then reported. JetBrains does the same, but is silent for `Get<Options>()` and `Configure<Options>(section)`. A setting with `[Required]` that only the validator looks at is reported, too: nobody uses its value.
+  They count as read in every other case, as in `GetCollection<Row>()`, `AddType<Row>()` or a `DbSet<Row>`: the library can store them, or show them to somebody. Only a type that .NET's settings fill stays a setting when another library is told of it, as in `schema.Register<Options>(key)`. And of a type that a library gives, what your code changes counts as read, and all of it when your code also makes one with `new`: a session may store that.
+  It counts as read after all when your code hands one on: to a log, or under a type parameter to a library or to generic code of your own, as in `Publish(order)`, `orders.Insert(order)`, `new Message<Order> { Value = order }` and `repository.Save(order)`. Generic code cannot name a property, so what it does it does with all of them. JetBrains reports these, and is right when that code only passes the object on.
   Of .NET's own methods only those count that .NET marks as using reflection, such as `Configuration.Get<Options>()`. `Enumerable.Empty<Row>()` creates nothing;
 - **it looks at one**: a value that it takes as `object`. Its public properties count as read;
 - **it searches one of your assemblies**, as in `RegisterServicesFromAssembly(typeof(Program).Assembly)`: your classes that implement an interface or extend a class of that library count as created, unless the call has a filter.
@@ -115,6 +119,7 @@ By name dncheck knows .NET, ASP.NET Core and a few conventions:
 
 - a type given to `JsonSerializer.Serialize`, `JsonContent.Create`, `PostAsJsonAsync`, `TypedResults.Ok` and the like: its public properties, and theirs, without those that have `[JsonIgnore]` or a converter;
 - a record that is printed, logged, interpolated or added to a string: its public members, unless it has a `ToString` of its own;
+- a record that is compared, by `==`, `Equals`, as a key, in a set, or by `Distinct` and the like: all that it stores, unless it has an `Equals` of its own;
 - the parameters and the result of a handler given to `MapGet`, `MapPost` and so on;
 - `ApplyConfigurationsFromAssembly` and `AddValidatorsFromAssembly`, when the call names the assembly and has no filter;
 - what ASP.NET Core finds by its own conventions: base class, attribute and shape. Like ASP.NET Core it also takes a public class for a controller or view component when its name ends in `Controller` or `ViewComponent`, but only in a project that uses MVC.

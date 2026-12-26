@@ -768,6 +768,12 @@ style_error_in_an_edit() {
   ! dotnet build -c Release -v quiet || fail 'a normal build passed because dncheck ran before it'
 }
 
+# Stands in for packages: the tests cannot download any.
+package() { # <name>
+  mkdir "$1" && project "$1/$1.csproj" '' && cp "$here/library/$1.cs" "$1/"
+  dotnet build "$1" -c Release -o packages -v quiet
+}
+
 # What a library does with a type counts only when a call provably hands it over.
 libraries() {
   mkdir library && project library/Library.csproj '' && cp "$here/library/Library.cs" "$here/library/Testing.cs" library/
@@ -781,6 +787,134 @@ libraries() {
   grep -o 'Dead[A-Z][A-Za-z]*' "$here/library/User.cs" | sort -u | diff - "$out.found" || fail 'the names that start with Dead, and no others, must be reported'
 }
 
+only_dead() { # <file>: in its code the names that start with Dead are reported, and no others
+  want 1 'dead-code/all' . --dead-code
+  grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort >"$out.found"
+  grep -o 'Dead[A-Z][A-Za-z]*' "$1" | sort -u | diff - "$out.found" || fail 'the names that start with Dead, and no others, must be reported'
+}
+
+record_as_text_for_anything() {
+  printf 'namespace Lib;\n\npublic record Shown(int Number);\n\npublic record Hidden(int DeadUnread);\n\npublic static class Used\n{\n    public static int Run() => Take($"{new Shown(1)}") + Take(new Hidden(1));\n\n    private static int Take(object value) => value.GetHashCode();\n}\n' >src/Lib/Used.cs
+  lib 'Used.Run()' && only_dead src/Lib/Used.cs
+}
+
+# The library, or generic code of ours, gets all of the object, however it is packed.
+handed_on() {
+  package Handlers && project src/Lib/Lib.csproj '' '<Reference Include="Handlers" HintPath="../../packages/Handlers.dll" />'
+  cat >src/Lib/Used.cs <<'EOF'
+using Handlers;
+
+namespace Lib;
+
+public class InList { public int Number { get; set; } }
+
+public class Outer { public List<Inner> Inners { get; set; } = []; }
+
+public class Inner { public int Number { get; set; } }
+
+public class OnShelf { public int Number { get; set; } }
+
+public class InLetter { public int Number { get; set; } }
+
+public class InBulk { public int Number { get; set; } }
+
+public class Basket { public List<Line> Lines { get; set; } = []; public int DeadInBasket { get; set; } }
+
+public class Line { public int Number { get; set; } }
+
+public class ByHelper { public int Number { get; set; } }
+
+public class ByStore { public int Number { get; set; } }
+
+public class InMap { public int DeadInMap { get; set; } }
+
+public class ByOut { public int DeadByOut { get; set; } }
+
+public class Store<T>
+{
+    private readonly Shelf<T> shelf = new();
+
+    public void Save(T value) => this.shelf.Put(value);
+}
+
+public static class Used
+{
+    public static int Run()
+    {
+        Bus.Publish(Rows.Read<List<InList>>(""));
+        Bus.Publish(Rows.Read<Outer>(""));
+        new Shelf<OnShelf>().Put(Rows.Read<OnShelf>("")!);
+        Bus.Publish(new Letter<InLetter> { Value = Rows.Read<InLetter>("") });
+        Bus.Publish(new Bulk<InBulk> { Items = Rows.Read<List<InBulk>>("") });
+        Rows.Read<Basket>("")!.Lines.Add(new Line { Number = 1 });
+        Ship(Rows.Read<ByHelper>("")!);
+        new Store<ByStore>().Save(Rows.Read<ByStore>("")!);
+        Console.WriteLine(Later.TryRead<ByOut>("", out var one) && one is not null);
+        return Later.Map<InMap>("").Result.Count;
+    }
+
+    private static void Ship<T>(T value) => Bus.Publish(value);
+}
+EOF
+  lib 'Used.Run()' && only_dead src/Lib/Used.cs
+}
+
+# The compiler's own comparison looks at all that a record stores.
+compared_records() {
+  cat >src/Lib/Used.cs <<'EOF'
+namespace Lib;
+
+public record ByOperator(int Number);
+
+public record ByMethod(int Number);
+
+public record Key(Part Part);
+
+public record Part(int Number);
+
+public record InSet(int Number);
+
+public record Once(int Number);
+
+public record InTuple(int Number);
+
+public record struct Small(int Number);
+
+public record InNameless(int Number);
+
+public record InPair(int Number);
+
+public record OnlyValue(int DeadInValue);
+
+public record OwnWay(int DeadInOwnWay)
+{
+    public virtual bool Equals(OwnWay? other) => other is not null;
+
+    public override int GetHashCode() => 1;
+}
+
+public static class Used
+{
+    public static int Run()
+    {
+        var one = new ByOperator(1) == new ByOperator(2) || new ByMethod(1).Equals(new ByMethod(2)) || new Small(1) != new Small(2) || new OwnWay(1) == new OwnWay(2);
+        one |= (new InPair(1), 1) == (new InPair(2), 1) || new[] { 1 }.GroupBy(n => new { A = new InNameless(n) }).Any();
+        var keys = new Dictionary<Key, OnlyValue> { [new(new(1))] = new(1) };
+        return keys.Count + new HashSet<InSet> { new(1) }.Count + new[] { new Once(1) }.Distinct().Count() + new[] { 1 }.GroupBy(n => (new InTuple(n), 1)).Count() + (one ? 1 : 2);
+    }
+}
+EOF
+  lib 'Used.Run()' && only_dead src/Lib/Used.cs
+}
+
+# In the assembly of another project nothing says at once that nobody wrote a member.
+record_of_another_project() {
+  printf 'namespace Lib;\n\npublic record Pair(int First, int Second);\n\npublic record Matched(int Left, int Right);\n\npublic record Shown(int Depth);\n\npublic record Other(int DeadUnread);\n\npublic readonly record struct Key(int Row, int Column);\n\npublic record struct Small(int Text);\n\npublic record struct Split(int Head, int Tail);\n\npublic record Same(int Number);\n' >src/Lib/Records.cs
+  printf 'using Lib;\n\nnamespace App;\n\npublic static class Program\n{\n    public static int Main()\n    {\n        var (first, second) = new Pair(1, 2);\n        var (head, tail) = new Split(1, 2);\n        Console.WriteLine(new HashSet<Key> { new(head, tail) }.Count + $"{new Small(1)}" + (new Same(1) == new Same(2)));\n        object matched = new Matched(1, 2);\n        Console.WriteLine($"{new Shown(1)}{new Other(1) is null}");\n        return matched is Matched(1, 2) ? first : second + Calc.One();\n    }\n}\n' >src/App/Program.cs
+  want 1 DeadUnread . --dead-code
+  [ "$(grep -c 'dead-code/all' "$out")" -eq 1 ] || fail 'only DeadUnread is dead'
+}
+
 scan_with_a_filter() {
   mkdir library && project library/Library.csproj '' && cp "$here/library/Library.cs" library/
   dotnet build library -c Release -o library/out -v quiet
@@ -792,7 +926,7 @@ scan_with_a_filter() {
 
 web_handler() {
   sed 's/Microsoft.NET.Sdk/Microsoft.NET.Sdk.Web/' src/App/App.csproj >"$work/web.csproj" && cat "$work/web.csproj" >src/App/App.csproj
-  printf 'using Microsoft.AspNetCore.Http.HttpResults;\n\nnamespace App;\n\npublic record Payload(string Name);\n\npublic record Reply(string Message);\n\npublic record Other(string DeadText);\n\npublic static class Program\n{\n    public static async Task Main()\n    {\n        var app = WebApplication.CreateBuilder().Build();\n        app.MapPost("/", (Payload p) => new Reply(p.Name));\n        app.MapGet("/", Results<Ok<Reply>, NotFound> () => TypedResults.Ok(new Reply("a")));\n        Console.WriteLine(new Other("a").GetHashCode() + Lib.Calc.One());\n        await app.RunAsync();\n    }\n}\n' >src/App/Program.cs
+  printf 'using Microsoft.AspNetCore.Http.HttpResults;\n\nnamespace App;\n\npublic record Payload(string Name);\n\npublic record Reply(string Message);\n\npublic record Other(string DeadText);\n\npublic static class Program\n{\n    public static async Task Main()\n    {\n        var app = WebApplication.CreateBuilder().Build();\n        app.MapPost("/", (Payload p) => new Reply(p.Name));\n        app.MapGet("/", Results<Ok<Reply>, NotFound> () => TypedResults.Ok(new Reply("a")));\n        Console.WriteLine(new Other("a") is null ? 1 : Lib.Calc.One());\n        await app.RunAsync();\n    }\n}\n' >src/App/Program.cs
   want 1 DeadText . --dead-code
   ! grep -q "Payload\|Reply\|'Name'\|'Message'" "$out" || fail 'what a handler takes and gives was reported'
 }
@@ -970,7 +1104,7 @@ web_conventions() {
 used_only_by_a_test() {
   mkdir src/Tests && project src/Tests/Tests.csproj '<IsTestProject>true</IsTestProject>' '<ProjectReference Include="../Lib/Lib.csproj" />'
   solution all src/App/App.csproj src/Lib/Lib.csproj src/Tests/Tests.csproj
-  printf 'namespace Lib;\n\npublic record Answer(string Text);\n\npublic static class Calc\n{\n    public static int One() => new Answer("a").GetHashCode();\n}\n' >src/Lib/Calc.cs
+  printf 'namespace Lib;\n\npublic record Answer(string Text);\n\npublic static class Calc\n{\n    public static int One() => new Answer("a") is null ? 1 : 2;\n}\n' >src/Lib/Calc.cs
   printf 'namespace Tests;\n\npublic static class T\n{\n    [System.Runtime.CompilerServices.ModuleInitializer]\n    internal static void Run() => Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new Lib.Answer("a")));\n}\n' >src/Tests/T.cs
   want 1 "\[dead-code/production\] NotAccessedPositionalProperty.Global: Positional property 'Text'" . --dead-code
   ! grep -q "\[dead-code/all\]" "$out" || fail 'the test does use it'
@@ -1089,13 +1223,88 @@ controller_by_name() {
   green . --dead-code
 }
 
-# Options and JSON: the program names the type once, and a library makes it, with all that it holds.
+# Options and JSON: the program names the type once, and a library makes it, with all that it holds. Who reads it is our own code.
 made_from_settings() {
-  web 'Console.WriteLine(builder.Configuration.GetSection("a").Get<Mail>()?.Hosts[0].Name);\nbuilder.Services.Configure<Shop>(builder.Configuration.GetSection("b"));\nbuilder.Services.AddOptions<Bank>().Bind(builder.Configuration.GetSection("c"));\nvar bound = new Bound();\nbuilder.Configuration.Bind(bound);\nConsole.WriteLine(builder.Configuration.GetSection("d").Get(typeof(ByType)));'
-  printf 'namespace App;\n\npublic class Mail\n{\n    public List<Server> Hosts { get; set; } = [];\n}\n\npublic class Server\n{\n    public string? Name { get; set; }\n\n    public string? DeadSetting { get; set; }\n\n    public int DeadMethod() => 1;\n}\n\npublic class Shop\n{\n    public int Size { get; set; }\n}\n\npublic class Bank\n{\n    public int Rate { get; set; }\n}\n\npublic class Bound\n{\n    public int Value { get; set; }\n}\n\npublic class ByType\n{\n    public int Number { get; set; }\n}\n' >src/App/Options.cs
+  web 'Console.WriteLine(builder.Configuration.GetSection("a").Get<Mail>()?.Hosts[0].Name);\nbuilder.Services.Configure<Shop>(builder.Configuration.GetSection("b"));\nbuilder.Services.AddOptions<Bank>().Bind(builder.Configuration.GetSection("c")).ValidateDataAnnotations();\nvar bound = new Bound();\nbuilder.Configuration.Bind(bound);\nConsole.WriteLine(builder.Configuration.GetSection("d").Get(typeof(ByType)));\nusing var log = LoggerFactory.Create(_ => { });\nlog.CreateLogger("a").LogInformation("{@Logged}", builder.Configuration.Get<Logged>());\nSettings.Registration.Tell<Registered>("e");\nSettings.Registration.RegisterOption<Registered>(builder.Services, "e").PostConfigure(r => r.DeadChanged = 1);'
+  mkdir settings && project settings/Settings.csproj '' '<FrameworkReference Include="Microsoft.AspNetCore.App" />'
+  printf 'using Microsoft.Extensions.DependencyInjection;\nusing Microsoft.Extensions.Options;\n\nnamespace Settings;\n\npublic static class Registration\n{\n    public static OptionsBuilder<T> RegisterOption<T>(IServiceCollection services, string key) where T : class => services.AddOptions<T>().BindConfiguration(key);\n\n    public static void Tell<T>(string key) => Console.WriteLine(key);\n}\n' >settings/Settings.cs
+  dotnet build settings -c Release -o packages -v quiet
+  sed 's|</Project>|<ItemGroup><Reference Include="Settings" HintPath="../../packages/Settings.dll" /></ItemGroup></Project>|' src/App/App.csproj >app && cat app >src/App/App.csproj
+  cat >src/App/Options.cs <<'EOF'
+using Microsoft.Extensions.Options;
+
+namespace App;
+
+public class Mail
+{
+    public List<Server> Hosts { get; set; } = [];
+
+    public int DeadPort { get; set; }
+}
+
+public class Server
+{
+    public string? Name { get; set; }
+
+    public string? DeadSetting { get; set; }
+
+    public int DeadMethod() => 1;
+}
+
+public class Shop
+{
+    public int Size { get; set; }
+
+    public int DeadSize { get; set; }
+
+    public Room? Room { get; set; }
+}
+
+public class Room
+{
+    public int DeadInside { get; set; }
+}
+
+public class Bank
+{
+    [System.ComponentModel.DataAnnotations.Range(1, 2)]
+    public int DeadRate { get; set; }
+}
+
+public class Bound
+{
+    public int DeadValue { get; set; }
+}
+
+public class ByType
+{
+    public int DeadNumber { get; set; }
+}
+
+public class Logged
+{
+    public int Number { get; set; }
+}
+
+// A package that answers with .NET's options only fills it.
+public class Registered
+{
+    public int DeadPlace { get; set; }
+
+    public int DeadChanged { get; set; }
+}
+
+[Microsoft.AspNetCore.Mvc.ApiController]
+[Microsoft.AspNetCore.Mvc.Route("a")]
+public class ShopController(IOptions<Shop> shop) : Microsoft.AspNetCore.Mvc.ControllerBase
+{
+    [Microsoft.AspNetCore.Mvc.HttpGet]
+    public string Get() => $"{shop.Value.Size}{shop.Value.Room}";
+}
+EOF
   want 1 DeadMethod . --dead-code
-  grep -q "Getter of 'DeadSetting' is never used" "$out" || fail 'nobody reads DeadSetting, inside what the settings give back'
-  [ "$(grep -c 'dead-code/all' "$out")" -eq 2 ] || fail 'only DeadMethod and DeadSetting are dead'
+  grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort >"$out.found"
+  grep -o 'Dead[A-Z][A-Za-z]*' src/App/Options.cs | sort -u | diff - "$out.found" || fail 'the names that start with Dead, and no others, must be reported'
 }
 
 # A project of Microsoft.Build.Traversal compiles nothing itself. That package cannot be downloaded here, so this one does what it does.
@@ -1800,7 +2009,7 @@ environment_in_a_response_file after_a_delete killed_with_a_build_running no_bui
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
-file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code
+file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on compared_records
 switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file

@@ -97,11 +97,17 @@ internal sealed class DeadCode
     private void ByFramework(TypeSheet type, Dictionary<string, TypeSheet> types)
     {
         if (type.Scans.Any(s => this.Has(Frameworks.Scan(type.Self.Id.Split('|')[0], s), Use.Call))) this.Add(type.Self.Id, Use.Create | Use.Mention);
-        var use = (this.Has(type.Self.Id, Use.Fill | Use.Give) ? Use.Write | Use.Framework : Use.None) | (this.Has(type.Self.Id, Use.Track) ? Use.Write | Use.Read | Use.Framework : Use.None);
+        var isTracked = this.Has(type.Self.Id, Use.Track) || (this.Has(type.Self.Id, Use.Tell) && !this.Has(type.Self.Id, Use.Setting));
+        var use = isTracked ? Use.Write | Use.Read | Use.Framework : this.Has(type.Self.Id, Use.Fill | Use.Give | Use.Tell) ? Use.Write | Use.Framework : Use.None;
         if (use == Use.None) return;
+        if (this.Has(type.Self.Id, Use.Pass)) use |= Use.Read;
+        var isWatched = this.Has(type.Self.Id, Use.Watch);
+        // `order.Lines.Add(new Line { Sku = 1 })`: the session of the order stores the line.
+        var isStored = isWatched && this.Has(type.Self.Id, Use.Made);
         for (var t = type; t is not null; t = t.Base is { } b ? types.GetValueOrDefault(this.Known(b)) : null)
         {
-            foreach (var member in t.Members.Where(m => !m.Is.HasFlag(Is.Static)).Where(m => m.Kind == Kind.Property || (m.Kind == Kind.Field && m.Is.HasFlag(Is.Public) && this.Has(type.Self.Id, Use.Track | Use.Give)))) this.Add(member.Id, use);
+            foreach (var member in t.Members.Where(m => !m.Is.HasFlag(Is.Static)).Where(m => m.Kind == Kind.Property || (m.Kind == Kind.Field && m.Is.HasFlag(Is.Public) && this.Has(type.Self.Id, Use.Track | Use.Tell | Use.Give))))
+                this.Add(member.Id, isStored || (isWatched && this.Has(member.Id, Use.Change)) ? use | Use.Read : use);
         }
     }
 
@@ -298,6 +304,11 @@ internal sealed class DeadCode
             if (ReturnIgnored(member, used)) this.Found("UnusedLocalFunctionReturnValue", member.Place, $"Return value of '{member.Name}' is never used");
             this.CheckParameters(member, "Local");
             this.CheckTypeParameters(member);
+            return;
+        }
+        if (member.Kind == Kind.Signature)
+        {
+            if (member.Parameters.TrueForAll(p => this.Of(p.Id) == Use.None)) this.Found("UnusedAnonymousMethodSignature", member.Place, "The parameter list of this 'delegate' is never used");
             return;
         }
         if (member.Name.Trim('_').Length == 0) return;
