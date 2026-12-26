@@ -19,6 +19,16 @@ out is an error, not a silence, and so is an F# or Visual Basic project: dncheck
 It checks `Release` and `Debug`, so code inside `#if DEBUG` counts and so does code outside it. With `-c` it checks only what you name, and the last line of every
 answer says which. Use one after an edit; use both for a commit and in CI.
 
+### A part of the solution
+
+`dncheck Some.slnf` builds and checks the projects of a solution filter, and those that they use. The projects that the filter leaves out may use this code too, and they are not built. So:
+
+- dncheck reads the project files of the whole solution, with what they import and the `Directory.Build` files above them. **In a project that somebody outside the filter uses, directly or through others, only private code is called unused.** A condition on a reference does not matter, and a file that is also compiled outside is not judged at all.
+  A line says which projects these are. The last user of a public type may be gone there, and only the whole solution shows it.
+- To judge a project completely, put everybody who uses it into the filter, with its tests.
+- When a project file does not say plainly what it uses, as in `<ProjectReference Include="$(Needed)" />` or `<Import Project="$(Somewhere)/more.props" />`, the answer about dead code is exit code 2. `--lint` works all the same: it asks nobody else.
+- Not seen: a reference that a package or an SDK of your own adds, and a project that is not in the solution. The solution is the world, also without a filter, and of a single project it is that project.
+
 ## Which SDK
 
 It works with .NET SDK 8 (8.0.400 or newer), 9 and 10, and runs inside that SDK's own compiler. So it is made per SDK:

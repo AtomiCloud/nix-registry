@@ -1668,6 +1668,57 @@ filter_in_another_folder() {
   want 1 "'Dead' is never used" filters/some.slnf
 }
 
+# What a filter leaves out may use what nobody inside uses. Each way to use a project has its turn here.
+# shellcheck disable=SC2016 # MSBuild reads the variables
+users_outside_a_filter() {
+  mkdir -p src/Far src/Mid build && filter() { printf '{ "solution": { "path": "all.%s", "projects": [ %s ] } }\n' "$sln" "$1" >some.slnf; }
+  printf 'namespace Lib;\n\npublic static class Shared\n{\n    public static int Two() => 2;\n}\n' >src/Lib/Shared.cs
+  project src/Far/Far.csproj '' '<ProjectReference Include="../Lib/Lib.csproj" />'
+  printf 'namespace Far;\n\npublic static class Away\n{\n    public static int Three() => Lib.Shared.Two();\n}\n' >src/Far/Away.cs
+  solution all src/App/App.csproj src/Lib/Lib.csproj src/Far/Far.csproj
+  filter '"src/App/App.csproj", "src/Lib/Lib.csproj"'
+  silent() { green some.slnf && { grep -q 'outside this filter use.*src/Lib/Lib.csproj' "$out" || fail "did not say who is used outside"; }; }
+  unclear() { want 2 "cannot tell. .*$1" some.slnf && want 0 'no issues' some.slnf --lint; }
+  silent
+  filter '"src/App/App.csproj"' && silent
+  want 1 "'Away' is never used" .
+  ! grep -q "'Shared'" "$out" || fail 'the whole solution sees the use'
+  # What nobody outside uses is judged as ever, and lint asks nobody.
+  dead src/App/Dead.cs App Dead && want 1 "App/Dead.cs:3.*'Dead' is never used" some.slnf && rm src/App/Dead.cs
+  style && want 1 'Calc.cs:5: \[lint\] IDE0044' some.slnf && lib 1
+  # Nobody outside sees what is private, except a library that takes a constructor.
+  printf 'namespace Lib;\n\npublic class Row\n{\n    private Row() { }\n\n    public Row(int one) => this.One = one;\n\n    public int One { get; }\n\n    private static int Hidden() => 1;\n\n    private class Inner;\n}\n' >src/Lib/Row.cs
+  want 1 "'Hidden' is never used" some.slnf && grep -q "'Inner'" "$out" && ! grep "'Row'\|'One'" "$out" && rm src/Lib/Row.cs
+  # Through one that is inside.
+  project src/Mid/Mid.csproj '' '<ProjectReference Include="../Lib/Lib.csproj" />' && project src/Far/Far.csproj '' '<ProjectReference Include="../Mid/Mid.csproj" />'
+  project src/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../Mid/Mid.csproj" />'
+  solution all src/App/App.csproj src/Lib/Lib.csproj src/Mid/Mid.csproj src/Far/Far.csproj && silent
+  project src/App/App.csproj '<OutputType>Exe</OutputType>' '<ProjectReference Include="../Lib/Lib.csproj" />'
+  solution all src/App/App.csproj src/Lib/Lib.csproj src/Far/Far.csproj
+  # By a file that it imports, by one above it, by a name in a property, by its assembly.
+  echo '<Project><ItemGroup><ProjectReference Include="$(MSBuildThisFileDirectory)../src/Lib/Lib.csproj" /></ItemGroup></Project>' >build/lib.props
+  echo '<Project Sdk="Microsoft.NET.Sdk"><Import Project="../../build/lib.props" /></Project>' >src/Far/Far.csproj && silent
+  echo '<Project Sdk="Microsoft.NET.Sdk"><Import Project="$(Somewhere)/lib.props" /></Project>' >src/Far/Far.csproj && unclear Somewhere
+  echo '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="$(Needed)" /></ItemGroup></Project>' >src/Far/Far.csproj && unclear Needed
+  project src/Far/Far.csproj '' '<ProjectReference Condition="false" Include="..\LIB\$(Nothing)lib.CSPROJ" />' && unclear Nothing
+  project src/Far/Far.csproj '' '<ProjectReference Condition="false" Include="$(Root)\LIB\lib.CSPROJ" />' && silent
+  project src/Far/Far.csproj '' '<Reference Include="Lib, Version=1.0.0.0" />' && silent
+  echo '<Project><ItemGroup><ProjectReference Include="../Lib/Lib.csproj" /></ItemGroup></Project>' >src/Far/Directory.Build.targets && project src/Far/Far.csproj '' && silent && rm src/Far/Directory.Build.targets
+  project src/Far/Far.csproj '' '<Reference Include="Lib"><HintPath>..\Lib\bin\Release\Lib.dll</HintPath></Reference>' && silent
+  # Nobody outside uses it any more. A comment is no use.
+  project src/Far/Far.csproj '' '<!-- <ProjectReference Include="../Lib/Lib.csproj" /> -->' && want 1 "'Shared' is never used" some.slnf
+  ! grep -q 'outside this filter' "$out" || fail 'nobody outside uses anything'
+  # In another language.
+  mkdir src/Fs && echo '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="../Lib/Lib.csproj" /></ItemGroup></Project>' >src/Fs/Fs.fsproj
+  solution all src/App/App.csproj src/Lib/Lib.csproj src/Far/Far.csproj src/Fs/Fs.fsproj && silent
+  solution all src/App/App.csproj src/Lib/Lib.csproj src/Far/Far.csproj
+  # A file of both.
+  for shared in '../Lib/Shared.cs' '../Lib/**/*.cs' '$(Root)/Lib/Shared.cs'; do
+    project src/Far/Far.csproj '' "<Compile Include=\"$shared\" />" && green some.slnf
+  done
+  dead src/Lib/Other.cs Lib Other && project src/Far/Far.csproj '' '<Compile Include="../Lib/Shared.cs" />' && want 1 "'Other' is never used" some.slnf
+}
+
 all="skipped_folder file_outside_root settings_outside_root solution_elsewhere project_left_out project_not_in_solution
 no_reference_assembly generator_edit generator_gives_nothing sees_a_moved_file sees_a_deleted_file
 sees_an_import two_questions failed_compile_keeps_no_log failed_build_keeps_no_log own_error_log analyzers_off links
@@ -1682,7 +1733,7 @@ switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file
 warning_that_msbuild_makes_an_error old_setting_that_makes_an_error killed_before_the_build_failed library_of_another_project name_with_an_ampersand
-rules_of_jetbrains sdk_step_that_warns_once usual_strict_settings_cost_nothing project_commented_out reference_to_nothing filter_in_another_folder"
+rules_of_jetbrains sdk_step_that_warns_once usual_strict_settings_cost_nothing project_commented_out reference_to_nothing filter_in_another_folder users_outside_a_filter"
 failed=0
 batch=()
 finish() {

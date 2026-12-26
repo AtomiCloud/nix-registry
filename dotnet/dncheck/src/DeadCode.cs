@@ -15,9 +15,15 @@ internal sealed class DeadCode
     private readonly Dictionary<string, HashSet<string>> implementations = new(StringComparer.Ordinal);
     private readonly List<Finding> findings = [];
 
-    private DeadCode(string pass, List<Sheet> sheets)
+    private readonly Users.Answer users;
+
+    // Nobody outside its own type can use what is looked at now.
+    private bool isPrivate;
+
+    private DeadCode(string pass, List<Sheet> sheets, Users.Answer users)
     {
         this.pass = pass;
+        this.users = users;
         this.sheets = sheets;
         this.Join();
         foreach (var (name, use) in sheets.SelectMany(s => s.Uses)) this.Add(name, (Use)use);
@@ -45,9 +51,10 @@ internal sealed class DeadCode
     }
 
     /// <param name="pass">The name of this look at the code: with or without its tests.</param>
-    public static List<Finding> Report(string pass, List<Sheet> sheets)
+    /// <param name="users">Who else uses this code.</param>
+    public static List<Finding> Report(string pass, List<Sheet> sheets, Users.Answer users)
     {
-        var report = new DeadCode(pass, sheets);
+        var report = new DeadCode(pass, sheets, users);
         foreach (var type in sheets.SelectMany(s => s.Types)) report.Check(type);
         foreach (var member in sheets.SelectMany(s => s.Inner)) report.CheckInner(member);
         return report.findings;
@@ -116,7 +123,7 @@ internal sealed class DeadCode
 
     private void Found(string rule, Place place, string message)
     {
-        if (place.File is null || this.IsDisabled(place, rule)) return;
+        if (place.File is null || this.users.Linked.Contains(place.File) || (!this.isPrivate && this.users.Used.Contains(place.File)) || this.IsDisabled(place, rule)) return;
         this.findings.Add(new Finding(this.pass, rule, place.File, place.Line, message));
     }
 
@@ -144,6 +151,7 @@ internal sealed class DeadCode
     private void Check(TypeSheet type)
     {
         var self = type.Self;
+        this.isPrivate = self.Is.HasFlag(Is.Private);
         if (self.Kind == Kind.Extension)
         {
             foreach (var member in type.Members) this.CheckMember(type, member);
@@ -176,6 +184,8 @@ internal sealed class DeadCode
     private void CheckMember(TypeSheet type, Member member)
     {
         if (member.Is.HasFlag(Is.Outside) || member.Is.HasFlag(Is.Entry)) return;
+        // A library can take a private constructor.
+        this.isPrivate = member.Is.HasFlag(Is.Private) && (member.Kind != Kind.Constructor || type.Self.Is.HasFlag(Is.Private));
         var scope = Scope(member);
         var isContract = this.viaInterface.Contains(this.Known(member.Id)) || member.Is.HasFlag(Is.Override);
         var isBase = this.implementations.ContainsKey(this.Known(member.Id));
@@ -276,6 +286,7 @@ internal sealed class DeadCode
     private void CheckInner(Member member)
     {
         var used = this.Of(member.Id);
+        this.isPrivate = true;
         if (member.Kind == Kind.LocalFunction)
         {
             if (used == Use.None)

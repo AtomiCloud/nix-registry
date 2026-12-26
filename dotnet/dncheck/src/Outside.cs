@@ -86,7 +86,7 @@ internal static class Outside
         var sheets = reached.Where(counts).Select(p => edited.TryGetValue(p, out var e) ? e.New : facts(p)).OfType<Sheet>().ToList();
         var files = sheets.SelectMany(Files).ToHashSet(StringComparer.Ordinal);
         sheets.AddRange(reached.SelectMany(inflow).Where(i => counts(i.Key) && !reached.Contains(i.Key)).Select(i => i.Value));
-        return (reached, [.. DeadCode.Report(pass, sheets).Where(f => files.Contains(f.File))]);
+        return (reached, [.. DeadCode.Report(pass, sheets, Users.Nobody).Where(f => files.Contains(f.File))]);
     }
 
     /// <summary>The projects whose findings the edit can change.</summary>

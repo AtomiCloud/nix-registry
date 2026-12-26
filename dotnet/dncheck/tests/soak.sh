@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # soak.sh <seed> <steps> <command that starts dncheck>: changes a solution at random, and after every step wants the same
 # answer, word for word, as a fresh copy of the same files gets. And a build of that copy must fail exactly when dncheck says so.
+# FILTER=1 also asks about some of the projects, with a solution filter: whatever that calls unused, the whole solution must call unused too.
 # KEEP=<new folder> keeps every step that went wrong, LOUD=1 prints every step.
 # shellcheck disable=SC2154 # setup.sh sets sdk, net and sln
 set -euo pipefail
@@ -48,6 +49,11 @@ describe() { # <project> [property]: its project file
   local about="${2:-}" items=""
   used_by "$1"
   [ -z "$uses" ] || items="<ProjectReference Include=\"../$uses/$uses.csproj\" />"
+  # shellcheck disable=SC2016 # MSBuild reads the variables
+  if [ -n "${FILTER:-}" ] && [ -n "$uses" ]; then
+    pick "../$uses/$uses.csproj" "..\\$uses\\$uses.csproj" '$(MSBuildThisFileDirectory)../'"$uses/$uses.csproj" '$(MSBuildProjectDirectory)/../'"$uses/$uses.csproj"
+    items="<ProjectReference Include=\"$one\" Condition=\"'\$(Nobody)' == ''\" />"
+  fi
   case "$1" in
   Core) about+="$two" ;;
   Util) about+='<ProduceReferenceAssembly>false</ProduceReferenceAssembly>' ;;
@@ -259,6 +265,16 @@ for step in $(seq "$steps"); do
     built=0
     for configuration in Release Debug; do (cd "$work/fresh" && dotnet build "all.$sln" -c "$configuration" -v quiet) >"$work/built" 2>&1 || built=3; done
     case "$code $built" in 'exit 3 3' | 'exit '[01]' 0') ;; *) same=no && { echo "dncheck says $code and dotnet build $built" && grep -m 3 error "$work/built"; } >"$work/why" || true ;; esac
+  fi
+  if [ -n "${FILTER:-}" ] && [ "$code" != 'exit 3' ]; then
+    some=""
+    for p in "${names[@]}"; do if is 2; then some+="${some:+, }\"src/$p/$p.csproj\""; fi; done
+    printf '{ "solution": { "path": "all.%s", "projects": [ %s ] } }\n' "$sln" "${some:-\"src/Core/Core.csproj\"}" >"$work/fresh/some.slnf"
+    asked=0
+    (cd "$work/fresh" && "${dncheck[@]}" some.slnf) >"$work/some" 2>&1 || asked=$?
+    grep '\[dead-code' "$work/some" | sort >"$work/some.dead" || true
+    did+="filter $some: $(wc -l <"$work/some.dead" | tr -d ' '); "
+    if [ $asked -gt 1 ] || grep -vxFf "$work/cold" "$work/some.dead" >"$work/more"; then same=no && { echo "with the filter $some, exit $asked:" && cat "$work/more" && tail -n 3 "$work/some"; } >"$work/why"; fi
   fi
   if [ $same = yes ]; then [ -z "${LOUD:-}" ] || echo "$step ✅ $code: $did"; else
     differ=$((differ + 1))

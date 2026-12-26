@@ -70,9 +70,16 @@ public static class Program
         if (options.Production.Find(glob => !facts.Exists(f => Matches(glob, f.Of))) is { } nothing) return Say($"❌ Could not check: --production '{nothing}' matches no project, so nothing would be checked for it.", Unchecked);
         bool IsTest(ILookup<string, string> project) => options.Production.Count > 0 ? !options.Production.Exists(glob => Matches(glob, project)) : project["test"].First().Equals("true", StringComparison.OrdinalIgnoreCase);
 
+        // A filter leaves projects out, and they may use what nobody here uses.
+        var built = facts.Select(f => f.Of["project"].First()).ToHashSet(StringComparer.Ordinal);
+        var outside = options.DeadCode && Whole(options.Solution) is { } whole ? Named(whole).Where(p => !built.Contains(p)).ToList() : [];
+        var users = Users.Of(outside, facts);
+        var isJudged = options.DeadCode && users.Unclear is null;
+        if (users.Projects.Count > 0) Console.Error.WriteLine($"ℹ️ Projects outside this filter use {users.Projects.Count} of these. Dead code there is only looked for in what is private; the whole solution shows the rest: {string.Join(", ", users.Projects.Take(5).Select(p => Shown(options.Root, p)))}{(users.Projects.Count > 5 ? " and others" : "")}");
+
         var findings = (options.Lint ? facts.SelectMany(f => f.Sheet.Lint) : [])
-            .Concat(options.DeadCode ? DeadCode.Report("dead-code/all", [.. facts.Select(f => f.Sheet)]) : [])
-            .Concat(options.DeadCode ? DeadCode.Report("dead-code/production", [.. facts.Where(f => !IsTest(f.Of)).Select(f => f.Sheet)]) : [])
+            .Concat(isJudged ? DeadCode.Report("dead-code/all", [.. facts.Select(f => f.Sheet)], users) : [])
+            .Concat(isJudged ? DeadCode.Report("dead-code/production", [.. facts.Where(f => !IsTest(f.Of)).Select(f => f.Sheet)], users) : [])
             .Select(f => f with { File = Shown(options.Root, f.File) }).Distinct()
             .OrderBy(f => f.Pass, StringComparer.Ordinal).ThenBy(f => f.File, StringComparer.Ordinal).ThenBy(f => f.Line).ThenBy(f => f.Rule, StringComparer.Ordinal).ThenBy(f => f.Message, StringComparer.Ordinal).ToList();
         if (options.Json is not null) File.WriteAllText(options.Json, JsonSerializer.Serialize(findings));
@@ -80,6 +87,7 @@ public static class Program
         foreach (var f in findings) text.AppendLine($"{f.File}:{f.Line}: [{f.Pass}] {f.Rule}: {f.Message}");
         if (isStrict) Console.Error.WriteLine("ℹ️ Everything is built from nothing here, each time. MSBuild itself makes errors of warnings (-warnaserror, MSBuildTreatWarningsAsErrors or WarningsAsErrors), and a step that has nothing to do does not repeat its warnings.");
         var of = $"{facts.Select(f => f.Of["project"].First()).Distinct().Count()} projects, SDK {facts[0].Of["sdk"].First()}, {string.Join(" and ", options.Configurations)}: ";
+        if (users.Unclear is not null) return Say($"{text}❌ Could not check for dead code: a project outside this filter may use what is here, and dncheck cannot tell. {users.Unclear}. Please check the whole solution, or only --lint.", Unchecked);
         return Say(text.Append(findings.Count == 0 ? $"✅ {of}no issues found" : $"❌ {of}{findings.Count} issue(s)").ToString(), findings.Count == 0 ? Clean : Found);
     }
 
@@ -178,13 +186,17 @@ public static class Program
     private static IEnumerable<string> Named(string? solution)
     {
         if (solution is null) return [];
-        static string At(string name, string from) => Path.GetFullPath(name.Replace('\\', Path.DirectorySeparatorChar), Path.GetDirectoryName(from)!);
         var (kind, text) = (Path.GetExtension(solution).ToLowerInvariant(), File.ReadAllText(solution));
         if (kind is not (".sln" or ".slnf")) text = WebUtility.HtmlDecode(Regex.Replace(text, "<!--.*?-->", "", RegexOptions.Singleline));
         // What a filter names lies where its solution says.
-        var from = kind == ".slnf" && Regex.Match(text, "\"path\"\\s*:\\s*\"([^\"]+)\"") is { Success: true } whole ? At(whole.Groups[1].Value, solution) : solution;
+        var from = Whole(solution) ?? solution;
         return Regex.Matches(text, "\"([^\"]+\\.\\w+proj)\"").Select(m => At(m.Groups[1].Value, from));
     }
+
+    // The solution that a filter takes a part of.
+    private static string? Whole(string? solution) => Path.GetExtension(solution)?.ToLowerInvariant() == ".slnf" && Regex.Match(File.ReadAllText(solution!), "\"path\"\\s*:\\s*\"([^\"]+)\"") is { Success: true } whole ? At(whole.Groups[1].Value, solution!) : null;
+
+    private static string At(string name, string from) => Path.GetFullPath(name.Replace('\\', Path.DirectorySeparatorChar), Path.GetDirectoryName(from)!);
 
     private static string Shown(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
 
