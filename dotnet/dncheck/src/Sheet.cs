@@ -49,6 +49,9 @@ internal enum Use
 
     /// <summary>On a type: our own code makes one with `new`.</summary>
     Made = 524288,
+
+    /// <summary>On a method that gives back a tuple: here somebody takes only parts of it, and those are named apart.</summary>
+    Parts = 262144,
 }
 
 /// <summary>What the rules need to know about a declaration.</summary>
@@ -127,6 +130,9 @@ internal sealed record Member(Kind Kind, string Id, string Name, Is Is, Place Pl
 {
     /// <summary>Of a property that is more than a field: `get`, and `set` or `init`.</summary>
     public List<Member> Accessors { get; init; } = [];
+
+    /// <summary>Of a method that gives back a tuple.</summary>
+    public List<Parameter> Parts { get; init; } = [];
 }
 
 /// <param name="Constructors">All of them, also those nobody wrote.</param>
@@ -147,7 +153,7 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
 
     // Counted up with every change of what is written and how, so that facts of another dncheck are made again and not misread.
     // One that does not know of this number takes it for the count of the texts, and then the file is too short for it.
-    private const int Format = 1_000_001;
+    private const int Format = 1_000_002;
 
     /// <summary>What is done with the first is done with the second. See <see cref="Flow"/>.</summary>
     public List<(string From, string To)> Flows { get; init; } = [];
@@ -214,6 +220,7 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
             All(m.Parameters, OfParameter);
             All(m.TypeParameters, OfParameter);
             All(m.Accessors, OfMember);
+            All(m.Parts, OfParameter);
         }
 
         All(this.Read, r =>
@@ -282,7 +289,7 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
         }
         Place At() => new(Maybe(), Number(), Number());
         Parameter OfParameter() => new(Text(), Text(), At());
-        Member OfMember() => new((Kind)from.ReadByte(), Text(), Text(), (Is)Number(), At(), Maybe(), All(OfParameter), All(OfParameter)) { Accessors = All(OfMember) };
+        Member OfMember() => new((Kind)from.ReadByte(), Text(), Text(), (Is)Number(), At(), Maybe(), All(OfParameter), All(OfParameter)) { Accessors = All(OfMember), Parts = All(OfParameter) };
 
         var read = All(() => (Text(), Text(), Text()));
         var flows = All(() => (Text(), Text()));
