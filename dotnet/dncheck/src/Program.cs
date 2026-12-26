@@ -23,7 +23,8 @@ public static class Program
             // An old answer must not pass for this one.
             if (options.Json is not null) File.Delete(options.Json);
             using var turn = Turn(options.Root);
-            return Check(options);
+            WaitForBuild(turn);
+            return Check(options, turn);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException)
         {
@@ -31,7 +32,7 @@ public static class Program
         }
     }
 
-    private static int Check(Options options)
+    private static int Check(Options options, FileStream turn)
     {
         var facts = new List<(ILookup<string, string> Of, Sheet Sheet)>();
         var isStrict = Inputs.IsStrict(Path.GetDirectoryName(options.Solution) ?? options.Root);
@@ -43,7 +44,7 @@ public static class Program
                 try
                 {
                     // Facts of something else are thrown away, and then MSBuild compiles again. A compiler that goes on running remembers libraries by their dates, so not by that one.
-                    var passed = Build(options, configuration, run.FullName, round > 1, isStrict);
+                    var passed = Build(options, configuration, run.FullName, round > 1, isStrict, turn);
                     var (found, others, refusal, strict) = Read(options, run, passed);
                     // A step with nothing to do gives no warning, so here all steps have to run, each time.
                     if (passed && strict && !isStrict)
@@ -150,7 +151,7 @@ public static class Program
         return (null, difference);
     }
 
-    private static bool Build(Options options, string configuration, string run, bool isAgain, bool isStrict)
+    private static bool Build(Options options, string configuration, string run, bool isAgain, bool isStrict, FileStream turn)
     {
         var start = new ProcessStartInfo(Dotnet()) { WorkingDirectory = options.Root, UseShellExecute = false };
         string[] arguments = ["build", .. options.Solution is { } solution ? new[] { solution } : [], "-c", configuration, "-nologo", "-tl:off", "-noConsoleLogger", "-logger:ConsoleLogger,Microsoft.Build;Verbosity=quiet;NoSummary", $"-p:DnCheckRun={run}", .. isAgain ? new[] { "-p:UseSharedCompilation=false" } : [], .. isStrict ? new[] { "--no-incremental" } : []];
@@ -160,6 +161,10 @@ public static class Program
         // Set by whoever started dncheck, and it may name another SDK.
         start.Environment.Remove("DOTNET_HOST_PATH");
         using var build = Process.Start(start) ?? throw new InvalidOperationException("dotnet did not start");
+        turn.SetLength(0);
+        turn.Position = 0;
+        turn.Write(Encoding.UTF8.GetBytes($"{build.Id} {DateTime.UtcNow.Ticks}"));
+        turn.Flush();
         build.WaitForExit();
         return build.ExitCode == 0;
     }
@@ -185,6 +190,28 @@ public static class Program
             }
         }
     }
+
+    // When only dncheck was killed, its build goes on without the lock. So the file of the lock says which build it is.
+    private static void WaitForBuild(FileStream turn)
+    {
+        using var reader = new StreamReader(turn, leaveOpen: true);
+        if (reader.ReadToEnd().Split(' ') is not [var id, var start] || !int.TryParse(id, out var number) || !long.TryParse(start, out var ticks)) return;
+        try
+        {
+            using var build = Process.GetProcessById(number);
+            // Another process can have the number by now.
+            if ((build.StartTime.ToUniversalTime() - new DateTime(ticks, DateTimeKind.Utc)).Duration() > TimeSpan.FromSeconds(5) || HasEnded(number)) return;
+            Console.Error.WriteLine($"⏳ A dncheck was stopped here, and its build goes on (process {number}). Waiting for it.");
+            while (!build.WaitForExit(200) && !HasEnded(number)) { }
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // It has ended.
+        }
+    }
+
+    // In many containers nobody takes note of the end of a process that has lost its parent. Linux then keeps it, as a zombie, and for .NET it still runs.
+    private static bool HasEnded(int process) => $"/proc/{process}/stat" is var file && File.Exists(file) && File.ReadAllText(file) is var stat && stat[(stat.LastIndexOf(')') + 1)..].StartsWith(" Z", StringComparison.Ordinal);
 
     /// <summary>Every project that a solution file names.</summary>
     private static IEnumerable<string> Named(string? solution)

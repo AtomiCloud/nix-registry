@@ -461,11 +461,31 @@ after_a_delete() {
 
 # Only dncheck dies; the build it started goes on.
 killed_with_a_build_running() {
-  project src/Lib/Lib.csproj '' '</ItemGroup><Target Name="Slow" BeforeTargets="CoreCompile"><Exec Command="sleep 4" /></Target><ItemGroup>'
+  project src/Lib/Lib.csproj '' '</ItemGroup><Target Name="Slow" BeforeTargets="CoreCompile"><WriteLinesToFile File="begun" Lines="begun" /><Exec Command="sleep 4" /></Target><ItemGroup>'
+  local left=600
   "${dncheck[@]}" . >"$out.killed" 2>&1 &
-  sleep 3 && kill -9 $! && ! wait $!
+  until [ -s src/Lib/begun ] || [ "$((left -= 1))" -eq 0 ]; do sleep 0.1; done
+  kill -9 $! && ! wait $!
   dead src/Lib/Dead.cs Lib Dead
   want 1 "'Dead' is never used" .
+  grep -q 'its build goes on (process [0-9]*). Waiting for it' "$out" || fail 'did not wait for the build'
+  want 1 "!goes on" .
+}
+
+# A build that has ended is not waited for: neither when nobody has taken note of its end, as in many containers, nor when another process has its number now.
+no_build_to_wait_for() {
+  local lock ticks holder
+  mkdir locks && export TMPDIR="$PWD/locks" TMP="$PWD/locks" TEMP="$PWD/locks"
+  green . --lint
+  lock="$(find locks -name 'dncheck-*.lock')" && ticks="$(cut -d' ' -f2 "$lock")"
+  echo "$$ $((ticks - 36000000000))" >"$lock"
+  want 0 '!goes on' . --lint
+  [ -r /proc/self/stat ] || return 0
+  bash -c 'sleep 0.1 & echo $! >ended && exec sleep 60' &
+  holder=$! && sleep 1
+  echo "$(cat ended) $(((62135596800 + $(date +%s)) * 10000000))" >"$lock"
+  want 0 '!goes on' . --lint
+  kill "$holder"
 }
 
 output_of_another_state() {
@@ -1754,7 +1774,7 @@ no_reference_assembly generator_edit generator_gives_nothing sees_a_moved_file s
 sees_an_import two_questions failed_compile_keeps_no_log failed_build_keeps_no_log own_error_log analyzers_off links
 link_cycle under_a_folder_named_obj resharper_restore extension_block glob_without_match environment same_size_same_time
 space_in_path docs_and_plain_build two_frameworks pack_on_build leaves_no_trace own_build_is_untouched using_order generated_code debug_only_code debug_only_in_a_project_file debug_asked_for_by_another_name debug_only_member fsharp_project old_json_is_removed the_cause_and_not_what_follows
-environment_in_a_response_file after_a_delete killed_with_a_build_running output_of_another_state warnings_as_errors other_rules_that_stop_a_build file_asked_for_by_an_item warnings_as_errors_in_own_obj same_project_name missing_sdk other_sdk bad_doc_comment
+environment_in_a_response_file after_a_delete killed_with_a_build_running no_build_to_wait_for output_of_another_state warnings_as_errors other_rules_that_stop_a_build file_asked_for_by_an_item warnings_as_errors_in_own_obj same_project_name missing_sdk other_sdk bad_doc_comment
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
@@ -1764,7 +1784,7 @@ linked_settings linked_code link_to_nothing package_files new_packages steps_by_
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file
 warning_that_msbuild_makes_an_error old_setting_that_makes_an_error killed_before_the_build_failed library_of_another_project name_with_an_ampersand
 rules_of_jetbrains sdk_step_that_warns_once usual_strict_settings_cost_nothing project_commented_out reference_to_nothing filter_in_another_folder users_outside_a_filter"
-failed=0
+failed=0 names=""
 batch=()
 finish() {
   local name
@@ -1772,7 +1792,7 @@ finish() {
     if [ "$(cat "$work/$name.code")" -eq 0 ]; then
       echo "✅ $name"
     else
-      failed=$((failed + 1))
+      failed=$((failed + 1)) names="$names $name"
       echo "❌ $name: $(grep '^FAILED' "$work/$name.log" || tail -n 1 "$work/$name.log")"
       [ -n "${QUIET:-}" ] || sed 's/^/     /' "$work/$name.log"
     fi
@@ -1794,5 +1814,9 @@ for name in ${ONLY:-$all}; do
 done
 wait
 finish
-[ "$failed" -eq 0 ] || { echo "❌ dncheck: $failed case(s) failed" && exit 1; }
+# Once more at the end: Nix shows only the last 25 lines of a build.
+[ "$failed" -eq 0 ] || {
+  for name in $names; do echo "--- $name" && tail -n 12 "$work/$name.log" | cut -c1-300; done
+  echo "❌ dncheck: $failed case(s) failed:$names" && exit 1
+}
 echo "✅ dncheck: every case passed"
