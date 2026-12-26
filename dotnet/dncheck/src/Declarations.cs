@@ -145,6 +145,8 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
 
     private Place At(ISymbol symbol) => symbol.Locations.FirstOrDefault(l => l.IsInSource && !isGenerated(l.SourceTree!.FilePath)) is { } place
         ? new(place.SourceTree!.FilePath, place.GetLineSpan().StartLinePosition.Line + 1, place.SourceSpan.Start)
+        : symbol.Locations.Where(l => l.IsInSource).Select(l => (l.SourceSpan.Start, Line: l.GetMappedLineSpan())).FirstOrDefault(l => l.Line.HasMappedPath && Web.IsPage(l.Line.Path)) is { Line.Path: { } page } written
+        ? new(page, written.Line.StartLinePosition.Line + 1, written.Start)
         : new(null, 0, 0);
 
     private Is About(ISymbol symbol)

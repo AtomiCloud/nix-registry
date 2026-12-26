@@ -155,6 +155,9 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
     // One that does not know of this number takes it for the count of the texts, and then the file is too short for it.
     private const int Format = 1_000_001;
 
+    /// <summary>All that the project's code is in, with the pages that the compiler only sees as generated code.</summary>
+    public IEnumerable<string> Files() => this.Read.Select(r => r.Path).Concat(this.Types.SelectMany(t => t.Members.Prepend(t.Self)).Concat(this.Inner).Select(m => m.Place.File).OfType<string>()).Distinct();
+
     /// <summary>How a library is told apart: by the number that the compiler gives each version.</summary>
     public const string Version = "version";
 
