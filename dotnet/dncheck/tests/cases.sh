@@ -1229,7 +1229,7 @@ made_from_settings() {
   mkdir settings && project settings/Settings.csproj '' '<FrameworkReference Include="Microsoft.AspNetCore.App" />'
   printf 'using Microsoft.Extensions.DependencyInjection;\nusing Microsoft.Extensions.Options;\n\nnamespace Settings;\n\npublic static class Registration\n{\n    public static OptionsBuilder<T> RegisterOption<T>(IServiceCollection services, string key) where T : class => services.AddOptions<T>().BindConfiguration(key);\n\n    public static void Tell<T>(string key) => Console.WriteLine(key);\n}\n' >settings/Settings.cs
   dotnet build settings -c Release -o packages -v quiet
-  sed -i 's|</Project>|<ItemGroup><Reference Include="Settings" HintPath="../../packages/Settings.dll" /></ItemGroup></Project>|' src/App/App.csproj
+  sed 's|</Project>|<ItemGroup><Reference Include="Settings" HintPath="../../packages/Settings.dll" /></ItemGroup></Project>|' src/App/App.csproj >app && cat app >src/App/App.csproj
   cat >src/App/Options.cs <<'EOF'
 using Microsoft.Extensions.Options;
 
