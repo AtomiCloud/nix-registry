@@ -61,7 +61,7 @@ internal sealed class DeadCode
         return report.findings;
     }
 
-    // A file that two projects share declares one thing, under two names.
+    // A file that two projects share declares one thing, under two names. So does an `_Imports.razor` for each page.
     private void Join()
     {
         var places = new Dictionary<(string, int, Kind), string>();

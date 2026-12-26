@@ -2058,6 +2058,21 @@ filter_and_pages() {
   ! grep 'Box.razor' "$out" || fail 'the filter does not name its project'
 }
 
+# Every page gets what an import file injects. One that uses it is enough.
+injected_by_an_import_file() {
+  mkdir -p src/Pages/Views
+  printf '<Project Sdk="Microsoft.NET.Sdk.Razor"><PropertyGroup><AddRazorSupportForMvc>true</AddRazorSupportForMvc></PropertyGroup><ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup></Project>\n' >src/Pages/Pages.csproj
+  printf '@inject TimeProvider Clock\n@inject IServiceProvider DeadInImports\n' >src/Pages/_Imports.razor
+  printf '<b>@this.Clock.GetUtcNow()</b>\n' >src/Pages/One.razor && printf '<b>two</b>\n' >src/Pages/Two.razor
+  printf '@inject TimeProvider Watch\n@inject IServiceProvider DeadInViews\n' >src/Pages/Views/_ViewImports.cshtml
+  printf '<b>@this.Watch.GetUtcNow()</b>\n' >src/Pages/Views/Three.cshtml && printf '<b>four</b>\n' >src/Pages/Views/Four.cshtml
+  solution all src/App/App.csproj src/Lib/Lib.csproj src/Pages/Pages.csproj
+  want 1 "_Imports.razor:2: .*'DeadInImports'" . --dead-code
+  grep -q "_ViewImports.cshtml:2: .*'DeadInViews'" "$out" || fail 'nobody uses these'
+  ! grep "'Clock'\|'Watch'" "$out" || fail 'one page uses it'
+  [ "$(grep -c 'dead-code/all' "$out")" -eq 2 ] || fail 'each of them once'
+}
+
 filter_in_another_folder() {
   mkdir filters && printf '{ "solution": { "path": "..\\\\all.%s", "projects": [ "src\\\\App\\\\App.csproj", "src\\\\Lib\\\\Lib.csproj" ] } }\n' "$sln" >filters/some.slnf
   green filters/some.slnf
@@ -2155,7 +2170,7 @@ environment_in_a_response_file after_a_delete killed_with_a_build_running no_bui
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
-file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on seen_as_something_else compared_records tuple_parts facts_of_another_dncheck inside_own_code filter_and_pages
+file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on seen_as_something_else compared_records tuple_parts facts_of_another_dncheck inside_own_code filter_and_pages injected_by_an_import_file
 switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file
