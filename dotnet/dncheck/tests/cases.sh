@@ -905,6 +905,23 @@ public static class Used
 }
 EOF
   lib 'Used.Run()' && only_dead src/Lib/Used.cs
+
+}
+# After an update the facts of the old one lie there, and in Nix every file is from 1970.
+facts_of_another_dncheck() {
+  dead src/Lib/B.cs Lib B && want 1 "'B' is never used" . --dead-code && cp "$out" before
+  find src -name '*.dncheck' >facts && [ -s facts ] || fail 'there are no facts'
+  while read -r one; do tail -c +5 "$one" >other && cat other >"$one"; done <facts
+  want 1 "'B' is never used" . --dead-code && diff before "$out"
+}
+
+# JetBrains only sees what `var (a, _) = M()` leaves out.
+tuple_parts() {
+  printf 'namespace Lib;\n\npublic static class Pairs\n{\n    public static (int A, int DeadPart) ByName() => (1, 2);\n\n    public static (int, int B) ByNumber() => (1, 2);\n\n    public static async Task<(int A, int DeadLater)> Later()\n    {\n        await Task.Yield();\n        return (1, 2);\n    }\n\n    public static Task<(int A, int B)> Kept() => Task.FromResult((1, 2));\n\n    public static (int A, int B) Chained() => ByNumber() is { B: 2 } same ? same : (1, 2);\n}\n' >src/Lib/Pairs.cs
+  printf 'using Lib;\n\nnamespace App;\n\npublic static class Program\n{\n    public static async Task<int> Main()\n    {\n        var (a, _) = await Pairs.Later();\n        var all = await Task.WhenAll(Pairs.Kept());\n        return Pairs.ByName().A + Pairs.ByNumber().Item1 + a + all[0].A + (await Pairs.Later().ConfigureAwait(false)).A + Pairs.Chained().Item1 + Pairs.Chained().B + Calc.One();\n    }\n}\n' >src/App/Program.cs
+  want 1 "'DeadPart', is never read" . --dead-code
+  grep -q "'DeadLater', is never read" "$out" || fail 'after await'
+  [ "$(grep -c 'dead-code/all' "$out")" -eq 2 ] || fail 'only those two are dead'
 }
 
 # In the assembly of another project nothing says at once that nobody wrote a member.
@@ -2009,7 +2026,7 @@ environment_in_a_response_file after_a_delete killed_with_a_build_running no_bui
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
-file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on compared_records
+file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on compared_records tuple_parts facts_of_another_dncheck
 switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file

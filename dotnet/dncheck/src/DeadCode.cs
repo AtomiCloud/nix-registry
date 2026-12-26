@@ -73,12 +73,12 @@ internal sealed class DeadCode
         }
     }
 
-    // A parameter belongs to its method, `method#p0`, and what is said of all private constructors to their type.
+    // A parameter belongs to its method, `method#p0`, as does a part of what it returns, and what is said of all private constructors to their type.
     private string Known(string name)
     {
         if (this.same.Count == 0) return name;
         var end = name.IndexOf('#', name.IndexOf('|') + 1);
-        while (end >= 0 && end + 1 < name.Length && name[end + 1] is not ('p' or 't')) end = name.IndexOf('#', end + 1);
+        while (end >= 0 && end + 1 < name.Length && name[end + 1] is not ('p' or 't' or 'r')) end = name.IndexOf('#', end + 1);
         return this.same.TryGetValue(name, out var first) ? first
             : end > 0 && this.same.TryGetValue(name[..end], out var owner) ? owner + name[end..]
             : name;
@@ -220,6 +220,7 @@ internal sealed class DeadCode
                 }
                 if (!isBase && member.Kind == Kind.Method && ReturnIgnored(member, used))
                     this.Found($"UnusedMethodReturnValue.{scope}", member.Place, $"Return value of '{member.Name}' is never used");
+                this.CheckParts(member);
                 this.CheckParameters(member, scope);
                 this.CheckTypeParameters(member);
                 break;
@@ -275,6 +276,15 @@ internal sealed class DeadCode
             this.Found($"UnusedMember.{Scope(accessor)}", accessor.Place, $"Accessor '{property.Name}.{accessor.Name}' is never used");
     }
 
+    // Every call takes the tuple apart, and none takes this part.
+    private void CheckParts(Member method)
+    {
+        var bodies = this.Bodies(method.Id).ToList();
+        if (!bodies.Exists(b => this.Has(b, Use.Parts)) || bodies.Exists(b => this.Has(b, Use.ResultUsed | Use.Subscribe))) return;
+        foreach (var (part, number) in method.Parts.Select((p, i) => (p, i)).Where(p => bodies.TrueForAll(b => this.Of(Names.Part(b, p.i)) == Use.None)))
+            this.Found("UnusedTupleComponentInReturnValue", part.Place, $"Part {number + 1} of what '{method.Name}' returns, '{part.Name}', is never read");
+    }
+
     private void CheckParameters(Member method, string scope)
     {
         // Given to somebody as a delegate, and that says which parameters there are.
@@ -323,6 +333,6 @@ internal sealed class DeadCode
     private static string Scope(Member member) => member.Is.HasFlag(Is.Private) ? "Local" : "Global";
 
     private static bool ReturnIgnored(Member method, Use used) =>
-        method.Is.HasFlag(Is.ReturnsValue) && (used & Use.Call) != 0 && (used & Use.ResultUsed) == 0
+        method.Is.HasFlag(Is.ReturnsValue) && (used & Use.Call) != 0 && (used & (Use.ResultUsed | Use.Parts)) == 0
         && ((used & Use.AwaitDiscarded) == 0 || method.Is.HasFlag(Is.Async));
 }

@@ -618,6 +618,11 @@ internal sealed class Usage
             if (info.Symbol is ILocalSymbol { IsRef: true } or IFieldSymbol { RefKind: not RefKind.None } && (use & Use.Write) != 0) use |= Use.Read;
             if (IsNameOf(node)) use = Use.Mention | Use.Named;
             else if (info.Symbol is IMethodSymbol && Unwrap(node) is var given && (given.Parent as InvocationExpressionSyntax)?.Expression != given) use |= Use.Subscribe;
+            if ((use & Use.ResultUsed) != 0 && info.Symbol is IMethodSymbol giving && Names.Tuple(giving.OriginalDefinition) is not null && this.names.Of(Canonical(giving)) is { } name && this.PartsTaken(node) is { } parts)
+            {
+                use = (use & ~Use.ResultUsed) | Use.Parts;
+                foreach (var part in parts) this.usage.Add(Names.Part(name, part), Use.Read);
+            }
             if (info.Symbol is { } symbol) this.Record(symbol, use);
             else foreach (var candidate in info.CandidateSymbols) this.Record(candidate, use | Use.Read | Use.ResultUsed | Use.Create);
         }
@@ -625,6 +630,29 @@ internal sealed class Usage
         // `new Row { Total = 1 }`, `row with { Total = 1 }`, or its own constructor.
         private bool IsInMaking(SimpleNameSyntax node) =>
             Unwrap(node).Parent is AssignmentExpressionSyntax { Parent: InitializerExpressionSyntax } or NameEqualsSyntax || this.model.GetEnclosingSymbol(node.SpanStart) is IMethodSymbol { MethodKind: MethodKind.Constructor };
+
+        // `var (a, _) = M();` and `M().A` take one part each. Null where a call takes the tuple as it is.
+        private IEnumerable<int>? PartsTaken(SimpleNameSyntax node)
+        {
+            var whole = Unwrap(node);
+            if (whole.Parent is not InvocationExpressionSyntax call || call.Expression != whole) return null;
+            SyntaxNode at = call;
+            while (true)
+            {
+                if (at.Parent is ParenthesizedExpressionSyntax or AwaitExpressionSyntax) at = at.Parent;
+                else if (at.Parent is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ConfigureAwait", Parent: InvocationExpressionSyntax waited }) at = waited;
+                else break;
+            }
+            return at.Parent switch
+            {
+                MemberAccessExpressionSyntax one when this.model.GetSymbolInfo(one).Symbol is IFieldSymbol { CorrespondingTupleField.Name: ['I', 't', 'e', 'm', .. var number] } => [int.Parse(number, System.Globalization.CultureInfo.InvariantCulture) - 1],
+                AssignmentExpressionSyntax { Parent: ExpressionStatementSyntax, Left: DeclarationExpressionSyntax { Designation: ParenthesizedVariableDesignationSyntax several } } => Kept(several.Variables, v => v is DiscardDesignationSyntax),
+                AssignmentExpressionSyntax { Parent: ExpressionStatementSyntax, Left: TupleExpressionSyntax several } => Kept(several.Arguments, a => a.Expression is DeclarationExpressionSyntax { Designation: DiscardDesignationSyntax } || this.model.GetSymbolInfo(a.Expression).Symbol is IDiscardSymbol),
+                _ => null,
+            };
+        }
+
+        private static List<int> Kept<T>(IEnumerable<T> parts, Predicate<T> isDropped) => [.. parts.Select((p, i) => (p, i)).Where(p => !isDropped(p.p)).Select(p => p.i)];
 
         private static AnonymousFunctionExpressionSyntax? Lambda(ParameterSyntax parameter) =>
             parameter.Parent as LambdaExpressionSyntax ?? (parameter.Parent as ParameterListSyntax)?.Parent as AnonymousFunctionExpressionSyntax;

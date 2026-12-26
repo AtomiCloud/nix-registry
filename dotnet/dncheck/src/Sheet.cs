@@ -49,6 +49,9 @@ internal enum Use
 
     /// <summary>On a type: our own code makes one with `new`.</summary>
     Made = 524288,
+
+    /// <summary>On a method that gives back a tuple: here somebody takes only parts of it, and those are named apart.</summary>
+    Parts = 262144,
 }
 
 /// <summary>What the rules need to know about a declaration.</summary>
@@ -127,6 +130,9 @@ internal sealed record Member(Kind Kind, string Id, string Name, Is Is, Place Pl
 {
     /// <summary>Of a property that is more than a field: `get`, and `set` or `init`.</summary>
     public List<Member> Accessors { get; init; } = [];
+
+    /// <summary>Of a method that gives back a tuple.</summary>
+    public List<Parameter> Parts { get; init; } = [];
 }
 
 /// <param name="Constructors">All of them, also those nobody wrote.</param>
@@ -145,6 +151,10 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
     /// <summary>What the compiler read: a source by its checksum, a library by its version, and a file that a comment includes.</summary>
     public List<(string How, string Path, string Sum)> Read { get; init; } = [];
 
+    // Counted up with every change of what is written and how, so that facts of another dncheck are made again and not misread.
+    // One that does not know of this number takes it for the count of the texts, and then the file is too short for it.
+    private const int Format = 1_000_001;
+
     /// <summary>How a library is told apart: by the number that the compiler gives each version.</summary>
     public const string Version = "version";
 
@@ -159,6 +169,7 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
         using var all = new MemoryStream();
         using (var to = new BinaryWriter(all, Encoding.UTF8))
         {
+            to.Write(Format);
             to.Write(texts.Count);
             foreach (var text in texts.OrderBy(t => t.Value)) to.Write(text.Key);
             to.Write(body.GetBuffer(), 0, (int)body.Length);
@@ -206,6 +217,7 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
             All(m.Parameters, OfParameter);
             All(m.TypeParameters, OfParameter);
             All(m.Accessors, OfMember);
+            All(m.Parts, OfParameter);
         }
 
         All(this.Read, r =>
@@ -254,6 +266,7 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
     public static Sheet Load(Stream facts)
     {
         using var from = new BinaryReader(facts);
+        if (from.ReadInt32() != Format) throw new InvalidDataException("another dncheck has written these facts");
         var texts = new string[from.ReadInt32()];
         for (var i = 0; i < texts.Length; i++) texts[i] = from.ReadString();
 
@@ -268,7 +281,7 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
         }
         Place At() => new(Maybe(), Number(), Number());
         Parameter OfParameter() => new(Text(), Text(), At());
-        Member OfMember() => new((Kind)from.ReadByte(), Text(), Text(), (Is)Number(), At(), Maybe(), All(OfParameter), All(OfParameter)) { Accessors = All(OfMember) };
+        Member OfMember() => new((Kind)from.ReadByte(), Text(), Text(), (Is)Number(), At(), Maybe(), All(OfParameter), All(OfParameter)) { Accessors = All(OfMember), Parts = All(OfParameter) };
 
         var read = All(() => (Text(), Text(), Text()));
         return new Sheet(

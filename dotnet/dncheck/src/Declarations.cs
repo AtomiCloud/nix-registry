@@ -129,7 +129,10 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
                 var body = method.PartialImplementationPart ?? method;
                 if (body is { IsAbstract: false, IsExtern: false, IsPartialDefinition: false, DeclaringSyntaxReferences.Length: > 0 }) about |= Is.Body;
                 if (!ReferenceEquals(body, method)) about |= Is.Partial;
-                return new(kind.Value, id, method.Name, about | Overriding(method.OverriddenMethod), place, this.Name(method.OverriddenMethod), this.Parameters(body.Parameters), this.Parameters(method.TypeParameters));
+                return new(kind.Value, id, method.Name, about | Overriding(method.OverriddenMethod), place, this.Name(method.OverriddenMethod), this.Parameters(body.Parameters), this.Parameters(method.TypeParameters))
+                {
+                    Parts = method.MethodKind == MethodKind.Ordinary && Names.Tuple(method) is { } tuple ? [.. tuple.TupleElements.Select((e, i) => new Parameter(Names.Part(id, i), e.Name, this.At(e)))] : [],
+                };
             default: return null;
         }
     }
