@@ -1181,7 +1181,7 @@ EOF
 }
 # Generic code of ours says what happens, and its callers to what. They can be in different projects.
 inside_own_code() {
-  cp "$here/library/Inside.cs" src/Lib/Used.cs && lib 'Used.Run()' && only_dead src/Lib/Used.cs
+  cat "$here/library/Inside.cs" >src/Lib/Used.cs && lib 'Used.Run()' && only_dead src/Lib/Used.cs
   mkdir src/Rows && project src/Rows/Rows.csproj '' && project src/Lib/Lib.csproj '' '<ProjectReference Include="../Rows/Rows.csproj" />' && solution all src/App/App.csproj src/Lib/Lib.csproj src/Rows/Rows.csproj
   { echo 'namespace Lib;' && grep -E '^public (class [A-Za-z]+ (: WithId )?\{|record (Same|Equaled|Text|Untold)|enum)' src/Lib/Used.cs; } >src/Rows/Rows.cs
   grep -vE '^public (class [A-Za-z]+ (: WithId )?\{|record (Same|Equaled|Text|Untold)|enum)' src/Lib/Used.cs >other && cat other >src/Lib/Used.cs
