@@ -52,10 +52,13 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
         if (!this.seen.TryGetValue((what, from), out var types)) this.seen[(what, from)] = types = new(SymbolEqualityComparer.Default);
         if (!types.Add(type)) return;
         // Behind it can stand another type, see Widen.
-        if (from is null && type is INamedTypeSymbol { TypeKind: TypeKind.Interface or TypeKind.Class, IsSealed: false } && names.IsOurs(type) && Flow.OfValues.Contains(what) && this.Plain(type) is { } open) this.Mark(open, what, null);
+        if (from is null && type is INamedTypeSymbol { TypeKind: TypeKind.Interface or TypeKind.Class, IsSealed: false } && names.IsOurs(type) && (what == Flow.Real || Flow.OfValues.Contains(what)) && this.Plain(type) is { } open) this.Mark(open, what, null);
         switch (what)
         {
             case Flow.Shown: this.Shown(type, from); break;
+            case Flow.Real when Reach.Element(type) is { } element: this.Follow(Flow.Real, element, from); break;
+            case Flow.Real: this.Shown(type, from); break;
+            case Flow.Fields: foreach (var field in type.GetMembers().Where(m => m is IFieldSymbol { DeclaredAccessibility: Accessibility.Public } && names.IsOurs(m))) this.Read(field, from); break;
             case Flow.Printed: this.Printed(type, from); break;
             case Flow.Compared: this.Compared(type, from); break;
             case Flow.Passed: this.Passed(type, from); break;
@@ -76,7 +79,8 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
     {
         if (value is null) return;
         // A parameter that its method puts away. What the method itself does with it is known.
-        if (this.Given(value) is { } parameter && Reach.IsObject(parameter)) this.At(Flow.Passed, value);
+        if (value.Parent is EqualsValueClauseSyntax or AssignmentExpressionSyntax or ReturnStatementSyntax or ArrowExpressionClauseSyntax or YieldStatementSyntax or ArgumentSyntax or InitializerExpressionSyntax or ExpressionElementSyntax or ConditionalExpressionSyntax or SwitchExpressionArmSyntax or BinaryExpressionSyntax or AnonymousFunctionExpressionSyntax
+            && this.Given(value) is { } parameter && Reach.IsObject(parameter)) this.At(Flow.Passed, value);
         var info = model.GetTypeInfo(value);
         if (info.ConvertedType is INamedTypeSymbol { DelegateInvokeMethod: { } asked } && value is not AnonymousFunctionExpressionSyntax && model.GetSymbolInfo(value).Symbol is IMethodSymbol given) this.Widen(given.ReturnType, asked.ReturnType);
         else this.Widen(info.Type, info.ConvertedType);
@@ -91,8 +95,17 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
         {
             // Of a `CountStore<Order>` as an `IStore<Order>` everybody still knows what is in it.
             var inside = one is INamedTypeSymbol named ? named.TypeArguments.SelectMany(this.Ours).ToList() : [];
-            if (inside.Count == 0 || inside.Exists(i => lost.Contains(i, SymbolEqualityComparer.Default))) this.Widen(one, this.Ours(to).Where(w => model.Compilation.HasImplicitConversion(one, w)).Select(this.Name).OfType<string>().ToList());
+            if (inside.Count == 0 || inside.Exists(i => lost.Contains(i, SymbolEqualityComparer.Default))) this.Widen(one, this.Ours(to).Where(w => model.Compilation.HasImplicitConversion(one, w)).SelectMany(AsWritten).Select(this.Name).OfType<string>().ToList());
         }
+    }
+
+    // In the class itself, `this` is an `Entity<TId>` and not an `Entity<int>`.
+    private static IEnumerable<ITypeSymbol> AsWritten(ITypeSymbol type) => type is INamedTypeSymbol { IsGenericType: true, OriginalDefinition: var written } && !SymbolEqualityComparer.Default.Equals(type, written) ? [type, written] : [type];
+
+    /// <summary>A member of an interface that maybe nobody of ours implements, because a library does.</summary>
+    public void Unseen(IMethodSymbol declared)
+    {
+        foreach (var name in declared.Parameters.Where(IsOpen).Select(names.Of).OfType<string>()) usage.Add(Flow.Mark(name, Flow.Unseen), Use.Read);
     }
 
     private void Widen(ITypeSymbol one, List<string> wider)
@@ -269,6 +282,7 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
     /// <summary>`class OrderStore : Store&lt;Order>`, and `class JsonStore&lt;T> : IStore&lt;T>`, which does something for all who only know the interface.</summary>
     public void Inherits(INamedTypeSymbol type)
     {
+        this.StandsFor(type);
         foreach (var (of, bound) in type.BaseType is { } parent ? Pairs(parent) : [])
         {
             this.Bind(of, bound, null);
@@ -278,6 +292,33 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
         {
             if (bound is ITypeParameterSymbol && names.Of(bound) is { } own && names.Of(of) is { } above) usage.Leads(own, above);
         }
+    }
+
+    // Who only knows the interface or the base class may still make one, or look at all that it really holds.
+    private void StandsFor(INamedTypeSymbol type)
+    {
+        if (type is not { TypeKind: TypeKind.Class or TypeKind.Struct, IsAbstract: false, IsStatic: false } || names.Of(type) is not { } self) return;
+        var above = type.AllInterfaces.ToList();
+        for (var t = type.BaseType; t is not null; t = t.BaseType) above.Add(t);
+        var shows = above.Exists(names.IsOurs) && above.Prepend(type).Any(t => t.TypeKind != TypeKind.Interface && names.IsOurs(t) && t.GetMembers().OfType<IPropertySymbol>().Any(IsShown)) ? this.Name(type) : null;
+        foreach (var name in above.Where(names.IsOurs).SelectMany(AsWritten).Select(this.Plain).OfType<string>())
+        {
+            if (shows is not null) usage.Leads(Flow.Mark(name, Flow.Real), Flow.Mark(shows, Flow.Real));
+            foreach (var constructor in type.InstanceConstructors)
+            {
+                var how = Flow.Mark(name, Flow.HeirIsBuilt(constructor.Parameters.IsEmpty ? 1 : 2));
+                usage.Leads(how, self);
+                if (names.Of(constructor) is { } one) usage.Leads(how, one);
+            }
+        }
+    }
+
+    /// <summary>`(IPlugin)Activator.CreateInstance(type)`: which one is made only shows when the program runs.</summary>
+    /// <param name="marks">1 the constructor without parameters, 2 the others.</param>
+    public void MakesHeir(ITypeSymbol? type, int marks)
+    {
+        if (type is null || (type is ITypeParameterSymbol ? names.Of(type) is { } open ? Flow.Bound(open) : null : names.IsOurs(type) ? this.Plain(type) : null) is not { } name) return;
+        foreach (var mark in new[] { 1, 2 }.Where(m => (marks & m) != 0)) usage.Add(Flow.Mark(name, Flow.HeirIsBuilt(mark)), Use.Read);
     }
 
     /// <summary>`Load&lt;Order>(text)`: what a framework does with the type parameter as such.</summary>

@@ -905,6 +905,40 @@ public abstract class Entity { public void Save() => Bus.Publish(this); }
 
 public class Row : Entity { public int OfRow { get; set; } }
 
+public abstract class Envelope { protected Envelope(object body) => Bus.Publish(body); }
+
+public abstract class Box<T> { protected Box(T body) => Bus.Publish(body); }
+
+public class ToBase { public int OfToBase { get; set; } }
+
+public class ToPrimary { public int OfToPrimary { get; set; } }
+
+public class ToBox { public int OfToBox { get; set; } }
+
+public class First : Envelope { public First(ToBase row) : base(row) { } }
+
+public class Second(ToPrimary row) : Envelope(row);
+
+public class Third(ToBox row) : Box<ToBox>(row);
+
+public delegate void Act(object one);
+
+public class ToDelegate { public int OfToDelegate { get; set; } }
+
+public interface IApi { void Send(object one); }
+
+public class ToApi { public int OfToApi { get; set; } }
+
+public interface IQuiet { bool Has(object? one); }
+
+public class Quiet : IQuiet { public bool Has(object? one) => one is not null; }
+
+public class ToQuiet { public int DeadInQuiet { get; set; } }
+
+public abstract class Stored<TId> { public TId? Id { get; set; } public void Store() => Bus.Publish(this); }
+
+public class StoredRow : Stored<int> { public int OfStoredRow { get; set; } }
+
 public class Shape { public int Corners { get; set; } }
 
 public class Square : Shape { public int DeadInSquare { get; set; } }
@@ -973,6 +1007,15 @@ public static class Used
         Bus.Publish(group());
         Bus.Publish(Rows.Read<List<Casted>>("")!.Cast<object>().ToList());
         Rows.Read<Row>("")!.Save();
+        Console.WriteLine(new First(Rows.Read<ToBase>("")!).ToString() + new Second(Rows.Read<ToPrimary>("")!) + new Third(Rows.Read<ToBox>("")!));
+        Act act = one => Bus.Publish(one);
+        act(Rows.Read<ToDelegate>("")!);
+        Rows.Read<IApi>("")!.Send(Rows.Read<ToApi>("")!);
+        IQuiet quiet = new Quiet();
+        Console.WriteLine(quiet.Has(Rows.Read<ToQuiet>("")));
+        var stored = Rows.Read<StoredRow>("")!;
+        stored.Store();
+        Console.WriteLine(stored.Id);
         // Nobody hands on a Shape.
         Shape shape = Rows.Read<Square>("")!;
         Console.WriteLine(shape.Corners);
@@ -1171,6 +1214,103 @@ EOF
   printf '{ "solution": { "path": "all.%s", "projects": [ "src/App/App.csproj", "src/Lib/Lib.csproj" ] } }\n' "$sln" >some.slnf
   want 1 'dead-code/all' some.slnf --dead-code
   grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort | diff before - || fail 'the filter changes nothing for them'
+}
+
+# Classes that the program itself looks for, makes, and writes as JSON by what they really are.
+found_by_reflection() {
+  package Handlers && project src/Lib/Lib.csproj '' '<FrameworkReference Include="Microsoft.AspNetCore.App" /><Reference Include="Handlers" HintPath="../../packages/Handlers.dll" />'
+  cat >src/Lib/Used.cs <<'EOF'
+using System.Reflection;
+using System.Text.Json.Serialization;
+using Handlers;
+using Microsoft.AspNetCore.Mvc;
+
+namespace Lib;
+
+public interface IFault { string Id { get; } }
+
+public class NotFound : IFault
+{
+    public NotFound() { }
+
+    public NotFound(string name) => this.Name = name;
+
+    public string Id => "not_found";
+
+    public string Name { get; } = "";
+
+    [JsonIgnore]
+    public string DeadIgnored { get; } = "";
+}
+
+public class Expired : IFault
+{
+    public Expired() { }
+
+    public Expired(int days) => this.Days = days;
+
+    public string Id => "expired";
+
+    public int Days { get; }
+}
+
+public interface IOther { int Weigh(); }
+
+public class Other(int weight) : IOther
+{
+    public Other() : this(1) { }
+
+    public int Weigh() => weight;
+
+    public string DeadInOther { get; } = "";
+}
+
+public interface IPlugin { int Load(); }
+
+public class Plugin : IPlugin { public int Load() => 1; }
+
+public class Schema { public int Depth { get; set; } }
+
+public static class Caches
+{
+    public const string Main = "main";
+
+    public static readonly string Side = "side";
+}
+
+public static class Names
+{
+    public const string First = "first";
+
+    public const string DeadSecond = "second";
+}
+
+public static class Shelves { public const string DeadShelf = "shelf"; }
+
+public static class Used
+{
+    private static readonly IEnumerable<Type> Types = Assembly.GetExecutingAssembly().GetTypes().Where(t => t.IsClass);
+
+    public static int Run()
+    {
+        var faults = Types.Where(t => t.IsAssignableTo(typeof(IFault))).Select(t => (IFault)Activator.CreateInstance(t)!).Select(f => f.Id).ToList();
+        var plugins = Types.Where(t => t.IsAssignableTo(typeof(IPlugin))).Select(Activator.CreateInstance).OfType<IPlugin>().Sum(p => p.Load());
+        IFault fault = faults.Count > 1 ? new NotFound("a") : new Expired(1);
+        var details = new ProblemDetails();
+        details.Extensions["data"] = fault;
+        var schema = new Schema { Depth = 1 };
+        Rows.Read("", schema.GetType());
+        IOther other = new Other(2);
+        var names = typeof(Caches).GetFields().Select(f => f.GetValue(null)).ToList();
+        var first = typeof(Names).GetField("First")!.GetValue(null);
+        return names.Count + plugins + other.Weigh() + typeof(Shelves).Name.Length + (first is null ? 1 : 2) + details.Extensions.Count;
+    }
+}
+EOF
+  # The constructor without parameters of Other has no name of its own.
+  lib 'Used.Run()' && want 1 'dead-code/all' . --dead-code
+  grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort >"$out.found"
+  printf 'DeadIgnored\nDeadInOther\nDeadSecond\nDeadShelf\nOther\n' | diff - "$out.found" || fail 'these are dead, and no others'
 }
 
 # After an update the facts of the old one lie there, and in Nix every file is from 1970.
@@ -2324,7 +2464,7 @@ environment_in_a_response_file after_a_delete killed_with_a_build_running no_bui
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
-file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on seen_as_something_else compared_records tuple_parts facts_of_another_dncheck inside_own_code made_through_own_code filter_and_pages injected_by_an_import_file
+file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on seen_as_something_else compared_records tuple_parts facts_of_another_dncheck inside_own_code made_through_own_code found_by_reflection filter_and_pages injected_by_an_import_file
 switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file

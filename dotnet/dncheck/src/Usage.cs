@@ -361,12 +361,14 @@ internal sealed class Usage
 
         public override void VisitConstructorInitializer(ConstructorInitializerSyntax node)
         {
+            if (this.model.GetSymbolInfo(node).Symbol is IMethodSymbol above) this.reach.Handed(above, node);
             this.Record(this.model.GetSymbolInfo(node).Symbol, Use.Call | Use.ResultUsed);
             base.VisitConstructorInitializer(node);
         }
 
         public override void VisitPrimaryConstructorBaseType(PrimaryConstructorBaseTypeSyntax node)
         {
+            if (this.model.GetSymbolInfo(node).Symbol is IMethodSymbol above) this.reach.Handed(above, node);
             this.Record(this.model.GetSymbolInfo(node).Symbol, Use.Call | Use.ResultUsed);
             base.VisitPrimaryConstructorBaseType(node);
         }
@@ -516,6 +518,7 @@ internal sealed class Usage
         {
             this.Operator(node);
             this.reach.Text(node);
+            if (node.IsKind(SyntaxKind.AsExpression)) this.reach.MakesHeir(this.model.GetTypeInfo(node).Type, node.Left);
             if (node.Kind() is SyntaxKind.AsExpression or SyntaxKind.CoalesceExpression) this.reach.Looks.Widen(this.model.GetTypeInfo(node.Left).Type, this.model.GetTypeInfo(node).Type);
             if (node.Kind() is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && this.model.GetTypeInfo(node.Left).Type is { IsTupleType: true } pair) this.reach.Looks.At(Flow.Compared, pair);
             if (node.IsKind(SyntaxKind.LogicalAndExpression) || node.IsKind(SyntaxKind.LogicalOrExpression)) this.Condition(node.Left);
@@ -538,6 +541,7 @@ internal sealed class Usage
         {
             this.Numbered(node);
             this.Operator(node);
+            this.reach.MakesHeir(this.model.GetTypeInfo(node.Type).Type, node.Expression);
             // `(object)row == null` only asks whether there is one.
             if (node.Ancestors().First(a => a is not ParenthesizedExpressionSyntax) is not BinaryExpressionSyntax) this.reach.Looks.Widen(this.model.GetTypeInfo(node.Expression).Type, this.model.GetTypeInfo(node).Type);
             base.VisitCastExpression(node);
@@ -566,6 +570,7 @@ internal sealed class Usage
 
         public override void VisitDeclarationPattern(DeclarationPatternSyntax node)
         {
+            if (node.Parent is IsPatternExpressionSyntax made) this.reach.MakesHeir(this.model.GetTypeInfo(node.Type).Type, made.Expression);
             if (this.model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.IPatternOperation wider) this.reach.Looks.Widen(wider.InputType, wider.NarrowedType);
             base.VisitDeclarationPattern(node);
         }
