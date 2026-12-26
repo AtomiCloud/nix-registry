@@ -30,7 +30,7 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
 
     private void Read(ISymbol member, string? from)
     {
-        if (from is null) usage.Add(member, Use.Read | Use.Framework);
+        if (from is null) usage.Add(member, member is IMethodSymbol ? Use.Call | Use.ResultUsed | Use.Mention | Use.Framework : Use.Read | Use.Framework);
         else if (names.Of(member) is { } name) usage.Leads(from, name);
     }
 
@@ -38,6 +38,7 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
     private void Follow(string what, ITypeSymbol? type, string? from)
     {
         if (type is null || Depth(type) > 6) return;
+        if (type.SpecialType == SpecialType.System_Object && what is Flow.Shown or Flow.Real) this.Mark(Flow.Bag, Flow.Shown, from);
         if (type is ITypeParameterSymbol)
         {
             if (names.Of(type) is { } parameter) this.Mark(parameter, what, from);
@@ -84,6 +85,46 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
         var info = model.GetTypeInfo(value);
         if (info.ConvertedType is INamedTypeSymbol { DelegateInvokeMethod: { } asked } && value is not AnonymousFunctionExpressionSyntax && model.GetSymbolInfo(value).Symbol is IMethodSymbol given) this.Widen(given.ReturnType, asked.ReturnType);
         else this.Widen(info.Type, info.ConvertedType);
+        if (info.ConvertedType?.SpecialType == SpecialType.System_Object && value.Parent is InitializerExpressionSyntax or ExpressionElementSyntax or ArgumentSyntax or AssignmentExpressionSyntax { Left: ElementAccessExpressionSyntax or ImplicitElementAccessSyntax }) this.IntoBag(value);
+    }
+
+    // It is read there when a bag becomes JSON somewhere.
+    private void IntoBag(ExpressionSyntax value)
+    {
+        var bag = value.Parent switch
+        {
+            ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax add } } => add.Expression,
+            AssignmentExpressionSyntax { Left: ElementAccessExpressionSyntax at } => at.Expression,
+            _ => null,
+        };
+        if (bag is not null && model.GetSymbolInfo(bag).Symbol is IFieldSymbol { DeclaredAccessibility: Accessibility.Private } field && IsOnlyFilled(field)) return;
+        if ((this.Given(value) is { } parameter ? names.Of(parameter) : this.Name(model.GetTypeInfo(value).Type)) is { } given) usage.Leads(Flow.Mark(Flow.Bag, Flow.Shown), Flow.Mark(given, Flow.Real));
+    }
+
+    // `this.kept.Add(one)` and `this.kept.Count`, and nobody ever looks at what is in it.
+    private static bool IsOnlyFilled(IFieldSymbol field) => field.ContainingType.DeclaringSyntaxReferences.SelectMany(t => t.GetSyntax().DescendantNodes()).OfType<IdentifierNameSyntax>().Where(n => n.Identifier.ValueText == field.Name)
+        .Select(n => n.Parent is MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } own ? (ExpressionSyntax)own : n)
+        .All(n => n.Parent is ElementAccessExpressionSyntax { Parent: AssignmentExpressionSyntax set } at ? set.Left == at
+            : n.Parent is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Add" or "TryAdd" or "Enqueue" or "Push" or "Insert" or "Count" or "Clear" } use && use.Expression == n);
+
+    /// <summary>`[.. shapes]` in a list of `object`.</summary>
+    public void IntoBag(ITypeSymbol? type, ITypeSymbol? to)
+    {
+        if (to?.SpecialType == SpecialType.System_Object && this.Name(type) is { } name) usage.Leads(Flow.Mark(Flow.Bag, Flow.Shown), Flow.Mark(name, Flow.Real));
+    }
+
+    /// <summary>`if (row is IAudited one) Insert(one);`: when somebody hands on an `IAudited`, it can be this row.</summary>
+    public void Asked(ITypeSymbol? type, ITypeSymbol? to, ExpressionSyntax? value)
+    {
+        if (type is null || to is not { IsSealed: false, TypeKind: TypeKind.Interface or TypeKind.Class } || !names.IsOurs(to) || model.Compilation.HasImplicitConversion(type, to)) return;
+        if ((value is not null && this.Given(value) is { } parameter ? names.Of(parameter) : this.Name(type)) is not { } name) return;
+        foreach (var from in AsWritten(to).Select(this.Name).OfType<string>().SelectMany(w => Flow.OfValues, Flow.Mark)) usage.Leads(from, Flow.Mark(name, Flow.Passed));
+    }
+
+    /// <summary>`[JsonDerivedType(typeof(Dog))] class Pet`.</summary>
+    public void Derived(ITypeSymbol of, ITypeSymbol derived)
+    {
+        if (this.Name(of) is { } above && this.Name(derived) is { } name) usage.Leads(Flow.Mark(above, Flow.Shown), Flow.Mark(name, Flow.Shown));
     }
 
     public void Widen(ITypeSymbol? type, ITypeSymbol? to)
@@ -134,7 +175,7 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
             {
                 this.Read(property, from);
                 if (Reach.Has(property, "JsonConverterAttribute")) continue;
-                if (property.Type.SpecialType == SpecialType.System_Object) this.Holds(property, from);
+                if (property.Type.SpecialType == SpecialType.System_Object && names.IsOurs(property)) this.Holds(property, from);
                 else this.Follow(Flow.Shown, property.Type, from);
             }
         }
@@ -297,6 +338,8 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
     // Who only knows the interface or the base class may still make one, or look at all that it really holds.
     private void StandsFor(INamedTypeSymbol type)
     {
+        // A search can also ask for an attribute.
+        var marks = type.GetAttributes().Select(a => a.AttributeClass).OfType<INamedTypeSymbol>().ToList();
         if (type is not { TypeKind: TypeKind.Class or TypeKind.Struct, IsAbstract: false, IsStatic: false } || names.Of(type) is not { } self) return;
         var above = type.AllInterfaces.ToList();
         for (var t = type.BaseType; t is not null; t = t.BaseType) above.Add(t);
@@ -304,6 +347,9 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
         foreach (var name in above.Where(names.IsOurs).SelectMany(AsWritten).Select(this.Plain).OfType<string>())
         {
             if (shows is not null) usage.Leads(Flow.Mark(name, Flow.Real), Flow.Mark(shows, Flow.Real));
+        }
+        foreach (var name in above.Concat(marks).Where(names.IsOurs).SelectMany(AsWritten).Select(this.Plain).OfType<string>().Distinct())
+        {
             foreach (var constructor in type.InstanceConstructors)
             {
                 var how = Flow.Mark(name, Flow.HeirIsBuilt(constructor.Parameters.IsEmpty ? 1 : 2));

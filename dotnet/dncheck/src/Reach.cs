@@ -29,13 +29,23 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
         if (method.ContainingType is { Name: "Type" or "RuntimeReflectionExtensions" or "TypeExtensions" } && Frameworks.LooksInside(method.Name) && (node.Expression as MemberAccessExpressionSyntax)?.Expression is { } from)
             this.Inspect(from, node.ArgumentList.Arguments is [var first, ..] && model.GetConstantValue(first.Expression).Value is string one ? Flow.OneOf(one) : method.Name is "GetFields" or "GetMembers" or "GetRuntimeFields" ? Flow.Fields : Flow.Shown, 0);
         if (method is { Name: "Cast" or "OfType", TypeArguments: [var heir] } && node.Expression.DescendantNodes().OfType<SimpleNameSyntax>().Any(n => n.Identifier.ValueText == "CreateInstance")) this.Looks.MakesHeir(heir, 1);
+        this.Named(method, node);
+        // `type.GetCustomAttribute<JobAttribute>()`
+        if (method is { Name: "GetCustomAttribute" or "GetCustomAttributes", TypeArguments: [var mark] } && Searches(node)) this.Looks.MakesHeir(mark, 3);
+        // `Results.Problem(extensions: bag)`
+        if (method.Parameters.Any(p => !p.IsParams && p.Type is INamedTypeSymbol { TypeArguments: [{ SpecialType: SpecialType.System_String }, { SpecialType: SpecialType.System_Object }] })) this.Looks.At(Flow.Shown, model.Compilation.ObjectType);
         var type = (method.ReducedFrom ?? method).ContainingType?.Name ?? "";
         var values = node.ArgumentList.Arguments.Select(a => a.Expression).ToList();
         this.Scan(method, values);
         this.Given(method, values);
         if (Frameworks.Serializes(type, method.Name))
         {
-            foreach (var value in values) this.Looks.At(values.Exists(v => TypeOf(v) is not null) ? Flow.Real : Flow.Shown, value);
+            // `Serialize((object)shape)` asks for what it really is.
+            foreach (var value in values)
+            {
+                if (Bare(value) is CastExpressionSyntax wide && model.GetTypeInfo(wide).Type?.SpecialType == SpecialType.System_Object) this.Looks.At(Flow.Real, wide.Expression);
+                else this.Looks.At(values.Exists(v => TypeOf(v) is not null) ? Flow.Real : Flow.Shown, value, model.GetTypeInfo(value).Type ?? model.GetTypeInfo(value).ConvertedType);
+            }
         }
         else this.GivenAsObject(method, node);
         // Middleware by convention. The generic form says by itself what it calls.
@@ -67,10 +77,48 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
     // The `order` of `order.GetType()`.
     private static ExpressionSyntax? TypeOf(ExpressionSyntax value) => value is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 0, Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "GetType", Expression: var of } } ? of : null;
 
+    private static ExpressionSyntax Bare(ExpressionSyntax value)
+    {
+        while (value is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax) value = value is ParenthesizedExpressionSyntax inner ? inner.Expression : ((PostfixUnaryExpressionSyntax)value).Operand;
+        return value;
+    }
+
+    /// <summary>`GetTypes().Where(t => t.IsAssignableTo(typeof(IJob)))`, or by an attribute of ours: whatever it finds may be made.</summary>
+    public void Searched(TypeOfExpressionSyntax node)
+    {
+        if (model.GetTypeInfo(node.Type).Type is not { } type) return;
+        var asks = node.Parent switch
+        {
+            // `typeof(IJob).IsAssignableFrom(t)`
+            MemberAccessExpressionSyntax { Name.Identifier.ValueText: "IsAssignableFrom" or "IsInstanceOfType" } => true,
+            // `t.IsAssignableTo(typeof(IJob))`, `t.GetInterfaces().Contains(typeof(IJob))`, `t.IsDefined(typeof(JobAttribute))`
+            ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "IsAssignableTo" or "IsSubclassOf" or "IsDefined" or "GetCustomAttribute" or "GetCustomAttributes" or "Contains" } } } => true,
+            // `i.GetGenericTypeDefinition() == typeof(IHandler<>)`, `t.BaseType == typeof(Job)`
+            BinaryExpressionSyntax { RawKind: (int)SyntaxKind.EqualsExpression } both => both.DescendantNodes().OfType<SimpleNameSyntax>().Any(n => n.Identifier.ValueText is "GetGenericTypeDefinition" or "BaseType"),
+            _ => false,
+        };
+        if (asks && Searches(node)) this.Looks.MakesHeir(type is INamedTypeSymbol { IsUnboundGenericType: true } open ? open.OriginalDefinition : type, 3);
+    }
+
+    private static bool Searches(SyntaxNode node) => node.Ancestors().OfType<TypeDeclarationSyntax>().LastOrDefault() is { } type
+        && type.DescendantNodes().OfType<SimpleNameSyntax>().Any(n => n.Identifier.ValueText is "GetTypes" or "GetExportedTypes" or "DefinedTypes" or "ExportedTypes");
+
+    // `Type.GetType("Lib.Job")` and `typeof(Job).GetMethod("Run")`, as long as the text stands there.
+    private void Named(IMethodSymbol method, InvocationExpressionSyntax node)
+    {
+        if (method.ContainingType.Name != "Type" || node.ArgumentList.Arguments is not [var first, ..] || model.GetConstantValue(first.Expression).Value is not string text) return;
+        if (method.Name == "GetMethod" && node.Expression is MemberAccessExpressionSyntax { Expression: var of }) this.Inspect(of, Flow.OneOf(text), 0);
+        if (method.Name != "GetType" || model.Compilation.GetTypeByMetadataName(text.Split(',')[0].Trim()) is not { } type || !names.IsOurs(type)) return;
+        usage.Add(type, Use.Create | Use.Mention);
+        construct(type, 3);
+    }
+
     /// <summary>`(IPlugin)Activator.CreateInstance(type)`, also with `as` and `is`.</summary>
     public void MakesHeir(ITypeSymbol? type, ExpressionSyntax value)
     {
-        while (value is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax) value = value is ParenthesizedExpressionSyntax inner ? inner.Expression : ((PostfixUnaryExpressionSyntax)value).Operand;
+        value = Bare(value);
+        // `var one = Activator.CreateInstance(type); if (one is IPlugin plugin)`.
+        if (value is IdentifierNameSyntax && model.GetSymbolInfo(value).Symbol is ILocalSymbol { DeclaringSyntaxReferences: [var place] } && place.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: { } first }) value = Bare(first);
         if (value is not InvocationExpressionSyntax { ArgumentList.Arguments: var given } call || given.Any(a => a.Expression is TypeOfExpressionSyntax)) return;
         if (model.GetSymbolInfo(call).Symbol is IMethodSymbol { Name: "CreateInstance" or "GetServiceOrCreateInstance", IsGenericMethod: false, ContainingType.Name: "Activator" or "ActivatorUtilities" or "Assembly" } made) this.Looks.MakesHeir(type, made.ContainingType.Name == "ActivatorUtilities" ? 3 : given.Count == 1 ? 1 : 3);
     }

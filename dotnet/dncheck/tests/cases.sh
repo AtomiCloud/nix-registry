@@ -939,6 +939,22 @@ public abstract class Stored<TId> { public TId? Id { get; set; } public void Sto
 
 public class StoredRow : Stored<int> { public int OfStoredRow { get; set; } }
 
+public interface IAudited;
+
+public abstract class Record;
+
+public class AskedFor : Record, IAudited { public int OfAskedFor { get; set; } }
+
+public class AskedInside : IAudited { public int OfAskedInside { get; set; } }
+
+public class InCase : IAudited { public int OfInCase { get; set; } }
+
+public class InSwitch : IAudited { public int OfInSwitch { get; set; } }
+
+public class CastOver : Record, IAudited { public int OfCastOver { get; set; } }
+
+public class OnlyAsked : IAudited { public int DeadOnlyAsked { get; set; } }
+
 public class Shape { public int Corners { get; set; } }
 
 public class Square : Shape { public int DeadInSquare { get; set; } }
@@ -1016,6 +1032,17 @@ public static class Used
         var stored = Rows.Read<StoredRow>("")!;
         stored.Store();
         Console.WriteLine(stored.Id);
+        Record asked = Rows.Read<AskedFor>("")!;
+        if (asked is IAudited audited) Bus.Publish(audited);
+        var inside = Rows.Read<AskedInside>("")!;
+        Inside(inside);
+        var inCase = Rows.Read<InCase>("")!;
+        Case(inCase);
+        var inSwitch = Rows.Read<InSwitch>("")!;
+        Bus.Publish(Switch(inSwitch)!);
+        Record over = Rows.Read<CastOver>("")!;
+        Bus.Publish((IAudited)over);
+        Console.WriteLine(Rows.Read<OnlyAsked>("") is IAudited);
         // Nobody hands on a Shape.
         Shape shape = Rows.Read<Square>("")!;
         Console.WriteLine(shape.Corners);
@@ -1041,6 +1068,12 @@ public static class Used
         var child = (Child?)Rows.Read<Parent>("");
         return many.Count() + (child is null ? 1 : 2) + (Rows.Read<Child>("") is null ? 1 : 2) + ((object?)Rows.Read<Tested>("") == null ? 1 : 2);
     }
+
+    private static void Inside(object one) { if (one is IAudited it) Bus.Publish(it); }
+
+    private static void Case(object one) { switch (one) { case IAudited it: Bus.Publish(it); break; default: break; } }
+
+    private static IAudited? Switch(object one) => one switch { IAudited it => it, _ => null };
 
     private static InGroup Group() => Rows.Read<InGroup>("")!;
 
@@ -1311,6 +1344,121 @@ EOF
   lib 'Used.Run()' && want 1 'dead-code/all' . --dead-code
   grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort >"$out.found"
   printf 'DeadIgnored\nDeadInOther\nDeadSecond\nDeadShelf\nOther\n' | diff - "$out.found" || fail 'these are dead, and no others'
+}
+
+# The ways of a program to find its own classes, and to give away what it holds only as an object.
+found_by_a_search() {
+  project src/Lib/Lib.csproj '' '<FrameworkReference Include="Microsoft.AspNetCore.App" />'
+  cat >src/Lib/Used.cs <<'EOF'
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Lib;
+
+public interface IJob { int Do(); }
+
+public class Job : IJob { public int Do() => 1; }
+
+public interface IStep { int Go(); }
+
+public class Step : IStep { public int Go() => 1; }
+
+public interface IHandle<T> { int Take(T one); }
+
+public class Handle : IHandle<int> { public int Take(int one) => one; }
+
+[AttributeUsage(AttributeTargets.Class)]
+public class ToolAttribute(string name) : Attribute { public string Name { get; } = name; }
+
+[Tool("a")]
+public class Hammer { public override string ToString() => "hammer"; }
+
+public interface IUnasked { int Rest(); }
+
+public class DeadUnasked : IUnasked { public int Rest() => 1; }
+
+public class ByText { public int Number { get; } = 1; }
+
+public class Called { public int Hidden() => 1; public int DeadBeside() => 2; }
+
+[JsonDerivedType(typeof(Dog), "dog")]
+public abstract class Pet { public string Name { get; set; } = ""; }
+
+public class Dog : Pet { public int Bark { get; set; } public int DeadInDog { get; set; } }
+
+public class InBag { public int Seen { get; set; } }
+
+public class InProblem { public int Seen { get; set; } }
+
+public interface IShape;
+
+public class Round : IShape { public int Seen { get; set; } }
+
+public class Square : IShape { public int Seen { get; set; } [JsonIgnore] public int DeadIgnored { get; set; } }
+
+public class OutOfBag { public int DeadOutside { get; set; } }
+
+public class OnlyKept { public int DeadKept { get; set; } }
+
+public class KeptAndShown { public int Seen { get; set; } }
+
+public class Keeper
+{
+    private readonly List<object> kept = [];
+
+    private readonly List<object> shown = [];
+
+    public int Keep(object one)
+    {
+        this.kept.Add(one);
+        return this.kept.Count;
+    }
+
+    public string Show(object one)
+    {
+        this.shown.Add(one);
+        return JsonSerializer.Serialize(this.shown);
+    }
+}
+
+public static class Used
+{
+    public static void Register(IServiceCollection services)
+    {
+        var all = typeof(Used).Assembly.GetTypes();
+        foreach (var type in all.Where(t => t.IsClass && t.IsAssignableTo(typeof(IJob)))) services.AddScoped(typeof(IJob), type);
+        foreach (var type in all.Where(t => t.GetInterfaces().Contains(typeof(IStep)))) services.AddScoped(typeof(IStep), type);
+        foreach (var type in all.Where(t => t.GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IHandle<>)))) services.AddScoped(typeof(IHandle<int>), type);
+        foreach (var type in all) if (type.GetCustomAttribute<ToolAttribute>() is { } tool) services.AddKeyedScoped(typeof(object), tool.Name, type);
+        services.AddScoped(typeof(object), Type.GetType("Lib.ByText")!);
+    }
+
+    public static int Run()
+    {
+        var services = new ServiceCollection();
+        Register(services);
+        var made = services.BuildServiceProvider();
+        var bag = new Dictionary<string, object> { ["a"] = new InBag { Seen = 1 } };
+        var shapes = new List<IShape> { new Round { Seen = 1 }, new Square { Seen = 1, DeadIgnored = 1 } };
+        var text = JsonSerializer.Serialize(bag) + JsonSerializer.Serialize<object[]>([.. shapes]);
+        var pet = JsonSerializer.Deserialize<Pet>("{}");
+        var called = typeof(Called).GetMethod("Hidden")!.Invoke(new Called(), null);
+        var outside = new OutOfBag { DeadOutside = 1 };
+        IUnasked? unasked = null;
+        var keeper = new Keeper();
+        Console.WriteLine(keeper.Keep(new OnlyKept { DeadKept = 1 }) + keeper.Show(new KeptAndShown { Seen = 1 }));
+        return made.GetServices<IJob>().Sum(j => j.Do()) + made.GetServices<IStep>().Sum(s => s.Go()) + made.GetServices<IHandle<int>>().Sum(h => h.Take(1))
+            + text.Length + (pet?.Name.Length ?? 1) + ((pet as Dog)?.Bark ?? 1) + (called is null ? 1 : 2) + (outside is null ? 1 : 2) + (unasked?.Rest() ?? 1)
+            + (made.GetService<object>() is ByText { Number: 1 } ? 1 : 2) + (Problem() is null ? 1 : 2);
+    }
+
+    private static IResult Problem() => Results.Problem(extensions: new Dictionary<string, object?> { ["data"] = new InProblem { Seen = 1 } });
+}
+EOF
+  lib 'Used.Run()' && only_dead src/Lib/Used.cs
 }
 
 # After an update the facts of the old one lie there, and in Nix every file is from 1970.
@@ -2464,7 +2612,7 @@ environment_in_a_response_file after_a_delete killed_with_a_build_running no_bui
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
-file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on seen_as_something_else compared_records tuple_parts facts_of_another_dncheck inside_own_code made_through_own_code found_by_reflection filter_and_pages injected_by_an_import_file
+file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on seen_as_something_else compared_records tuple_parts facts_of_another_dncheck inside_own_code made_through_own_code found_by_reflection found_by_a_search filter_and_pages injected_by_an_import_file
 switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file

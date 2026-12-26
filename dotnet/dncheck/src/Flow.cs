@@ -24,6 +24,9 @@ internal static class Flow
     /// <summary>Somebody reads every property of what it really is, also behind an interface or a base class.</summary>
     public const string Real = "real";
 
+    /// <summary>What lies as an `object` in a list or a dictionary of .NET. Which one it is nobody can tell, so all of them share this name.</summary>
+    public const string Bag = "~object";
+
     /// <summary>`typeof(Names).GetFields()`: the public fields are read.</summary>
     public const string Fields = "fields";
 
@@ -117,7 +120,7 @@ internal static class Flow
 
         void ReadOne(string of, string member)
         {
-            for (var type = of; type is not null; type = bases.GetValueOrDefault(type)) found.AddRange(members[type].Where(m => m.Name == member).Select(m => (m.Id, Use.Read | Use.Framework)));
+            for (var type = of; type is not null; type = bases.GetValueOrDefault(type)) found.AddRange(members[type].Where(m => m.Name == member).Select(m => (m.Id, m.Kind == Kind.Method ? Use.Call | Use.ResultUsed | Use.Mention | Use.Framework : Use.Read | Use.Framework)));
         }
 
         void BuildOne(string type, int marks)
