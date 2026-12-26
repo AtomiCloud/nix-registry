@@ -145,6 +145,13 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
     /// <summary>What the compiler read: a source by its checksum, a library by its version, and a file that a comment includes.</summary>
     public List<(string How, string Path, string Sum)> Read { get; init; } = [];
 
+    // Counted up with every change of what is written and how, so that facts of another dncheck are made again and not misread.
+    // One that does not know of this number takes it for the count of the texts, and then the file is too short for it.
+    private const int Format = 1_000_001;
+
+    /// <summary>What is done with the first is done with the second. See <see cref="Flow"/>.</summary>
+    public List<(string From, string To)> Flows { get; init; } = [];
+
     /// <summary>How a library is told apart: by the number that the compiler gives each version.</summary>
     public const string Version = "version";
 
@@ -159,6 +166,7 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
         using var all = new MemoryStream();
         using (var to = new BinaryWriter(all, Encoding.UTF8))
         {
+            to.Write(Format);
             to.Write(texts.Count);
             foreach (var text in texts.OrderBy(t => t.Value)) to.Write(text.Key);
             to.Write(body.GetBuffer(), 0, (int)body.Length);
@@ -214,6 +222,11 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
             Text(r.Path);
             Text(r.Sum);
         });
+        All(this.Flows, f =>
+        {
+            Text(f.From);
+            Text(f.To);
+        });
         All(this.Lint, f =>
         {
             Text(f.Rule);
@@ -254,6 +267,7 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
     public static Sheet Load(Stream facts)
     {
         using var from = new BinaryReader(facts);
+        if (from.ReadInt32() != Format) throw new InvalidDataException("another dncheck has written these facts");
         var texts = new string[from.ReadInt32()];
         for (var i = 0; i < texts.Length; i++) texts[i] = from.ReadString();
 
@@ -271,11 +285,12 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
         Member OfMember() => new((Kind)from.ReadByte(), Text(), Text(), (Is)Number(), At(), Maybe(), All(OfParameter), All(OfParameter)) { Accessors = All(OfMember) };
 
         var read = All(() => (Text(), Text(), Text()));
+        var flows = All(() => (Text(), Text()));
         return new Sheet(
             All(() => new Finding("lint", Text(), Text(), Number(), Text())),
             All(() => new TypeSheet(OfMember(), Maybe(), All(Text), All(() => (Text(), Text())), All(Text), All(OfMember))),
             All(OfMember),
             All(() => KeyValuePair.Create(Text(), Number())).ToDictionary(StringComparer.Ordinal),
-            All(() => KeyValuePair.Create(Text(), All(() => (Number(), Text())))).ToDictionary(StringComparer.Ordinal)) { Read = read };
+            All(() => KeyValuePair.Create(Text(), All(() => (Number(), Text())))).ToDictionary(StringComparer.Ordinal)) { Read = read, Flows = flows };
     }
 }

@@ -27,6 +27,7 @@ internal sealed class DeadCode
         this.sheets = sheets;
         this.Join();
         foreach (var (name, use) in sheets.SelectMany(s => s.Uses)) this.Add(name, (Use)use);
+        foreach (var (name, use) in Flow.Follow(sheets, this.Known)) this.Add(name, use);
 
         var types = new Dictionary<string, TypeSheet>(StringComparer.Ordinal);
         foreach (var type in sheets.SelectMany(s => s.Types)) types.TryAdd(this.Known(type.Self.Id), type);
