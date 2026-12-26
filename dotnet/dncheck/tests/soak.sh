@@ -182,7 +182,7 @@ part() {
   case "$one" in -cDebug) run -c Debug ;; *) run "$one" ;; esac >/dev/null 2>&1 || true
 }
 start() { "${dncheck[@]}" "all.$sln" >/dev/null 2>&1 & }
-# The build that a killed run leaves behind goes on. Two builds in one folder disturb each other, with dncheck or without.
+# The build that a killed run leaves behind goes on. A plain build does not wait for it, and two builds in one folder disturb each other.
 alone() {
   local left=600
   while [ -n "$(find "$work/repo" -path '*/obj/*' -newer "$work/quiet" -print -quit)" ] && [ "$((left -= 1))" -gt 0 ]; do touch "$work/quiet" && sleep 3; done
@@ -192,7 +192,8 @@ kill_one() {
   local running=$!
   rnd 50 && file="after $n tenths" && sleep "$((n / 10)).$((n % 10))"
   pick KILL TERM INT && { kill "-$one" "$running" 2>/dev/null || true; } && { wait "$running" 2>/dev/null || true; }
-  touch "$work/quiet" && sleep 3 && alone
+  # dncheck waits for that build by itself.
+  if is 2; then file+=", at once"; else touch "$work/quiet" && sleep 3 && alone; fi
 }
 # An edit while a run is under way.
 race() {
@@ -219,7 +220,7 @@ answer() {
   (cd "$1" && "${dncheck[@]}" "all.$sln") >"$2.raw" 2>&1 || code=$?
   {
     echo "exit $code"
-    sed "s#$1#ROOT#g; /Another dncheck works/d; /: warning /d" "$2.raw" | tr -d '\r' |
+    sed "s#$1#ROOT#g; /^⏳/d; /: warning /d" "$2.raw" | tr -d '\r' |
       if [ $code -eq 3 ]; then sed -n '/error /{ s/ \[[^]]*\]$//; p; }'; else cat; fi | LC_ALL=C sort -u
   } >"$2"
 }

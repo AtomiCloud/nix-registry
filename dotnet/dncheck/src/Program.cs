@@ -205,7 +205,7 @@ public static class Program
             Console.Error.WriteLine($"⏳ A dncheck was stopped here, and its build goes on (process {number}). Waiting for it.");
             while (!build.WaitForExit(200) && !HasEnded(number)) { }
         }
-        catch (Exception e) when (e is ArgumentException or InvalidOperationException)
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or IOException)
         {
             // It has ended.
         }
