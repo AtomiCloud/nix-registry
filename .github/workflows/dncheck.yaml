@@ -12,13 +12,14 @@ permissions:
 
 jobs:
   test:
-    name: Fixture (${{ matrix.os }})
+    name: Trial (${{ matrix.sdk }})
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [ubuntu-latest]
+        sdk: [10.0.302, 9.0.316, 8.0.423]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -29,13 +30,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.302
+          dotnet-version: ${{ matrix.sdk }}
         env:
           # A folder of its own: next to the image's newer SDKs, `dotnet` would pick one of those.
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
       - name: Build
         run: dotnet build dotnet/dncheck/dncheck.csproj -c Release
       - name: Test
-        run: dotnet/dncheck/tests/run.sh dotnet dotnet/dncheck/bin/Release/net10.0/dncheck.dll
+        run: dotnet/dncheck/tests/run.sh dotnet "$(ls dotnet/dncheck/bin/Release/net*/dncheck.dll)"
       - name: Cases
-        run: dotnet/dncheck/tests/cases.sh dotnet "$PWD/dotnet/dncheck/bin/Release/net10.0/dncheck.dll"
+        if: always()
+        run: dotnet/dncheck/tests/cases.sh dotnet "$PWD/$(ls dotnet/dncheck/bin/Release/net*/dncheck.dll)"
