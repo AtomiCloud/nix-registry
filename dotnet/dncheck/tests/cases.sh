@@ -472,6 +472,23 @@ killed_with_a_build_running() {
   want 1 "!goes on" .
 }
 
+# What changes while a run waits for the build of a killed one, that run says.
+edited_while_it_waits() {
+  local left=600 code=0
+  project src/Lib/Lib.csproj '' '</ItemGroup><Target Name="Slow" BeforeTargets="CoreCompile"><WriteLinesToFile File="begun" Lines="begun" /><Exec Command="sleep 6" /></Target><ItemGroup>'
+  "${dncheck[@]}" . >"$out.killed" 2>&1 &
+  until [ -s src/Lib/begun ] || [ "$((left -= 1))" -eq 0 ]; do sleep 0.1; done
+  kill -9 $! && ! wait $!
+  "${dncheck[@]}" . >"$out" 2>&1 &
+  until grep -q 'Waiting for it' "$out" || [ "$((left -= 1))" -le 0 ]; do sleep 0.1; done
+  dead src/Lib/Dead.cs Lib Dead && old src/Lib/Dead.cs
+  wait $! || code=$?
+  cat "$out"
+  [ "$code" -eq 1 ] || fail "wanted exit 1, got $code"
+  grep -q 'Waiting for it' "$out" || fail 'did not wait for the build'
+  grep -q "'Dead' is never used" "$out" || fail 'did not see the edit'
+}
+
 # A build that has ended is not waited for: neither when nobody has taken note of its end, as in many containers, nor when another process has its number now.
 no_build_to_wait_for() {
   local lock ticks holder
@@ -480,6 +497,11 @@ no_build_to_wait_for() {
   lock="$(find locks -name 'dncheck-*.lock')" && ticks="$(cut -d' ' -f2 "$lock")"
   echo "$$ $((ticks - 36000000000))" >"$lock"
   want 0 '!goes on' . --lint
+  local text
+  for text in '' "$$" "$$ " "$$ x" "$$ 99999999999999999999" "$$ 9223372036854775807" "99999999999 $ticks" 'an old form'; do
+    printf '%s' "$text" >"$lock"
+    want 0 '!goes on' . --lint
+  done
   [ -r /proc/self/stat ] || return 0
   bash -c 'sleep 0.1 & echo $! >ended && exec sleep 60' &
   holder=$! && sleep 1
@@ -1774,7 +1796,7 @@ no_reference_assembly generator_edit generator_gives_nothing sees_a_moved_file s
 sees_an_import two_questions failed_compile_keeps_no_log failed_build_keeps_no_log own_error_log analyzers_off links
 link_cycle under_a_folder_named_obj resharper_restore extension_block glob_without_match environment same_size_same_time
 space_in_path docs_and_plain_build two_frameworks pack_on_build leaves_no_trace own_build_is_untouched using_order generated_code debug_only_code debug_only_in_a_project_file debug_asked_for_by_another_name debug_only_member fsharp_project old_json_is_removed the_cause_and_not_what_follows
-environment_in_a_response_file after_a_delete killed_with_a_build_running no_build_to_wait_for output_of_another_state warnings_as_errors other_rules_that_stop_a_build file_asked_for_by_an_item warnings_as_errors_in_own_obj same_project_name missing_sdk other_sdk bad_doc_comment
+environment_in_a_response_file after_a_delete killed_with_a_build_running no_build_to_wait_for edited_while_it_waits output_of_another_state warnings_as_errors other_rules_that_stop_a_build file_asked_for_by_an_item warnings_as_errors_in_own_obj same_project_name missing_sdk other_sdk bad_doc_comment
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for

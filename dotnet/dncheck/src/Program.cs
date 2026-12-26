@@ -161,6 +161,7 @@ public static class Program
         // Set by whoever started dncheck, and it may name another SDK.
         start.Environment.Remove("DOTNET_HOST_PATH");
         using var build = Process.Start(start) ?? throw new InvalidOperationException("dotnet did not start");
+        // A kill just before this leaves no number. Then the next run may meet that build, and says that the build failed.
         turn.SetLength(0);
         turn.Position = 0;
         turn.Write(Encoding.UTF8.GetBytes($"{build.Id} {DateTime.UtcNow.Ticks}"));
@@ -204,9 +205,13 @@ public static class Program
             Console.Error.WriteLine($"⏳ A dncheck was stopped here, and its build goes on (process {number}). Waiting for it.");
             while (!build.WaitForExit(200) && !HasEnded(number)) { }
         }
-        catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException)
         {
             // It has ended.
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or UnauthorizedAccessException or NotSupportedException)
+        {
+            Console.Error.WriteLine($"⚠️ A dncheck was stopped here, and its build may go on (process {number}): {e.Message}. Not waiting for it.");
         }
     }
 
