@@ -953,6 +953,22 @@ public class InSwitch : IAudited { public int OfInSwitch { get; set; } }
 
 public class CastOver : Record, IAudited { public int OfCastOver { get; set; } }
 
+public class InNot : IAudited { public int OfInNot { get; set; } }
+
+public class InEmpty : IAudited { public int OfInEmpty { get; set; } }
+
+public interface ISpare;
+
+public class AcrossEmpty : ISpare, IAudited { public int OfAcrossEmpty { get; set; } }
+
+public class InPlain : IAudited { public int OfInPlain { get; set; } }
+
+public class InVar : IAudited { public int OfInVar { get; set; } }
+
+public class AskedEmpty : IUnsent { public int DeadAskedEmpty { get; set; } }
+
+public interface IUnsent;
+
 public class OnlyAsked : IAudited { public int DeadOnlyAsked { get; set; } }
 
 public class Shape { public int Corners { get; set; } }
@@ -1040,6 +1056,18 @@ public static class Used
         Case(inCase);
         var inSwitch = Rows.Read<InSwitch>("")!;
         Bus.Publish(Switch(inSwitch)!);
+        var inNot = Rows.Read<InNot>("")!;
+        Not(inNot);
+        var inEmpty = Rows.Read<InEmpty>("")!;
+        Empty(inEmpty);
+        ISpare across = Rows.Read<AcrossEmpty>("")!;
+        if (across is IAudited { } sent) Bus.Publish(sent);
+        var inPlain = Rows.Read<InPlain>("")!;
+        Plain(inPlain);
+        var inVar = Rows.Read<InVar>("")!;
+        Var(inVar);
+        var askedEmpty = Rows.Read<AskedEmpty>("")!;
+        Console.WriteLine(Unsent(askedEmpty));
         Record over = Rows.Read<CastOver>("")!;
         Bus.Publish((IAudited)over);
         Console.WriteLine(Rows.Read<OnlyAsked>("") is IAudited);
@@ -1070,6 +1098,20 @@ public static class Used
     }
 
     private static void Inside(object one) { if (one is IAudited it) Bus.Publish(it); }
+
+    private static void Not(object one)
+    {
+        if (one is not IAudited it) return;
+        Bus.Publish(it);
+    }
+
+    private static void Empty(object one) { if (one is IAudited { } it) Bus.Publish(it); }
+
+    private static void Plain(object one) { if (one is { } it) Bus.Publish(it); }
+
+    private static void Var(object one) { if (one is var it) Bus.Publish(it); }
+
+    private static bool Unsent(object one) => one is not IUnsent it || it is null;
 
     private static void Case(object one) { switch (one) { case IAudited it: Bus.Publish(it); break; default: break; } }
 

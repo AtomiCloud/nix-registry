@@ -585,18 +585,7 @@ internal sealed class Usage
 
         public override void VisitDeclarationPattern(DeclarationPatternSyntax node)
         {
-            if (node.Parent is IsPatternExpressionSyntax made) this.reach.MakesHeir(this.model.GetTypeInfo(node.Type).Type, made.Expression);
-            if (this.model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.IPatternOperation wider) 
-            {
-                this.reach.Looks.Widen(wider.InputType, wider.NarrowedType);
-                this.reach.Looks.Asked(wider.InputType, wider.NarrowedType, node.Parent switch
-                {
-                    IsPatternExpressionSyntax one => one.Expression,
-                    CasePatternSwitchLabelSyntax { Parent.Parent: SwitchStatementSyntax one } => one.Expression,
-                    SwitchExpressionArmSyntax { Parent: SwitchExpressionSyntax one } => one.GoverningExpression,
-                    _ => null,
-                });
-            }
+            this.Named(node, node.Type);
             base.VisitDeclarationPattern(node);
         }
 
@@ -604,7 +593,32 @@ internal sealed class Usage
         {
             if (node.PositionalPatternClause is not null && this.model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.IRecursivePatternOperation pattern)
                 this.Deconstructed(pattern.DeconstructSymbol);
+            if (node.Designation is not null) this.Named(node, node.Type);
             base.VisitRecursivePattern(node);
+        }
+
+        public override void VisitVarPattern(VarPatternSyntax node)
+        {
+            this.Named(node, null);
+            base.VisitVarPattern(node);
+        }
+
+        // `row is IAudited one`, also with `not`, `and` or `or` around it: from here on the row has another name.
+        private void Named(PatternSyntax node, TypeSyntax? asked)
+        {
+            SyntaxNode? around = node.Parent;
+            while (around is UnaryPatternSyntax or BinaryPatternSyntax or ParenthesizedPatternSyntax) around = around.Parent;
+            var value = around switch
+            {
+                IsPatternExpressionSyntax one => one.Expression,
+                CasePatternSwitchLabelSyntax { Parent.Parent: SwitchStatementSyntax one } => one.Expression,
+                SwitchExpressionArmSyntax { Parent: SwitchExpressionSyntax one } => one.GoverningExpression,
+                _ => null,
+            };
+            if (asked is not null && value is not null) this.reach.MakesHeir(this.model.GetTypeInfo(asked).Type, value);
+            if (this.model.GetOperation(node) is not Microsoft.CodeAnalysis.Operations.IPatternOperation wider) return;
+            this.reach.Looks.Widen(wider.InputType, wider.NarrowedType);
+            this.reach.Looks.Asked(wider.InputType, wider.NarrowedType, value);
         }
 
         public override void VisitAwaitExpression(AwaitExpressionSyntax node)

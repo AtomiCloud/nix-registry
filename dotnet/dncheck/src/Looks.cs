@@ -116,6 +116,8 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
     /// <summary>`if (row is IAudited one) Insert(one);`: when somebody hands on an `IAudited`, it can be this row.</summary>
     public void Asked(ITypeSymbol? type, ITypeSymbol? to, ExpressionSyntax? value)
     {
+        // `one is { } it` with an `object one`: it still can be anything, and `it` can go anywhere.
+        if (to?.SpecialType == SpecialType.System_Object && value is not null && this.Given(value) is not null) this.At(Flow.Passed, value);
         if (type is null || to is not { IsSealed: false, TypeKind: TypeKind.Interface or TypeKind.Class } || !names.IsOurs(to) || model.Compilation.HasImplicitConversion(type, to)) return;
         if ((value is not null && this.Given(value) is { } parameter ? names.Of(parameter) : this.Name(type)) is not { } name) return;
         foreach (var from in AsWritten(to).Select(this.Name).OfType<string>().SelectMany(w => Flow.OfValues, Flow.Mark)) usage.Leads(from, Flow.Mark(name, Flow.Passed));
