@@ -1677,7 +1677,7 @@ users_outside_a_filter() {
   printf 'namespace Far;\n\npublic static class Away\n{\n    public static int Three() => Lib.Shared.Two();\n}\n' >src/Far/Away.cs
   solution all src/App/App.csproj src/Lib/Lib.csproj src/Far/Far.csproj
   filter '"src/App/App.csproj", "src/Lib/Lib.csproj"'
-  silent() { green some.slnf && { grep -q 'outside the filter use.*src/Lib/Lib.csproj' "$out" || fail "did not say who is used outside"; }; }
+  silent() { green some.slnf --dead-code && { grep -q 'outside the filter use.*src/Lib/Lib.csproj' "$out" || fail "did not say who is used outside"; }; }
   unclear() { want 2 "cannot tell. .*$1" some.slnf && want 0 'no issues' some.slnf --lint; }
   silent
   filter '"src/App/App.csproj"' && green some.slnf && grep -q 'does not name.*src/Lib/Lib.csproj' "$out"
@@ -1685,7 +1685,7 @@ users_outside_a_filter() {
   project src/Far/Far.csproj '' && printf 'namespace Far;\n\npublic static class Away;\n' >src/Far/Away.cs
   project src/Lib/Lib.csproj "<TargetFramework></TargetFramework><TargetFrameworks>$net;$net-windows</TargetFrameworks><EnableWindowsTargeting>true</EnableWindowsTargeting>"
   printf 'namespace Lib;\n\npublic static class Calc\n{\n    public static int One() => 1;\n#if WINDOWS\n    public static int Two() => Shared.Two() + Hidden();\n#endif\n\n    private static int Hidden() => 1;\n}\n' >src/Lib/Calc.cs
-  green some.slnf && lib 1 && project src/Lib/Lib.csproj ''
+  green some.slnf --dead-code && lib 1 && project src/Lib/Lib.csproj ''
   printf 'namespace Far;\n\npublic static class Away\n{\n    public static int Three() => Lib.Shared.Two();\n}\n' >src/Far/Away.cs
   project src/Far/Far.csproj '' '<ProjectReference Include="../Lib/Lib.csproj" />'
   filter '"src/App/App.csproj", "src/Lib/Lib.csproj"'

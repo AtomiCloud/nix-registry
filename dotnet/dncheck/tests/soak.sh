@@ -53,6 +53,7 @@ describe() { # <project> [property]: its project file
   [ -z "$uses" ] || items="<ProjectReference Include=\"../$uses/$uses.csproj\" />"
   # shellcheck disable=SC2016 # MSBuild reads the variables
   if [ -n "${FILTER:-}" ] && [ -n "$uses" ]; then
+    local one=""
     pick "../$uses/$uses.csproj" "..\\$uses\\$uses.csproj" '$(MSBuildThisFileDirectory)../'"$uses/$uses.csproj" '$(MSBuildProjectDirectory)/../'"$uses/$uses.csproj"
     items="<ProjectReference Include=\"$one\" Condition=\"'\$(Nobody)' == ''\" />"
   fi
