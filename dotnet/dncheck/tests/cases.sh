@@ -226,6 +226,204 @@ resharper_restore() {
   ! grep -q "'Wanted'\|'Once'" "$out" || fail 'a disabled rule was reported'
 }
 
+# Every comment of a block counts, not only the lowest. One behind code is no block.
+resharper_stacked() {
+  printf 'namespace Lib;\n\n// ReSharper disable once UnusedType.Global\n// ReSharper disable once ClassNeverInstantiated.Global\npublic class Once;\n// ReSharper disable once UnusedType.Global\n\npublic class Apart;\n' >src/Lib/Dead.cs
+  want 1 "'Apart' is never used" . --dead-code
+  ! grep -q "'Once'" "$out" || fail 'the upper one of two comments was not honoured'
+  printf 'namespace Lib;\n\npublic class One; // ReSharper disable once UnusedType.Global\npublic class Two; // ReSharper disable once ClassNeverInstantiated.Global\npublic class Three;\n' >src/Lib/Dead.cs
+  want 1 "'Three' is never used" . --dead-code
+}
+
+# Operators come as a set, so an unused one is no finding. A method beside them is, and so is a parameter that an operator ignores.
+unused_operators() {
+  cat >src/Lib/Money.cs <<'CS'
+namespace Lib;
+
+public readonly struct Money(int value)
+{
+    public int Value { get; } = value;
+
+    public static bool operator ==(Money a, Money b) => a.Value == b.Value;
+
+    public static bool operator !=(Money a, Money b) => a.Value != b.Value;
+
+    public static Money operator +(Money a, Money b) => new(a.Value + b.Value);
+
+    public static Money operator -(Money a, Money ignored) => a;
+
+    public static implicit operator Money(int value) => new(value);
+
+    public static explicit operator int(Money a) => a.Value;
+
+    public static Money Doubled(Money a) => new(a.Value * 2);
+
+    public override bool Equals(object? obj) => obj is Money other && this.Value == other.Value;
+
+    public override int GetHashCode() => this.Value;
+}
+CS
+  lib 'new Money(1).Value'
+  want 1 "Method 'Doubled' is never used" . --dead-code
+  grep -q "Parameter 'ignored' is never used" "$out" || fail 'an unused parameter of an operator was missed'
+  ! grep -q "'op_" "$out" || fail 'an unused operator was reported'
+}
+
+# An interface can make what it inherits abstract again. Nothing implements that member, and nobody can call it.
+abstract_again() {
+  cat >src/Lib/Again.cs <<'CS'
+using System;
+
+namespace Lib;
+
+public interface IOne
+{
+    int Size { get; }
+
+    event Action Done;
+
+    static abstract int Count();
+
+    int Go(int x);
+
+    int Went() => 1;
+}
+
+public interface ITwo : IOne
+{
+    abstract int IOne.Size { get; }
+
+    abstract event Action IOne.Done;
+
+    static abstract int IOne.Count();
+
+    abstract int IOne.Go(int x);
+
+    abstract int IOne.Went();
+}
+
+public sealed class Both : ITwo
+{
+    public event Action? Done;
+
+    public int Size => 1;
+
+    public static int Count() => 2;
+
+    public int Go(int x)
+    {
+        this.Done?.Invoke();
+        return x;
+    }
+
+    public int Went() => 3;
+}
+
+public static class Again
+{
+    public static int All()
+    {
+        ITwo two = new Both();
+        two.Done += () => { };
+
+        return two.Size + two.Go(1) + two.Went() + Of<Both>();
+    }
+
+    private static int Of<T>() where T : ITwo => T.Count();
+}
+CS
+  lib 'Again.All()'
+  want 0 'no issues found' . --dead-code
+}
+
+# What an implementation does with a parameter or a type parameter is why the contract has it.
+parameters_of_a_contract() {
+  cat >src/Lib/Book.cs <<'CS'
+using System;
+
+namespace Lib;
+
+public interface IBook
+{
+    string Add<TPlain>();
+
+    string Hide<TExplicit>(string explicitly);
+
+    string Given<TDefault>() => "";
+
+    string Drop<TNever>(string never);
+}
+
+public interface IElsewhere
+{
+    string Far<TFar>(string far);
+}
+
+public interface IShelf : IBook;
+
+public interface IMade<TSelf> where TSelf : IMade<TSelf>
+{
+    static abstract string Name<TStatic>();
+}
+
+public class Page
+{
+    public string Add<T>() => typeof(T).Name;
+
+    public virtual string Turn<TVirtual>() => "";
+
+    public virtual string Tear<TNeverEither>() => "";
+}
+
+public abstract class Cover : Page
+{
+    public abstract string Put<TAbstract>();
+}
+
+public sealed class Book : Cover, IShelf, IMade<Book>, IDisposable
+{
+    public static string Name<T>() => typeof(T).Name;
+
+    public string Given<T>() => typeof(T).Name;
+
+    public override string Put<T>() => typeof(T).Name;
+
+    public override string Turn<T>() => typeof(T).Name;
+
+    public override string Tear<T>() => "";
+
+    string IBook.Hide<T>(string text) => text + typeof(T).Name;
+
+    string IBook.Drop<T>(string text) => "";
+
+    void IDisposable.Dispose()
+    {
+    }
+}
+
+public static class Books
+{
+    public static string Far(IElsewhere elsewhere) => elsewhere.Far<int>("c");
+
+    public static string All()
+    {
+        using var book = new Book();
+        IBook one = book;
+        Cover two = book;
+
+        return one.Add<int>() + one.Hide<int>("a") + one.Given<int>() + one.Drop<int>("b") + two.Put<int>() + two.Turn<int>() + two.Tear<int>() + Of<Book>();
+    }
+
+    private static string Of<T>() where T : IMade<T> => T.Name<int>();
+}
+CS
+  lib 'Books.All().Length + Books.Far(null!).Length'
+  want 1 "Type parameter 'TNever' is never used" . --dead-code
+  grep -q "Type parameter 'TNeverEither' is never used" "$out" || fail 'a type parameter that no override uses was missed'
+  grep -q "Parameter 'never' is never used" "$out" || fail 'a parameter that no implementation uses was missed'
+  [ "$(grep -c 'dead-code/all' "$out")" -eq 3 ] || fail 'something that an implementation uses was reported'
+}
+
 extension_block() {
   case "$sdk" in 8.* | 9.*) return 0 ;; esac
   printf 'namespace Lib;\n\npublic static class Ext\n{\n    extension(int x)\n    {\n        public int Alive() => x;\n\n        public int Gone() => x + 1;\n\n        public int GoneToo => x + 2;\n    }\n}\n' >src/Lib/Ext.cs
@@ -2684,7 +2882,7 @@ users_outside_a_filter() {
 all="skipped_folder file_outside_root settings_outside_root solution_elsewhere project_left_out project_not_in_solution
 no_reference_assembly generator_edit generator_gives_nothing sees_a_moved_file sees_a_deleted_file
 sees_an_import two_questions failed_compile_keeps_no_log failed_build_keeps_no_log own_error_log analyzers_off links
-link_cycle under_a_folder_named_obj resharper_restore extension_block glob_without_match environment same_size_same_time
+link_cycle under_a_folder_named_obj resharper_restore resharper_stacked unused_operators abstract_again parameters_of_a_contract extension_block glob_without_match environment same_size_same_time
 space_in_path docs_and_plain_build two_frameworks pack_on_build leaves_no_trace own_build_is_untouched using_order generated_code debug_only_code debug_only_in_a_project_file debug_asked_for_by_another_name debug_only_member fsharp_project old_json_is_removed the_cause_and_not_what_follows
 environment_in_a_response_file after_a_delete killed_with_a_build_running no_build_to_wait_for edited_while_it_waits output_of_another_state warnings_as_errors other_rules_that_stop_a_build file_asked_for_by_an_item warnings_as_errors_in_own_obj same_project_name missing_sdk other_sdk bad_doc_comment
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
