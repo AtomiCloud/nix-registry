@@ -117,7 +117,7 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
             case IMethodSymbol method:
                 Kind? kind = method.MethodKind switch
                 {
-                    MethodKind.Ordinary => Kind.Method,
+                    MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation => Kind.Method,
                     MethodKind.UserDefinedOperator or MethodKind.Conversion => Kind.Operator,
                     MethodKind.Constructor => Kind.Constructor,
                     MethodKind.LocalFunction => Kind.LocalFunction,

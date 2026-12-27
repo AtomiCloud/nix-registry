@@ -135,17 +135,20 @@ internal sealed class DeadCode
     }
 
     // Honours the comments the old tool honours: `// ReSharper disable [once] Rule`, for the next line or until `// ReSharper restore Rule`.
+    // Several of them can stand above one line.
     private bool IsDisabled(Place place, string rule)
     {
         if (this.sheets.Select(s => s.Comments.GetValueOrDefault(place.File!)).FirstOrDefault(c => c is not null) is not { } comments) return false;
         var off = false;
+        var above = place.Line - 1;
+        while (above > 0 && comments.Exists(c => c.Line == above)) above--;
         foreach (var (line, text) in comments.TakeWhile(c => c.Line <= place.Line))
         {
             var words = text.Split(' ');
             if (words.Length < 2 || !(words.Contains("All") || words.Contains(rule))) continue;
             if (words[0] == "restore") off = false;
             else if (words[0] == "disable" && words[1] != "once") off = true;
-            else if (words[0] == "disable" && line >= place.Line - 1) return true;
+            else if (words[0] == "disable" && line > above) return true;
         }
         return off;
     }
@@ -181,11 +184,14 @@ internal sealed class DeadCode
         }
     }
 
+    // What implements or overrides a method can use the type parameter where the method itself does not.
     private void CheckTypeParameters(Member member)
     {
-        foreach (var parameter in member.TypeParameters)
+        var bodies = this.Bodies(member.Id).Skip(1).Select(b => this.members.GetValueOrDefault(b)).OfType<Member>().Prepend(member).ToList();
+        foreach (var (parameter, i) in member.TypeParameters.Select((p, i) => (p, i)))
         {
-            if (this.Of(parameter.Id) == Use.None) this.Found("UnusedTypeParameter", parameter.Place, $"Type parameter '{parameter.Name}' is never used");
+            if (bodies.TrueForAll(b => b.TypeParameters.Count <= i || this.Of(b.TypeParameters[i].Id) == Use.None))
+                this.Found("UnusedTypeParameter", parameter.Place, $"Type parameter '{parameter.Name}' is never used");
         }
     }
 
