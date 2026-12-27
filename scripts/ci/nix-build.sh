@@ -52,6 +52,8 @@ nix shell --max-jobs 1 --cores 2 nixpkgs#bash \
   dotnetlint --version &&
   dn-inspect --version &&
   dncheck --version &&
+  knip --version &&
+  knip-bun --version &&
   deadcode --version &&
   dlint --version &&
   chart-checks --version &&

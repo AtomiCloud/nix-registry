@@ -28,6 +28,8 @@ REGISTRY_PACKAGES=(
   upstash
   action_docs
   typescript_json_schema
+  knip
+  knip-tests
   swagger_typescript_api
   dotnetsay
   dotnet-ef

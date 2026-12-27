@@ -54,5 +54,11 @@
     "tarballHash": "sha256-m44a05F6ZdU8WrdNBqz17I2UHjsCvZvV0DXWgA5TMZg=",
     "npmDepsHash": "sha256-oqgxPhBJlconDk3XX2/TJZcE96hkzqrplci6WmMOiZY=",
     "nativeBuild": true
+  },
+  "knip": {
+    "npm": "knip",
+    "version": "6.23.0",
+    "tarballHash": "sha256-MBDTaWWTtztebSjtNz19PrnybQiDAwsoL9d3pOadXRs=",
+    "npmDepsHash": "sha256-Uy6nW0bMsswJjDLBwkgdrawv7/YXyeFSp/kgJHSicmM="
   }
 }

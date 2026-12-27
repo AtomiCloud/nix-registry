@@ -128,6 +128,7 @@
             # Builds a fixture CLI with lib.buildBunCli and runs it, so the
             # builder itself is covered, not only its consumers.
             bun-cli-builder = packages.bun-cli-fixture;
+            knip-cache = packages.knip-tests;
             # Runs chart-checks end to end in the sandbox (no network): every source kind,
             # every refusal, and `check` offline after `install`.
             chart-checks-tests = packages.chart-checks-tests;
