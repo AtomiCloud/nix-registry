@@ -56,7 +56,7 @@
  export const buildLineStarts = (sourceText) => {
 --- /dev/null
 +++ b/dist/util/syntax-cache.js
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,71 @@
 +import { createHash, randomUUID } from 'node:crypto';
 +import fs from 'node:fs';
 +import path from 'node:path';
@@ -76,10 +76,14 @@
 +export const setSyntaxCacheLocation = (directory) => {
 +    const runtime = process.versions.bun ? `bun-${process.versions.bun}` : `node-${process.versions.node}`;
 +    const identity = `${version}-${parserVersion}-${runtime}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
-+    location = directory && parserVersion ? path.resolve(directory, `syntax-v1-${identity}`) : undefined;
++    location = directory && parserVersion ? path.resolve(directory, `syntax-v2-${identity}`) : undefined;
 +};
 +const valid = (result) => result?.program?.type === 'Program' && Array.isArray(result.program.body)
-+    && Array.isArray(result.comments) && Array.isArray(result.module?.staticImports) && Array.isArray(result.errors);
++    && typeof result.program.sourceType === 'string' && Number.isFinite(result.program.start) && Number.isFinite(result.program.end)
++    && Array.isArray(result.comments) && Array.isArray(result.errors) && typeof result.module?.hasModuleSyntax === 'boolean'
++    && Array.isArray(result.module.staticImports) && Array.isArray(result.module.staticExports)
++    && Array.isArray(result.module.dynamicImports) && Array.isArray(result.module.importMetas);
++const checksum = (key, bytes) => createHash('sha256').update(key).update('\0').update(bytes).digest('hex');
 +
 +// Only parser inputs and raw syntax cross process boundaries. Resolution,
 +// configuration, discovery and graph analysis are always performed again.
@@ -92,8 +96,11 @@
 +    const file = path.join(directory, `${key}.bin`);
 +    try {
 +        const record = deserialize(fs.readFileSync(file));
-+        if (record?.key === key && valid(record.result))
-+            return record.result;
++        if (record?.key === key && record.payload instanceof Uint8Array && record.checksum === checksum(key, record.payload)) {
++            const result = deserialize(record.payload);
++            if (valid(result))
++                return result;
++        }
 +    }
 +    catch {
 +        // Missing, unreadable or corrupt entries are cache misses.
@@ -104,7 +111,8 @@
 +        const syntax = { program: result.program, module: result.module, comments: result.comments, errors: result.errors };
 +        if (!valid(syntax))
 +            return result;
-+        const bytes = serialize({ key, result: syntax });
++        const payload = serialize(syntax);
++        const bytes = serialize({ key, payload, checksum: checksum(key, payload) });
 +        fs.mkdirSync(directory, { recursive: true });
 +        temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
 +        fs.writeFileSync(temporary, bytes);

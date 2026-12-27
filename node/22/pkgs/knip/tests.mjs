@@ -3,12 +3,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { deserialize, serialize } from 'node:v8';
 import { pathToFileURL } from 'node:url';
 
 const [patched, stock] = process.argv.slice(2).map(p => path.resolve(p));
 const group = process.env.CACHE_TEST_GROUP ?? 'all';
 const { setSyntaxCacheLocation, parseWithSyntaxCache } = await import(pathToFileURL(`${patched}/dist/util/syntax-cache.js`));
+const require = createRequire(`${patched}/package.json`);
+const { parseSync } = await import(pathToFileURL(require.resolve('oxc-parser')));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cache-parity-'));
 let cases = 0;
 const put = (file, text) => {
@@ -27,7 +31,7 @@ try {
   const options = { sourceType: 'unambiguous', experimentalRawTransfer: false };
   const parse = text => parseWithSyntaxCache('source.ts', text, options, () => {
     parses++;
-    return { program: { type: 'Program', body: [{ type: 'ExpressionStatement', text }] }, module: { staticImports: [] }, comments: [], errors: [] };
+    return parseSync('source.ts', text, options);
   });
   const cacheFiles = directory => fs.readdirSync(directory, { recursive: true }).filter(name => name.endsWith('.bin')).map(name => path.join(directory, name));
   test('identical parser inputs reuse raw syntax without retaining mutable objects', () => {
@@ -39,27 +43,44 @@ try {
     assert.notEqual(first, second);
   });
   test('changed bytes choose a different entry, independently of file times', () => {
-    assert.equal(parse('const value = 2;').program.body[0].text, 'const value = 2;');
+    assert.equal(parse('const value = 2;').program.body[0].declarations[0].init.value, 2);
     assert.equal(parses, 2);
     assert.equal(cacheFiles(syntaxRoot).length, 2);
   });
   test('persisted records contain only parser syntax and their key', () => {
     for (const file of cacheFiles(syntaxRoot)) {
       const record = deserialize(fs.readFileSync(file));
-      assert.deepEqual(Object.keys(record).sort(), ['key', 'result']);
-      assert.deepEqual(Object.keys(record.result).sort(), ['comments', 'errors', 'module', 'program']);
+      assert.deepEqual(Object.keys(record).sort(), ['checksum', 'key', 'payload']);
+      assert.deepEqual(Object.keys(deserialize(record.payload)).sort(), ['comments', 'errors', 'module', 'program']);
     }
+  });
+  test('matching-key partial parser envelopes and damaged payloads are misses', () => {
+    for (const file of cacheFiles(syntaxRoot)) {
+      const record = deserialize(fs.readFileSync(file));
+      record.payload = serialize({ program: { type: 'Program', sourceType: 'module', start: 0, end: 16, body: [] }, module: { hasModuleSyntax: true, staticImports: [] }, comments: [], errors: [] });
+      record.checksum = createHash('sha256').update(record.key).update('\0').update(record.payload).digest('hex');
+      fs.writeFileSync(file, serialize(record));
+    }
+    parse('const value = 1;');
+    assert.equal(parses, 3);
+    for (const file of cacheFiles(syntaxRoot)) {
+      const record = deserialize(fs.readFileSync(file));
+      record.payload[0] ^= 1;
+      fs.writeFileSync(file, serialize(record));
+    }
+    parse('const value = 1;');
+    assert.equal(parses, 4);
   });
   test('corrupt syntax records fall back to the parser', () => {
     for (const file of cacheFiles(syntaxRoot)) fs.writeFileSync(file, serialize({ bad: 'shape' }));
     parse('const value = 1;');
-    assert.equal(parses, 3);
+    assert.equal(parses, 5);
   });
   test('unwritable syntax cache remains optional', () => {
     put(`${root}/blocked`, 'file');
     setSyntaxCacheLocation(`${root}/blocked`);
     parse('const value = 3;');
-    assert.equal(parses, 4);
+    assert.equal(parses, 6);
     setSyntaxCacheLocation(undefined);
   });
 
@@ -125,15 +146,16 @@ try {
     parity('imported module restored', 'repository');
     test('real CLI persistence contains only raw parser records', () => {
       const directory = `${root}/patched-cache`;
-      assert.ok(fs.readdirSync(directory).every(name => name.startsWith('syntax-v1-')));
+      assert.ok(fs.readdirSync(directory).every(name => name.startsWith('syntax-v2-')));
       const files = cacheFiles(directory);
       assert.ok(files.length > 0);
       for (const file of files) {
         const record = deserialize(fs.readFileSync(file));
-        assert.deepEqual(Object.keys(record).sort(), ['key', 'result']);
-        assert.deepEqual(Object.keys(record.result).sort(), ['comments', 'errors', 'module', 'program']);
-        assert.equal(record.result.program.type, 'Program');
-        assert.ok(Array.isArray(record.result.program.body));
+        assert.deepEqual(Object.keys(record).sort(), ['checksum', 'key', 'payload']);
+        const syntax = deserialize(record.payload);
+        assert.deepEqual(Object.keys(syntax).sort(), ['comments', 'errors', 'module', 'program']);
+        assert.equal(syntax.program.type, 'Program');
+        assert.ok(Array.isArray(syntax.program.body));
       }
     });
   }

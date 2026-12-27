@@ -11,7 +11,9 @@ versions. File times never validate an entry. Cached parsing uses the parser's
 ordinary serializable representation; uncached parsing retains its default raw
 transfer option. Returned syntax objects are loaded anew, so analysis cannot
 mutate the persisted tree. Entries are renamed atomically; unreadable, invalid
-or unwritable cache data falls back to ordinary parsing.
+or unwritable cache data falls back to ordinary parsing. A checksum binds the
+serialized payload to its input key; the consumed parser envelope is validated
+before reuse.
 
 Use `knip` or `knip-bun` with `--cache --cache-location <directory>`. Preserve that
 directory in CI. No timestamp restoration or persistent file index is needed.
