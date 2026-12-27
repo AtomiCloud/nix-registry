@@ -1,3 +1,27 @@
+## [6.12.0](https://github.com/AtomiCloud/nix-registry/compare/v6.11.0...v6.12.0) (2026-12-27)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **dncheck:** count an import file's property once for all its pages ([d74c437](https://github.com/AtomiCloud/nix-registry/commit/d74c4377e9ff1e9c5a9209bd5e4492b6fdfb1f55))
+* **dncheck:** do not fail at `Keys.Contains`, and say when dncheck fails ([769db5a](https://github.com/AtomiCloud/nix-registry/commit/769db5a935aa4ae47255a70d916bd6a0b654204a))
+* **dncheck:** do not take the name on a logger for an object ([91f7f16](https://github.com/AtomiCloud/nix-registry/commit/91f7f16bfc60ebdc916be266a478358d56694cf5))
+* **dncheck:** follow a row through every pattern that names it ([548cbb8](https://github.com/AtomiCloud/nix-registry/commit/548cbb81d19d4eca04f4f7b5efd8692df025f763))
+* **dncheck:** see classes that a search finds, and objects in a bag ([e697726](https://github.com/AtomiCloud/nix-registry/commit/e697726c5af0f7f1c171f342f4ac54a849185916))
+* **dncheck:** see classes that the program finds by reflection ([3a89890](https://github.com/AtomiCloud/nix-registry/commit/3a898901a7579012bce5ee159df02e1402ba3563))
+* **dncheck:** see what our generic code makes, and all that gets wider ([5b0bdec](https://github.com/AtomiCloud/nix-registry/commit/5b0bdec3a55b4a47b4f0a0ade3779d4d69254869))
+* **dncheck:** silence what a session stores and a test compares ([e9622d7](https://github.com/AtomiCloud/nix-registry/commit/e9622d7be7f591e33b820f9ef4f2e69f984456b1))
+* **dncheck:** silence what is compared, handed on or only told ([d9da98d](https://github.com/AtomiCloud/nix-registry/commit/d9da98d8165f0848ed065dcb835bf6a93a57b874))
+* **dncheck:** silence what our code treats as something wider ([a7e4de5](https://github.com/AtomiCloud/nix-registry/commit/a7e4de5ce58423f7408315ab49372eccf9a901b0))
+
+
+### ✨ New Packages ✨
+
+* **dncheck:** follow a value through generic code of our own ([ab67ce6](https://github.com/AtomiCloud/nix-registry/commit/ab67ce6153b0c25f1fa0f20ef4d796c0e68cf48f))
+* **dncheck:** name dead code in .razor and .cshtml files ([d9ab050](https://github.com/AtomiCloud/nix-registry/commit/d9ab050d91c13a2d86f501a9a0fee6e136fcbe54))
+* **dncheck:** name the part of a returned tuple that nobody reads ([2d0484b](https://github.com/AtomiCloud/nix-registry/commit/2d0484b4eb43e2aecac4a7b20ec52ecf9986f8d2))
+* **dncheck:** name what is only filled, and a needless delegate list ([eb1f87d](https://github.com/AtomiCloud/nix-registry/commit/eb1f87d2c9cb7daf89cf2fd2f58bb5fa055e9f1f))
+
 ## [6.11.0](https://github.com/AtomiCloud/nix-registry/compare/v6.10.0...v6.11.0) (2026-12-26)
 
 
