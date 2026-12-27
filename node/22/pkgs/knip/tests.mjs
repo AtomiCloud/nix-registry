@@ -63,9 +63,10 @@ try {
     }
     parse('const value = 1;');
     assert.equal(parses, 3);
+    const replacement = parseSync('source.ts', 'const value = 99;', options);
     for (const file of cacheFiles(syntaxRoot)) {
       const record = deserialize(fs.readFileSync(file));
-      record.payload[0] ^= 1;
+      record.payload = serialize({ program: replacement.program, module: replacement.module, comments: replacement.comments, errors: replacement.errors });
       fs.writeFileSync(file, serialize(record));
     }
     parse('const value = 1;');
