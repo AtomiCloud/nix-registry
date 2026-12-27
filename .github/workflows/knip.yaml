@@ -1,0 +1,21 @@
+name: Parse cache correctness
+
+on:
+  push:
+    paths:
+      - 'node/22/pkgs/knip/**'
+      - '.github/workflows/knip.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: AtomiCloud/actions.setup-nix@v3
+        with:
+          namespacelabs: 'false'
+      - name: Run offline cache and planted-fault checks
+        run: nix build .#knip-tests --no-link --print-build-logs --max-jobs 2 --cores 2

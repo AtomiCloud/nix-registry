@@ -169,6 +169,19 @@ try {
         assert.equal(reference.status, 0, reference.stdout);
       }
     });
+  if (group === 'all' || group === 'structural') {
+    parity('imported-module baseline', 'repository');
+    fs.unlinkSync(helper);
+    test('repository: deleted imported module remains an unresolved finding', () => {
+      const reference = run(stock, 'repository', false);
+      assert.equal(reference.status, 1, reference.stdout);
+      assert.ok(reference.stdout.includes('./helper'), reference.stdout);
+      assert.deepEqual(run(patched, 'repository', false), reference);
+      assert.deepEqual(run(patched, 'repository', true), reference);
+    });
+    put(helper, 'export const used = 1;\n');
+    parity('imported module restored', 'repository');
+  }
   if (group === 'all' || group === 'files')
     for (const mode of ['repository', 'production']) {
       parity('clean, cold cache', mode);
