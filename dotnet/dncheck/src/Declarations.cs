@@ -113,6 +113,7 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
                 {
                     Accessors = [.. accessors.Where(a => !about.HasFlag(Is.Auto) && a.Syntax is AccessorDeclarationSyntax).Select(a => new Member(Kind.Method, "", ((AccessorDeclarationSyntax)a.Syntax!).Keyword.ValueText, this.About(a.Symbol), this.At(a.Symbol), null, [], []))],
                 };
+            case IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } nameless: return new(Kind.Signature, id, "delegate", about, place, null, this.Parameters(nameless.Parameters), []);
             case IMethodSymbol method:
                 Kind? kind = method.MethodKind switch
                 {
@@ -128,7 +129,10 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
                 var body = method.PartialImplementationPart ?? method;
                 if (body is { IsAbstract: false, IsExtern: false, IsPartialDefinition: false, DeclaringSyntaxReferences.Length: > 0 }) about |= Is.Body;
                 if (!ReferenceEquals(body, method)) about |= Is.Partial;
-                return new(kind.Value, id, method.Name, about | Overriding(method.OverriddenMethod), place, this.Name(method.OverriddenMethod), this.Parameters(body.Parameters), this.Parameters(method.TypeParameters));
+                return new(kind.Value, id, method.Name, about | Overriding(method.OverriddenMethod), place, this.Name(method.OverriddenMethod), this.Parameters(body.Parameters), this.Parameters(method.TypeParameters))
+                {
+                    Parts = method.MethodKind == MethodKind.Ordinary && Names.Tuple(method) is { } tuple ? [.. tuple.TupleElements.Select((e, i) => new Parameter(Names.Part(id, i), e.Name, this.At(e)))] : [],
+                };
             default: return null;
         }
     }
@@ -141,6 +145,9 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
 
     private Place At(ISymbol symbol) => symbol.Locations.FirstOrDefault(l => l.IsInSource && !isGenerated(l.SourceTree!.FilePath)) is { } place
         ? new(place.SourceTree!.FilePath, place.GetLineSpan().StartLinePosition.Line + 1, place.SourceSpan.Start)
+        : symbol.Locations.Where(l => l.IsInSource).Select(l => (l.SourceSpan.Start, Line: l.GetMappedLineSpan())).FirstOrDefault(l => l.Line.HasMappedPath && Web.IsPage(l.Line.Path)) is { Line.Path: { } page } written
+        // Each page has its own copy of what an import file injects, and only the place in the page itself is the same for all.
+        ? new(page, written.Line.StartLinePosition.Line + 1, (written.Line.StartLinePosition.Line << 12) + Math.Min(written.Line.StartLinePosition.Character, 4095))
         : new(null, 0, 0);
 
     private Is About(ISymbol symbol)

@@ -27,6 +27,7 @@ internal sealed class DeadCode
         this.sheets = sheets;
         this.Join();
         foreach (var (name, use) in sheets.SelectMany(s => s.Uses)) this.Add(name, (Use)use);
+        foreach (var (name, use) in Flow.Follow(sheets, this.Known)) this.Add(name, use);
 
         var types = new Dictionary<string, TypeSheet>(StringComparer.Ordinal);
         foreach (var type in sheets.SelectMany(s => s.Types)) types.TryAdd(this.Known(type.Self.Id), type);
@@ -60,7 +61,7 @@ internal sealed class DeadCode
         return report.findings;
     }
 
-    // A file that two projects share declares one thing, under two names.
+    // A file that two projects share declares one thing, under two names. So does an `_Imports.razor` for each page.
     private void Join()
     {
         var places = new Dictionary<(string, int, Kind), string>();
@@ -73,12 +74,12 @@ internal sealed class DeadCode
         }
     }
 
-    // A parameter belongs to its method, `method#p0`, and what is said of all private constructors to their type.
+    // A parameter belongs to its method, `method#p0`, as does a part of what it returns, and what is said of all private constructors to their type.
     private string Known(string name)
     {
         if (this.same.Count == 0) return name;
         var end = name.IndexOf('#', name.IndexOf('|') + 1);
-        while (end >= 0 && end + 1 < name.Length && name[end + 1] is not ('p' or 't')) end = name.IndexOf('#', end + 1);
+        while (end >= 0 && end + 1 < name.Length && name[end + 1] is not ('p' or 't' or 'r')) end = name.IndexOf('#', end + 1);
         return this.same.TryGetValue(name, out var first) ? first
             : end > 0 && this.same.TryGetValue(name[..end], out var owner) ? owner + name[end..]
             : name;
@@ -97,11 +98,17 @@ internal sealed class DeadCode
     private void ByFramework(TypeSheet type, Dictionary<string, TypeSheet> types)
     {
         if (type.Scans.Any(s => this.Has(Frameworks.Scan(type.Self.Id.Split('|')[0], s), Use.Call))) this.Add(type.Self.Id, Use.Create | Use.Mention);
-        var use = (this.Has(type.Self.Id, Use.Fill | Use.Give) ? Use.Write | Use.Framework : Use.None) | (this.Has(type.Self.Id, Use.Track) ? Use.Write | Use.Read | Use.Framework : Use.None);
+        var isTracked = this.Has(type.Self.Id, Use.Track) || (this.Has(type.Self.Id, Use.Tell) && !this.Has(type.Self.Id, Use.Setting));
+        var use = isTracked ? Use.Write | Use.Read | Use.Framework : this.Has(type.Self.Id, Use.Fill | Use.Give | Use.Tell) ? Use.Write | Use.Framework : Use.None;
         if (use == Use.None) return;
+        if (this.Has(type.Self.Id, Use.Pass)) use |= Use.Read;
+        var isWatched = this.Has(type.Self.Id, Use.Watch);
+        // `order.Lines.Add(new Line { Sku = 1 })`: the session of the order stores the line.
+        var isStored = isWatched && this.Has(type.Self.Id, Use.Made);
         for (var t = type; t is not null; t = t.Base is { } b ? types.GetValueOrDefault(this.Known(b)) : null)
         {
-            foreach (var member in t.Members.Where(m => !m.Is.HasFlag(Is.Static)).Where(m => m.Kind == Kind.Property || (m.Kind == Kind.Field && m.Is.HasFlag(Is.Public) && this.Has(type.Self.Id, Use.Track | Use.Give)))) this.Add(member.Id, use);
+            foreach (var member in t.Members.Where(m => !m.Is.HasFlag(Is.Static)).Where(m => m.Kind == Kind.Property || (m.Kind == Kind.Field && m.Is.HasFlag(Is.Public) && this.Has(type.Self.Id, Use.Track | Use.Tell | Use.Give))))
+                this.Add(member.Id, isStored || (isWatched && this.Has(member.Id, Use.Change)) ? use | Use.Read : use);
         }
     }
 
@@ -214,6 +221,7 @@ internal sealed class DeadCode
                 }
                 if (!isBase && member.Kind == Kind.Method && ReturnIgnored(member, used))
                     this.Found($"UnusedMethodReturnValue.{scope}", member.Place, $"Return value of '{member.Name}' is never used");
+                this.CheckParts(member);
                 this.CheckParameters(member, scope);
                 this.CheckTypeParameters(member);
                 break;
@@ -269,6 +277,15 @@ internal sealed class DeadCode
             this.Found($"UnusedMember.{Scope(accessor)}", accessor.Place, $"Accessor '{property.Name}.{accessor.Name}' is never used");
     }
 
+    // Every call takes the tuple apart, and none takes this part.
+    private void CheckParts(Member method)
+    {
+        var bodies = this.Bodies(method.Id).ToList();
+        if (!bodies.Exists(b => this.Has(b, Use.Parts)) || bodies.Exists(b => this.Has(b, Use.ResultUsed | Use.Subscribe))) return;
+        foreach (var (part, number) in method.Parts.Select((p, i) => (p, i)).Where(p => bodies.TrueForAll(b => this.Of(Names.Part(b, p.i)) == Use.None)))
+            this.Found("UnusedTupleComponentInReturnValue", part.Place, $"Part {number + 1} of what '{method.Name}' returns, '{part.Name}', is never read");
+    }
+
     private void CheckParameters(Member method, string scope)
     {
         // Given to somebody as a delegate, and that says which parameters there are.
@@ -300,6 +317,11 @@ internal sealed class DeadCode
             this.CheckTypeParameters(member);
             return;
         }
+        if (member.Kind == Kind.Signature)
+        {
+            if (member.Parameters.TrueForAll(p => this.Of(p.Id) == Use.None)) this.Found("UnusedAnonymousMethodSignature", member.Place, "The parameter list of this 'delegate' is never used");
+            return;
+        }
         if (member.Name.Trim('_').Length == 0) return;
         if (member.Kind == Kind.LambdaParameter)
         {
@@ -312,6 +334,6 @@ internal sealed class DeadCode
     private static string Scope(Member member) => member.Is.HasFlag(Is.Private) ? "Local" : "Global";
 
     private static bool ReturnIgnored(Member method, Use used) =>
-        method.Is.HasFlag(Is.ReturnsValue) && (used & Use.Call) != 0 && (used & Use.ResultUsed) == 0
+        method.Is.HasFlag(Is.ReturnsValue) && (used & Use.Call) != 0 && (used & (Use.ResultUsed | Use.Parts)) == 0
         && ((used & Use.AwaitDiscarded) == 0 || method.Is.HasFlag(Is.Async));
 }

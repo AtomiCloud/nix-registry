@@ -22,6 +22,9 @@ public sealed class Facts : DiagnosticAnalyzer
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
         [new("DNCHECK", "Facts", "Facts", "DnCheck", DiagnosticSeverity.Hidden, isEnabledByDefault: true, customTags: WellKnownDiagnosticTags.NotConfigurable)];
 
+    /// <summary>What comes behind the name of the facts when there are none, because dncheck itself failed.</summary>
+    public const string Failed = ".failed";
+
     /// <summary>The compiler loads each analyzer into a place of its own.</summary>
     internal static AssemblyLoadContext Own { get; } = AssemblyLoadContext.GetLoadContext(typeof(Facts).Assembly)!;
 
@@ -34,7 +37,20 @@ public sealed class Facts : DiagnosticAnalyzer
             if (!start.Options.AnalyzerConfigOptionsProvider.GlobalOptions.TryGetValue("dncheck_given", out var place)) return;
             var about = About.Load(File.ReadLines(Encoding.UTF8.GetString(Convert.FromBase64String(place))));
             var sheet = Task.Run(() => Make((CSharpCompilation)start.Compilation, start.Options, about, start.CancellationToken), start.CancellationToken);
-            start.RegisterCompilationEndAction(_ => sheet.GetAwaiter().GetResult().Save(about.Facts + ".new"));
+            File.Delete(about.Facts + Failed);
+            start.RegisterCompilationEndAction(_ =>
+            {
+                try
+                {
+                    sheet.GetAwaiter().GetResult().Save(about.Facts + ".new");
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // Of what an analyzer throws, the compiler only prints the message.
+                    File.WriteAllText(about.Facts + Failed, $"{(e as AggregateException)?.Flatten().InnerException ?? e}");
+                    throw;
+                }
+            });
         });
     }
 
@@ -60,9 +76,12 @@ public sealed class Facts : DiagnosticAnalyzer
         var lint = found.Where(d => d.Severity != DiagnosticSeverity.Hidden && !d.IsSuppressed && (d.Id == "AD0001" || (d.Id.StartsWith("IDE", StringComparison.Ordinal) && d.Location.IsInSource && !about.IsGenerated(d.Location.SourceTree!.FilePath))))
             .Select(d => new Finding("lint", d.Id, d.Location.SourceTree?.FilePath ?? about.Project, d.Location.GetLineSpan().StartLinePosition.Line + 1, d.GetMessage()));
         var imports = await Imports.Run(compilation, settings.Values, t => about.IsGenerated(t.FilePath) || settings.IsLeftOut(t));
-        var (uses, inner) = walk.Usage!.Collect();
-        var comments = compilation.SyntaxTrees.Where(t => !about.IsGenerated(t.FilePath)).Select(t => (t.FilePath, Words: DeadCode.Comments(t.GetText().Lines.Select(l => l.ToString())))).Where(c => c.Words.Count > 0);
-        return new Sheet([.. lint, .. imports], walk.Declarations!.Types(), inner, uses, comments.ToDictionary(c => c.FilePath, c => c.Words, StringComparer.Ordinal)) { Read = Read(compilation) };
+        walk.Failure?.Throw();
+        var (uses, inner, flows) = walk.Usage!.Collect();
+        var comments = compilation.SyntaxTrees.Where(t => !about.IsGenerated(t.FilePath)).Select(t => (t.FilePath, Text: t.GetText()))
+            .Concat(options.AdditionalFiles.Where(f => Web.IsPage(f.Path)).Select(f => (FilePath: f.Path, Text: f.GetText(stop)!)))
+            .Select(t => (t.FilePath, Words: DeadCode.Comments(t.Text.Lines.Select(l => l.ToString())))).Where(c => c.Words.Count > 0);
+        return new Sheet([.. lint, .. imports], walk.Declarations!.Types(), inner, uses, comments.ToDictionary(c => c.FilePath, c => c.Words, StringComparer.Ordinal)) { Read = Read(compilation), Flows = flows };
     }
 
     // The checksums that the compiler itself puts into its debug information, so of the bytes that it read.
@@ -115,6 +134,9 @@ public sealed class Facts : DiagnosticAnalyzer
 
         public Declarations? Declarations { get; private set; }
 
+        /// <summary>The compiler goes on after it, and then the next error would hide it.</summary>
+        public System.Runtime.ExceptionServices.ExceptionDispatchInfo? Failure { get; private set; }
+
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = [new("DNWALK", "Walk", "Walk", "DnCheck", DiagnosticSeverity.Hidden, isEnabledByDefault: true, customTags: WellKnownDiagnosticTags.NotConfigurable)];
 
         public override void Initialize(AnalysisContext context)
@@ -123,9 +145,17 @@ public sealed class Facts : DiagnosticAnalyzer
             context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.Analyze);
             context.RegisterCompilationStartAction(start =>
             {
-                var names = new Names(about.Project, about.Owners(start.Compilation));
-                this.Declarations = new Declarations(start.Compilation, names, about.IsGenerated);
-                this.Usage = new Usage(start.Compilation, names, this.Declarations);
+                try
+                {
+                    var names = new Names(about.Project, about.Owners(start.Compilation));
+                    this.Declarations = new Declarations(start.Compilation, names, about.IsGenerated);
+                    this.Usage = new Usage(start.Compilation, names, this.Declarations);
+                }
+                catch (Exception e)
+                {
+                    this.Failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e);
+                    return;
+                }
                 start.RegisterSemanticModelAction(m => this.Usage.Walk(m.SemanticModel));
             });
         }

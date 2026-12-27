@@ -768,6 +768,12 @@ style_error_in_an_edit() {
   ! dotnet build -c Release -v quiet || fail 'a normal build passed because dncheck ran before it'
 }
 
+# Stands in for packages: the tests cannot download any.
+package() { # <name>
+  mkdir "$1" && project "$1/$1.csproj" '' && cp "$here/library/$1.cs" "$1/"
+  dotnet build "$1" -c Release -o packages -v quiet
+}
+
 # What a library does with a type counts only when a call provably hands it over.
 libraries() {
   mkdir library && project library/Library.csproj '' && cp "$here/library/Library.cs" "$here/library/Testing.cs" library/
@@ -781,6 +787,747 @@ libraries() {
   grep -o 'Dead[A-Z][A-Za-z]*' "$here/library/User.cs" | sort -u | diff - "$out.found" || fail 'the names that start with Dead, and no others, must be reported'
 }
 
+only_dead() { # <file>: in its code the names that start with Dead are reported, and no others
+  want 1 'dead-code/all' . --dead-code
+  grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort >"$out.found"
+  grep -o 'Dead[A-Z][A-Za-z]*' "$1" | sort -u | diff - "$out.found" || fail 'the names that start with Dead, and no others, must be reported'
+}
+
+record_as_text_for_anything() {
+  printf 'namespace Lib;\n\npublic record Shown(int Number);\n\npublic record Hidden(int DeadUnread);\n\npublic static class Used\n{\n    public static int Run() => Take($"{new Shown(1)}") + Take(new Hidden(1));\n\n    private static int Take(object value) => value is null ? 1 : 2;\n}\n' >src/Lib/Used.cs
+  lib 'Used.Run()' && only_dead src/Lib/Used.cs
+}
+
+# The library, or generic code of ours, gets all of the object, however it is packed.
+handed_on() {
+  package Handlers && project src/Lib/Lib.csproj '' '<Reference Include="Handlers" HintPath="../../packages/Handlers.dll" />'
+  cat >src/Lib/Used.cs <<'EOF'
+using Handlers;
+
+namespace Lib;
+
+public class InList { public int Number { get; set; } }
+
+public class Outer { public List<Inner> Inners { get; set; } = []; }
+
+public class Inner { public int Number { get; set; } }
+
+public class OnShelf { public int Number { get; set; } }
+
+public class InLetter { public int Number { get; set; } }
+
+public class InBulk { public int Number { get; set; } }
+
+public class Basket { public List<Line> Lines { get; set; } = []; public int DeadInBasket { get; set; } }
+
+public class Line { public int Number { get; set; } }
+
+public class ByHelper { public int Number { get; set; } }
+
+public class ByStore { public int Number { get; set; } }
+
+public class InMap { public int DeadInMap { get; set; } }
+
+public class ByOut { public int DeadByOut { get; set; } }
+
+public class Store<T>
+{
+    private readonly Shelf<T> shelf = new();
+
+    public void Save(T value) => this.shelf.Put(value);
+}
+
+public static class Used
+{
+    public static int Run()
+    {
+        Bus.Publish(Rows.Read<List<InList>>(""));
+        Bus.Publish(Rows.Read<Outer>(""));
+        new Shelf<OnShelf>().Put(Rows.Read<OnShelf>("")!);
+        Bus.Publish(new Letter<InLetter> { Value = Rows.Read<InLetter>("") });
+        Bus.Publish(new Bulk<InBulk> { Items = Rows.Read<List<InBulk>>("") });
+        Rows.Read<Basket>("")!.Lines.Add(new Line { Number = 1 });
+        Ship(Rows.Read<ByHelper>("")!);
+        new Store<ByStore>().Save(Rows.Read<ByStore>("")!);
+        Console.WriteLine(Later.TryRead<ByOut>("", out var one) && one is not null);
+        return Later.Map<InMap>("").Result.Count;
+    }
+
+    private static void Ship<T>(T value) => Bus.Publish(value);
+}
+EOF
+  lib 'Used.Run()' && only_dead src/Lib/Used.cs
+}
+
+# From there on the code does not say what it is. A library had filled it, so it may be read there.
+seen_as_something_else() {
+  package Handlers && project src/Lib/Lib.csproj '' '<Reference Include="Handlers" HintPath="../../packages/Handlers.dll" />'
+  cat >src/Lib/Used.cs <<'EOF'
+using Handlers;
+
+namespace Lib;
+
+public class Animal { public int Legs { get; set; } }
+
+public class Cat : Animal { public int OfCat { get; set; } }
+
+public class Dog : Animal { public int OfDog { get; set; } }
+
+public class Cow : Animal { public int OfCow { get; set; } }
+
+public class Hen : Animal { public int OfHen { get; set; } }
+
+public class Pig : Animal { public int OfPig { get; set; } }
+
+public class InBranch : Animal { public int OfInBranch { get; set; } }
+
+public class InArm { public int OfInArm { get; set; } }
+
+public class OrElse : Animal { public int OfOrElse { get; set; } }
+
+public class Lambda : Animal { public int OfLambda { get; set; } }
+
+public class AsAnimal : Animal { public int OfAsAnimal { get; set; } }
+
+public class IsAnimal : Animal { public int OfIsAnimal { get; set; } }
+
+public class Extended : Animal { public int OfExtended { get; set; } }
+
+public class Spread : Animal { public int OfSpread { get; set; } }
+
+public class ToList : Animal { public int OfToList { get; set; } }
+
+public class InGroup : Animal { public int OfInGroup { get; set; } }
+
+public class Casted { public int OfCasted { get; set; } }
+
+public abstract class Entity { public void Save() => Bus.Publish(this); }
+
+public class Row : Entity { public int OfRow { get; set; } }
+
+public abstract class Envelope { protected Envelope(object body) => Bus.Publish(body); }
+
+public abstract class Box<T> { protected Box(T body) => Bus.Publish(body); }
+
+public class ToBase { public int OfToBase { get; set; } }
+
+public class ToPrimary { public int OfToPrimary { get; set; } }
+
+public class ToBox { public int OfToBox { get; set; } }
+
+public class First : Envelope { public First(ToBase row) : base(row) { } }
+
+public class Second(ToPrimary row) : Envelope(row);
+
+public class Third(ToBox row) : Box<ToBox>(row);
+
+public delegate void Act(object one);
+
+public class ToDelegate { public int OfToDelegate { get; set; } }
+
+public interface IApi { void Send(object one); }
+
+public class ToApi { public int OfToApi { get; set; } }
+
+public interface IQuiet { bool Has(object? one); }
+
+public class Quiet : IQuiet { public bool Has(object? one) => one is not null; }
+
+public class ToQuiet { public int DeadInQuiet { get; set; } }
+
+public abstract class Stored<TId> { public TId? Id { get; set; } public void Store() => Bus.Publish(this); }
+
+public class StoredRow : Stored<int> { public int OfStoredRow { get; set; } }
+
+public interface IAudited;
+
+public abstract class Record;
+
+public class AskedFor : Record, IAudited { public int OfAskedFor { get; set; } }
+
+public class AskedInside : IAudited { public int OfAskedInside { get; set; } }
+
+public class InCase : IAudited { public int OfInCase { get; set; } }
+
+public class InSwitch : IAudited { public int OfInSwitch { get; set; } }
+
+public class CastOver : Record, IAudited { public int OfCastOver { get; set; } }
+
+public class InNot : IAudited { public int OfInNot { get; set; } }
+
+public class InEmpty : IAudited { public int OfInEmpty { get; set; } }
+
+public interface ISpare;
+
+public class AcrossEmpty : ISpare, IAudited { public int OfAcrossEmpty { get; set; } }
+
+public class InPlain : IAudited { public int OfInPlain { get; set; } }
+
+public class InVar : IAudited { public int OfInVar { get; set; } }
+
+public class AskedEmpty : IUnsent { public int DeadAskedEmpty { get; set; } }
+
+public interface IUnsent;
+
+public class OnlyAsked : IAudited { public int DeadOnlyAsked { get; set; } }
+
+public class Shape { public int Corners { get; set; } }
+
+public class Square : Shape { public int DeadInSquare { get; set; } }
+
+public interface INamed;
+
+public class ByInterface : INamed { public int OfByInterface { get; set; } }
+
+public class ByObject { public int OfByObject { get; set; } }
+
+public class Loose { public int OfLoose { get; set; } }
+
+public class InQueue { public int OfInQueue { get; set; } }
+
+public class Listed { public int OfListed { get; set; } }
+
+public class ByReflection { public int OfByReflection { get; set; } }
+
+public class ByName { public int OfByName { get; set; } public int DeadBeside { get; set; } }
+
+public class ByItsType { public int OfByItsType { get; set; } public int DeadBesideIt { get; set; } }
+
+public class StillItself { public int DeadInItself { get; set; } }
+
+public class Parent { public int DeadInParent { get; set; } }
+
+public class Child : Parent { public int DeadInChild { get; set; } }
+
+public class Tested { public int DeadInTested { get; set; } }
+
+public class InLambda { public int DeadInLambda { get; set; } }
+
+public class Counted { public int DeadInCounted { get; set; } }
+
+public interface ICounter<T> { int Count(T one); }
+
+public class Counter<T> : ICounter<T> { public int Count(T one) => one is null ? 0 : 1; }
+
+public static class Used
+{
+    private static readonly List<object> Queue = [];
+
+    public static int Run()
+    {
+        Animal cat = Rows.Read<Cat>("")!;
+        Bus.Publish(cat);
+        Animal later;
+        later = Rows.Read<Dog>("")!;
+        Bus.Publish(later);
+        Bus.Publish(Born());
+        Send(Rows.Read<Hen>("")!);
+        foreach (Animal pig in Rows.Read<List<Pig>>("")!) Bus.Publish(pig);
+        Bus.Publish(Queue.Count > 1 ? Rows.Read<InBranch>("")! : cat);
+        object arm = Queue.Count switch { 1 => Rows.Read<InArm>("")!, _ => "" };
+        Bus.Publish(arm);
+        Bus.Publish(Rows.Read<OrElse>("") ?? later);
+        Func<Animal> make = () => Rows.Read<Lambda>("")!;
+        Bus.Publish(make());
+        Bus.Publish((Rows.Read<AsAnimal>("") as Animal)!);
+        if (Rows.Read<IsAnimal>("") is Animal it) Bus.Publish(it);
+        Rows.Read<Extended>("")!.Ship();
+        Animal[] spread = [.. Rows.Read<List<Spread>>("")!];
+        Bus.Publish(spread);
+        Bus.Publish(Rows.Read<List<ToList>>("")!.ToList<Animal>());
+        Func<Animal> group = Group;
+        Bus.Publish(group());
+        Bus.Publish(Rows.Read<List<Casted>>("")!.Cast<object>().ToList());
+        Rows.Read<Row>("")!.Save();
+        Console.WriteLine(new First(Rows.Read<ToBase>("")!).ToString() + new Second(Rows.Read<ToPrimary>("")!) + new Third(Rows.Read<ToBox>("")!));
+        Act act = one => Bus.Publish(one);
+        act(Rows.Read<ToDelegate>("")!);
+        Rows.Read<IApi>("")!.Send(Rows.Read<ToApi>("")!);
+        IQuiet quiet = new Quiet();
+        Console.WriteLine(quiet.Has(Rows.Read<ToQuiet>("")));
+        var stored = Rows.Read<StoredRow>("")!;
+        stored.Store();
+        Console.WriteLine(stored.Id);
+        Record asked = Rows.Read<AskedFor>("")!;
+        if (asked is IAudited audited) Bus.Publish(audited);
+        var inside = Rows.Read<AskedInside>("")!;
+        Inside(inside);
+        var inCase = Rows.Read<InCase>("")!;
+        Case(inCase);
+        var inSwitch = Rows.Read<InSwitch>("")!;
+        Bus.Publish(Switch(inSwitch)!);
+        var inNot = Rows.Read<InNot>("")!;
+        Not(inNot);
+        var inEmpty = Rows.Read<InEmpty>("")!;
+        Empty(inEmpty);
+        ISpare across = Rows.Read<AcrossEmpty>("")!;
+        if (across is IAudited { } sent) Bus.Publish(sent);
+        var inPlain = Rows.Read<InPlain>("")!;
+        Plain(inPlain);
+        var inVar = Rows.Read<InVar>("")!;
+        Var(inVar);
+        var askedEmpty = Rows.Read<AskedEmpty>("")!;
+        Console.WriteLine(Unsent(askedEmpty));
+        Record over = Rows.Read<CastOver>("")!;
+        Bus.Publish((IAudited)over);
+        Console.WriteLine(Rows.Read<OnlyAsked>("") is IAudited);
+        // Nobody hands on a Shape.
+        Shape shape = Rows.Read<Square>("")!;
+        Console.WriteLine(shape.Corners);
+        INamed named = Rows.Read<ByInterface>("")!;
+        Bus.Publish(named);
+        var plain = (object)Rows.Read<ByObject>("")!;
+        Bus.Publish(plain);
+        dynamic loose = Rows.Read<Loose>("")!;
+        Console.WriteLine(loose.OfLoose);
+        Keep(Rows.Read<InQueue>("")!);
+        foreach (var one in Queue) Bus.Publish(one);
+        Bus.Publish(new List<object> { Rows.Read<Listed>("")! });
+        var row = Rows.Read<ByReflection>("")!;
+        foreach (var property in typeof(ByReflection).GetProperties()) Console.WriteLine(property.GetValue(row));
+        Console.WriteLine(typeof(ByName).GetProperty("OfByName")!.GetValue(Rows.Read<ByName>("")));
+        var typed = Rows.Read<ByItsType>("")!;
+        Console.WriteLine(typed.GetType().GetProperty("OfByItsType")!.GetValue(typed));
+        Delegate handler = (InLambda one) => one is null ? 0 : 1;
+        Console.WriteLine(handler.Method.Name + (Rows.Read<InLambda>("") is null));
+        ICounter<Counted> counter = new Counter<Counted>();
+        Console.WriteLine(counter.Count(Rows.Read<Counted>("")!));
+        IEnumerable<StillItself> many = Rows.Read<List<StillItself>>("")!;
+        var child = (Child?)Rows.Read<Parent>("");
+        return many.Count() + (child is null ? 1 : 2) + (Rows.Read<Child>("") is null ? 1 : 2) + ((object?)Rows.Read<Tested>("") == null ? 1 : 2);
+    }
+
+    private static void Inside(object one) { if (one is IAudited it) Bus.Publish(it); }
+
+    private static void Not(object one)
+    {
+        if (one is not IAudited it) return;
+        Bus.Publish(it);
+    }
+
+    private static void Empty(object one) { if (one is IAudited { } it) Bus.Publish(it); }
+
+    private static void Plain(object one) { if (one is { } it) Bus.Publish(it); }
+
+    private static void Var(object one) { if (one is var it) Bus.Publish(it); }
+
+    private static bool Unsent(object one) => one is not IUnsent it || it is null;
+
+    private static void Case(object one) { switch (one) { case IAudited it: Bus.Publish(it); break; default: break; } }
+
+    private static IAudited? Switch(object one) => one switch { IAudited it => it, _ => null };
+
+    private static InGroup Group() => Rows.Read<InGroup>("")!;
+
+    private static void Ship(this Animal one) => Bus.Publish(one);
+
+    private static Animal Born() => Rows.Read<Cow>("")!;
+
+    private static void Send(Animal one) => Bus.Publish(one);
+
+    private static void Keep(object one) => Queue.Add(one);
+}
+EOF
+  lib 'Used.Run()' && only_dead src/Lib/Used.cs
+}
+
+# The compiler's own comparison looks at all that a record stores.
+compared_records() {
+  cat >src/Lib/Used.cs <<'EOF'
+namespace Lib;
+
+public record ByOperator(int Number);
+
+public record ByMethod(int Number);
+
+public record Key(Part Part);
+
+public record Part(int Number);
+
+public record InSet(int Number);
+
+public record Once(int Number);
+
+public record InTuple(int Number);
+
+public record struct Small(int Number);
+
+public record InNameless(int Number);
+
+public record InPair(int Number);
+
+public record OnlyValue(int DeadInValue);
+
+public record OwnWay(int DeadInOwnWay)
+{
+    public virtual bool Equals(OwnWay? other) => other is not null;
+
+    public override int GetHashCode() => 1;
+}
+
+public static class Used
+{
+    public static int Run()
+    {
+        var one = new ByOperator(1) == new ByOperator(2) || new ByMethod(1).Equals(new ByMethod(2)) || new Small(1) != new Small(2) || new OwnWay(1) == new OwnWay(2);
+        one |= (new InPair(1), 1) == (new InPair(2), 1) || new[] { 1 }.GroupBy(n => new { A = new InNameless(n) }).Any();
+        var keys = new Dictionary<Key, OnlyValue> { [new(new(1))] = new(1) };
+        return keys.Count + new HashSet<InSet> { new(1) }.Count + new[] { new Once(1) }.Distinct().Count() + new[] { 1 }.GroupBy(n => (new InTuple(n), 1)).Count() + (one ? 1 : 2);
+    }
+}
+EOF
+  lib 'Used.Run()' && only_dead src/Lib/Used.cs
+
+}
+# Generic code of ours says what happens, and its callers to what. They can be in different projects.
+inside_own_code() {
+  cat "$here/library/Inside.cs" >src/Lib/Used.cs && lib 'Used.Run()' && only_dead src/Lib/Used.cs
+  mkdir src/Rows && project src/Rows/Rows.csproj '' && project src/Lib/Lib.csproj '' '<ProjectReference Include="../Rows/Rows.csproj" />' && solution all src/App/App.csproj src/Lib/Lib.csproj src/Rows/Rows.csproj
+  { echo 'namespace Lib;' && grep -E '^public (class [A-Za-z]+ (: WithId )?\{|record (Same|Equaled|Text|Untold)|enum)' src/Lib/Used.cs; } >src/Rows/Rows.cs
+  grep -vE '^public (class [A-Za-z]+ (: WithId )?\{|record (Same|Equaled|Text|Untold)|enum)' src/Lib/Used.cs >other && cat other >src/Lib/Used.cs
+  want 1 'dead-code/all' . --dead-code
+  grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort >"$out.found"
+  grep -ho 'Dead[A-Z][A-Za-z]*' src/Rows/Rows.cs | sort -u | diff - "$out.found" || fail 'the names that start with Dead, and no others, must be reported'
+}
+
+# `Add<T>()` of our own hands T to the container, or keeps typeof(T) until there is some JSON for it.
+made_through_own_code() {
+  project src/Lib/Lib.csproj '' '<FrameworkReference Include="Microsoft.AspNetCore.App" />'
+  cat >src/Lib/Used.cs <<'EOF'
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+
+namespace Lib;
+
+public interface IPart { int Weigh(); }
+
+public class Module<T>(IServiceCollection services) where T : class { public void Load() => services.AddSingleton<T>(); }
+
+public class Builder(IServiceCollection services)
+{
+    private readonly List<Type> asked = [];
+
+    public void Add<T>() where T : class => services.AddScoped<T>();
+
+    public void Provide<TContract, T>() where TContract : class where T : class, TContract => services.AddScoped<TContract, T>();
+
+    public void Enlist<T>() where T : class, IPart => services.TryAddEnumerable(ServiceDescriptor.Scoped<IPart, T>());
+
+    public void Again<T>() where T : class => this.Add<T>();
+
+    public void Work<T>() where T : class, IHostedService => services.AddHostedService<T>();
+
+    public void Ask<T>() => this.asked.Add(typeof(T));
+
+    public object? Answer(string json) => JsonSerializer.Deserialize(json, this.asked[0]);
+
+    public static int Name<T>() => typeof(T).Name.Length;
+
+    public static bool Test<T>(object value) => value is T;
+
+    public static bool Same<T>(Type type) => typeof(T) == type;
+}
+
+// What it is given.
+public class Alone : IPart { public int Weigh() => 1; }
+
+public class Behind(TimeProvider clock) : IPart { public int Weigh() => clock.GetHashCode(); }
+
+public class Listed : IPart { public int Weigh() => 3; }
+
+public class TwoSteps : IPart { public int Weigh() => 4; }
+
+public class InModule : IPart { public int Weigh() => 5; }
+
+public class Handler<T> : IPart { public int Weigh() => typeof(T).Name.Length; }
+
+public class Night : IHostedService
+{
+    public Task StartAsync(CancellationToken cancellationToken) => Task.Delay(1, cancellationToken);
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.Delay(1, cancellationToken);
+}
+
+public class Asked { public int Limit { get; set; } }
+
+public class DeadNamed : IPart { public int Weigh() => 6; }
+
+public class DeadTested : IPart { public int Weigh() => 7; }
+
+public class DeadCompared : IPart { public int Weigh() => 8; }
+
+public static class Used
+{
+    public static int Run()
+    {
+        var services = new ServiceCollection();
+        var builder = new Builder(services);
+        builder.Add<Alone>();
+        builder.Provide<IPart, Behind>();
+        builder.Enlist<Listed>();
+        builder.Again<TwoSteps>();
+        new Module<InModule>(services).Load();
+        builder.Add<Handler<Asked>>();
+        builder.Work<Night>();
+        builder.Ask<Asked>();
+        var asked = builder.Answer("{}") as Asked;
+        return services.Sum(s => s.ImplementationInstance is IPart part ? part.Weigh() : 1) + (asked?.Limit ?? 1)
+            + Builder.Name<DeadNamed>() + (Builder.Test<DeadTested>(services) ? 1 : 2) + (Builder.Same<DeadCompared>(typeof(int)) ? 1 : 2);
+    }
+}
+EOF
+  lib 'Used.Run()' && only_dead src/Lib/Used.cs
+  # The method in one project, the classes in another, and a filter that only names the second.
+  mkdir src/Kit && project src/Kit/Kit.csproj '' '<FrameworkReference Include="Microsoft.AspNetCore.App" />'
+  sed '/^\/\/ What it is given/,$d' src/Lib/Used.cs >src/Kit/Kit.cs
+  sed '/^public interface IPart/,/^\/\/ What it is given/d' src/Lib/Used.cs >other && cat other >src/Lib/Used.cs
+  project src/Lib/Lib.csproj '' '<FrameworkReference Include="Microsoft.AspNetCore.App" /><ProjectReference Include="../Kit/Kit.csproj" />'
+  solution all src/App/App.csproj src/Lib/Lib.csproj src/Kit/Kit.csproj && only_dead src/Lib/Used.cs
+  cp "$out.found" before
+  printf '{ "solution": { "path": "all.%s", "projects": [ "src/App/App.csproj", "src/Lib/Lib.csproj" ] } }\n' "$sln" >some.slnf
+  want 1 'dead-code/all' some.slnf --dead-code
+  grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort | diff before - || fail 'the filter changes nothing for them'
+}
+
+# Classes that the program itself looks for, makes, and writes as JSON by what they really are.
+found_by_reflection() {
+  package Handlers && project src/Lib/Lib.csproj '' '<FrameworkReference Include="Microsoft.AspNetCore.App" /><Reference Include="Handlers" HintPath="../../packages/Handlers.dll" />'
+  cat >src/Lib/Used.cs <<'EOF'
+using System.Reflection;
+using System.Text.Json.Serialization;
+using Handlers;
+using Microsoft.AspNetCore.Mvc;
+
+namespace Lib;
+
+public interface IFault { string Id { get; } }
+
+public class NotFound : IFault
+{
+    public NotFound() { }
+
+    public NotFound(string name) => this.Name = name;
+
+    public string Id => "not_found";
+
+    public string Name { get; } = "";
+
+    [JsonIgnore]
+    public string DeadIgnored { get; } = "";
+}
+
+public class Expired : IFault
+{
+    public Expired() { }
+
+    public Expired(int days) => this.Days = days;
+
+    public string Id => "expired";
+
+    public int Days { get; }
+}
+
+public interface IOther { int Weigh(); }
+
+public class Other(int weight) : IOther
+{
+    public Other() : this(1) { }
+
+    public int Weigh() => weight;
+
+    public string DeadInOther { get; } = "";
+}
+
+public interface IPlugin { int Load(); }
+
+public class Plugin : IPlugin { public int Load() => 1; }
+
+public class Schema { public int Depth { get; set; } }
+
+public static class Caches
+{
+    public const string Main = "main";
+
+    public static readonly string Side = "side";
+}
+
+public static class Names
+{
+    public const string First = "first";
+
+    public const string DeadSecond = "second";
+}
+
+public static class Shelves { public const string DeadShelf = "shelf"; }
+
+public static class Used
+{
+    private static readonly IEnumerable<Type> Types = Assembly.GetExecutingAssembly().GetTypes().Where(t => t.IsClass);
+
+    public static int Run()
+    {
+        var faults = Types.Where(t => t.IsAssignableTo(typeof(IFault))).Select(t => (IFault)Activator.CreateInstance(t)!).Select(f => f.Id).ToList();
+        var plugins = Types.Where(t => t.IsAssignableTo(typeof(IPlugin))).Select(Activator.CreateInstance).OfType<IPlugin>().Sum(p => p.Load());
+        IFault fault = faults.Count > 1 ? new NotFound("a") : new Expired(1);
+        var details = new ProblemDetails();
+        details.Extensions["data"] = fault;
+        var schema = new Schema { Depth = 1 };
+        Rows.Read("", schema.GetType());
+        IOther other = new Other(2);
+        var names = typeof(Caches).GetFields().Select(f => f.GetValue(null)).ToList();
+        var first = typeof(Names).GetField("First")!.GetValue(null);
+        return names.Count + plugins + other.Weigh() + typeof(Shelves).Name.Length + (first is null ? 1 : 2) + details.Extensions.Count;
+    }
+}
+EOF
+  # The constructor without parameters of Other has no name of its own.
+  lib 'Used.Run()' && want 1 'dead-code/all' . --dead-code
+  grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort >"$out.found"
+  printf 'DeadIgnored\nDeadInOther\nDeadSecond\nDeadShelf\nOther\n' | diff - "$out.found" || fail 'these are dead, and no others'
+}
+
+# The ways of a program to find its own classes, and to give away what it holds only as an object.
+found_by_a_search() {
+  project src/Lib/Lib.csproj '' '<FrameworkReference Include="Microsoft.AspNetCore.App" />'
+  cat >src/Lib/Used.cs <<'EOF'
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Lib;
+
+public interface IJob { int Do(); }
+
+public class Job : IJob { public int Do() => 1; }
+
+public interface IStep { int Go(); }
+
+public class Step : IStep { public int Go() => 1; }
+
+public interface IHandle<T> { int Take(T one); }
+
+public class Handle : IHandle<int> { public int Take(int one) => one; }
+
+[AttributeUsage(AttributeTargets.Class)]
+public class ToolAttribute(string name) : Attribute { public string Name { get; } = name; }
+
+[Tool("a")]
+public class Hammer { public override string ToString() => "hammer"; }
+
+public interface IUnasked { int Rest(); }
+
+public class DeadUnasked : IUnasked { public int Rest() => 1; }
+
+public class ByText { public int Number { get; } = 1; }
+
+public class Called { public int Hidden() => 1; public int DeadBeside() => 2; }
+
+[JsonDerivedType(typeof(Dog), "dog")]
+public abstract class Pet { public string Name { get; set; } = ""; }
+
+public class Dog : Pet { public int Bark { get; set; } public int DeadInDog { get; set; } }
+
+public class InBag { public int Seen { get; set; } }
+
+public class InProblem { public int Seen { get; set; } }
+
+public interface IShape;
+
+public class Round : IShape { public int Seen { get; set; } }
+
+public class Square : IShape { public int Seen { get; set; } [JsonIgnore] public int DeadIgnored { get; set; } }
+
+public class OutOfBag { public int DeadOutside { get; set; } }
+
+public class OnlyKept { public int DeadKept { get; set; } }
+
+public class KeptAndShown { public int Seen { get; set; } }
+
+public class Keeper
+{
+    private readonly List<object> kept = [];
+
+    private readonly List<object> shown = [];
+
+    public int Keep(object one)
+    {
+        this.kept.Add(one);
+        return this.kept.Count;
+    }
+
+    public string Show(object one)
+    {
+        this.shown.Add(one);
+        return JsonSerializer.Serialize(this.shown);
+    }
+}
+
+public static class Used
+{
+    public static void Register(IServiceCollection services)
+    {
+        var all = typeof(Used).Assembly.GetTypes();
+        foreach (var type in all.Where(t => t.IsClass && t.IsAssignableTo(typeof(IJob)))) services.AddScoped(typeof(IJob), type);
+        foreach (var type in all.Where(t => t.GetInterfaces().Contains(typeof(IStep)))) services.AddScoped(typeof(IStep), type);
+        foreach (var type in all.Where(t => t.GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IHandle<>)))) services.AddScoped(typeof(IHandle<int>), type);
+        foreach (var type in all) if (type.GetCustomAttribute<ToolAttribute>() is { } tool) services.AddKeyedScoped(typeof(object), tool.Name, type);
+        services.AddScoped(typeof(object), Type.GetType("Lib.ByText")!);
+    }
+
+    public static int Run()
+    {
+        var services = new ServiceCollection();
+        Register(services);
+        var made = services.BuildServiceProvider();
+        var bag = new Dictionary<string, object> { ["a"] = new InBag { Seen = 1 } };
+        var shapes = new List<IShape> { new Round { Seen = 1 }, new Square { Seen = 1, DeadIgnored = 1 } };
+        var text = JsonSerializer.Serialize(bag) + JsonSerializer.Serialize<object[]>([.. shapes]);
+        var pet = JsonSerializer.Deserialize<Pet>("{}");
+        var called = typeof(Called).GetMethod("Hidden")!.Invoke(new Called(), null);
+        var outside = new OutOfBag { DeadOutside = 1 };
+        IUnasked? unasked = null;
+        var keeper = new Keeper();
+        Console.WriteLine(keeper.Keep(new OnlyKept { DeadKept = 1 }) + keeper.Show(new KeptAndShown { Seen = 1 }));
+        return made.GetServices<IJob>().Sum(j => j.Do()) + made.GetServices<IStep>().Sum(s => s.Go()) + made.GetServices<IHandle<int>>().Sum(h => h.Take(1))
+            + text.Length + (pet?.Name.Length ?? 1) + ((pet as Dog)?.Bark ?? 1) + (called is null ? 1 : 2) + (outside is null ? 1 : 2) + (unasked?.Rest() ?? 1)
+            + (made.GetService<object>() is ByText { Number: 1 } ? 1 : 2) + (Problem() is null ? 1 : 2);
+    }
+
+    private static IResult Problem() => Results.Problem(extensions: new Dictionary<string, object?> { ["data"] = new InProblem { Seen = 1 } });
+}
+EOF
+  lib 'Used.Run()' && only_dead src/Lib/Used.cs
+}
+
+# After an update the facts of the old one lie there, and in Nix every file is from 1970.
+facts_of_another_dncheck() {
+  dead src/Lib/B.cs Lib B && want 1 "'B' is never used" . --dead-code && cp "$out" before
+  find src -name '*.dncheck' >facts && [ -s facts ] || fail 'there are no facts'
+  while read -r one; do tail -c +5 "$one" >other && cat other >"$one"; done <facts
+  want 1 "'B' is never used" . --dead-code && diff before "$out"
+}
+
+# JetBrains only sees what `var (a, _) = M()` leaves out.
+tuple_parts() {
+  printf 'namespace Lib;\n\npublic static class Pairs\n{\n    public static (int A, int DeadPart) ByName() => (1, 2);\n\n    public static (int, int B) ByNumber() => (1, 2);\n\n    public static async Task<(int A, int DeadLater)> Later()\n    {\n        await Task.Yield();\n        return (1, 2);\n    }\n\n    public static Task<(int A, int B)> Kept() => Task.FromResult((1, 2));\n\n    public static (int A, int B) Chained() => ByNumber() is { B: 2 } same ? same : (1, 2);\n}\n' >src/Lib/Pairs.cs
+  printf 'using Lib;\n\nnamespace App;\n\npublic static class Program\n{\n    public static async Task<int> Main()\n    {\n        var (a, _) = await Pairs.Later();\n        var all = await Task.WhenAll(Pairs.Kept());\n        return Pairs.ByName().A + Pairs.ByNumber().Item1 + a + all[0].A + (await Pairs.Later().ConfigureAwait(false)).A + Pairs.Chained().Item1 + Pairs.Chained().B + Calc.One();\n    }\n}\n' >src/App/Program.cs
+  want 1 "'DeadPart', is never read" . --dead-code
+  grep -q "'DeadLater', is never read" "$out" || fail 'after await'
+  [ "$(grep -c 'dead-code/all' "$out")" -eq 2 ] || fail 'only those two are dead'
+}
+
+# In the assembly of another project nothing says at once that nobody wrote a member.
+record_of_another_project() {
+  printf 'namespace Lib;\n\npublic record Pair(int First, int Second);\n\npublic record Matched(int Left, int Right);\n\npublic record Shown(int Depth);\n\npublic record Other(int DeadUnread);\n\npublic readonly record struct Key(int Row, int Column);\n\npublic record struct Small(int Text);\n\npublic record struct Split(int Head, int Tail);\n\npublic record Same(int Number);\n' >src/Lib/Records.cs
+  printf 'using Lib;\n\nnamespace App;\n\npublic static class Program\n{\n    public static int Main()\n    {\n        var (first, second) = new Pair(1, 2);\n        var (head, tail) = new Split(1, 2);\n        Console.WriteLine(new HashSet<Key> { new(head, tail) }.Count + $"{new Small(1)}" + (new Same(1) == new Same(2)));\n        object matched = new Matched(1, 2);\n        Console.WriteLine($"{new Shown(1)}{new Other(1) is null}");\n        return matched is Matched(1, 2) ? first : second + Calc.One();\n    }\n}\n' >src/App/Program.cs
+  want 1 DeadUnread . --dead-code
+  [ "$(grep -c 'dead-code/all' "$out")" -eq 1 ] || fail 'only DeadUnread is dead'
+}
+
 scan_with_a_filter() {
   mkdir library && project library/Library.csproj '' && cp "$here/library/Library.cs" library/
   dotnet build library -c Release -o library/out -v quiet
@@ -792,7 +1539,7 @@ scan_with_a_filter() {
 
 web_handler() {
   sed 's/Microsoft.NET.Sdk/Microsoft.NET.Sdk.Web/' src/App/App.csproj >"$work/web.csproj" && cat "$work/web.csproj" >src/App/App.csproj
-  printf 'using Microsoft.AspNetCore.Http.HttpResults;\n\nnamespace App;\n\npublic record Payload(string Name);\n\npublic record Reply(string Message);\n\npublic record Other(string DeadText);\n\npublic static class Program\n{\n    public static async Task Main()\n    {\n        var app = WebApplication.CreateBuilder().Build();\n        app.MapPost("/", (Payload p) => new Reply(p.Name));\n        app.MapGet("/", Results<Ok<Reply>, NotFound> () => TypedResults.Ok(new Reply("a")));\n        Console.WriteLine(new Other("a").GetHashCode() + Lib.Calc.One());\n        await app.RunAsync();\n    }\n}\n' >src/App/Program.cs
+  printf 'using Microsoft.AspNetCore.Http.HttpResults;\n\nnamespace App;\n\npublic record Payload(string Name);\n\npublic record Reply(string Message);\n\npublic record Other(string DeadText);\n\npublic static class Program\n{\n    public static async Task Main()\n    {\n        var app = WebApplication.CreateBuilder().Build();\n        app.MapPost("/", (Payload p) => new Reply(p.Name));\n        app.MapGet("/", Results<Ok<Reply>, NotFound> () => TypedResults.Ok(new Reply("a")));\n        Console.WriteLine(new Other("a") is null ? 1 : Lib.Calc.One());\n        await app.RunAsync();\n    }\n}\n' >src/App/Program.cs
   want 1 DeadText . --dead-code
   ! grep -q "Payload\|Reply\|'Name'\|'Message'" "$out" || fail 'what a handler takes and gives was reported'
 }
@@ -948,6 +1695,42 @@ file_that_a_comment_includes() {
   green
 }
 
+# When dncheck itself fails it says so, and where. Here it is told of one library twice.
+says_that_it_failed() {
+  want 0 'no issues found' .
+  cp src/Lib/Lib.csproj good
+  # shellcheck disable=SC2016 # these are for MSBuild
+  sed 's#</Project>#<Target Name="Twice" AfterTargets="DnCheckPrepare"><WriteLinesToFile File="$(DnCheckFacts).given" Lines="reference=/a|/b;reference=/a|/b" /></Target></Project>#' good >src/Lib/Lib.csproj
+  want 2 'dncheck itself failed at src/Lib/Lib.csproj' .
+  { grep -q 'same key' "$out" && grep -q 'at DnCheck\.About\.Owners' "$out"; } || fail 'the first cause is not there'
+  cat good >src/Lib/Lib.csproj && want 0 'no issues found' .
+}
+
+# The keys of a dictionary are a type inside it, without a type argument of its own.
+keys_of_a_dictionary() {
+  cat >src/Lib/Keys.cs <<'EOF'
+using System.Collections.Immutable;
+
+namespace Lib;
+
+public record Key(int Number, int Other);
+
+public class Unasked { public int DeadValue { get; set; } }
+
+public static class Keys
+{
+    public static bool Run()
+    {
+        var all = new Dictionary<Key, int> { [new Key(1, 2)] = 1 };
+        var names = new Dictionary<string, Unasked> { ["a"] = new Unasked { DeadValue = 1 } };
+        var some = ImmutableHashSet.CreateBuilder<Key>();
+        return all.Keys.Contains(new Key(1, 2)) && names.Keys.Contains("a") && some.Contains(new Key(1, 2));
+    }
+}
+EOF
+  lib '(Keys.Run() ? 1 : 0)' && only_dead src/Lib/Keys.cs
+}
+
 only_debug_lacks_a_file() {
   project src/Lib/Lib.csproj '' '<EmbeddedResource Include="gone.txt" Condition="'"'\$(Configuration)'"' == '"'Debug'"'" />'
   want 3 CS1566 .
@@ -962,7 +1745,8 @@ web_conventions() {
   sed 's/Microsoft.NET.Sdk/Microsoft.NET.Sdk.Web/' src/App/App.csproj >"$work/conventions.csproj" && cat "$work/conventions.csproj" >src/App/App.csproj
   want 1 "'DeadType' is never used" . --dead-code
   ! grep '^src/App' "$out" | grep -v "'[A-Za-z]*Dead[A-Za-z]*'" || fail 'the framework uses these'
-  grep -rhoE '\b[A-Za-z]*Dead[A-Za-z]*' src/App --include='*.cs' | sort -u >names
+  grep -rhoE '\b[A-Za-z]*Dead[A-Za-z]*' src/App --include='*.cs' --include='*.razor' --include='*.cshtml' | sort -u >names
+  { grep -q '^src/App/Components/Counter.razor:3: .*DeadService' "$out" && grep -q '^src/App/Pages/Sign.cshtml:6: .*DeadInPage' "$out"; } || fail 'a page is named by its own lines'
   while read -r name; do grep -q "'$name'" "$out" || fail "$name is dead"; done <names
 }
 
@@ -970,7 +1754,7 @@ web_conventions() {
 used_only_by_a_test() {
   mkdir src/Tests && project src/Tests/Tests.csproj '<IsTestProject>true</IsTestProject>' '<ProjectReference Include="../Lib/Lib.csproj" />'
   solution all src/App/App.csproj src/Lib/Lib.csproj src/Tests/Tests.csproj
-  printf 'namespace Lib;\n\npublic record Answer(string Text);\n\npublic static class Calc\n{\n    public static int One() => new Answer("a").GetHashCode();\n}\n' >src/Lib/Calc.cs
+  printf 'namespace Lib;\n\npublic record Answer(string Text);\n\npublic static class Calc\n{\n    public static int One() => new Answer("a") is null ? 1 : 2;\n}\n' >src/Lib/Calc.cs
   printf 'namespace Tests;\n\npublic static class T\n{\n    [System.Runtime.CompilerServices.ModuleInitializer]\n    internal static void Run() => Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new Lib.Answer("a")));\n}\n' >src/Tests/T.cs
   want 1 "\[dead-code/production\] NotAccessedPositionalProperty.Global: Positional property 'Text'" . --dead-code
   ! grep -q "\[dead-code/all\]" "$out" || fail 'the test does use it'
@@ -1089,13 +1873,88 @@ controller_by_name() {
   green . --dead-code
 }
 
-# Options and JSON: the program names the type once, and a library makes it, with all that it holds.
+# Options and JSON: the program names the type once, and a library makes it, with all that it holds. Who reads it is our own code.
 made_from_settings() {
-  web 'Console.WriteLine(builder.Configuration.GetSection("a").Get<Mail>()?.Hosts[0].Name);\nbuilder.Services.Configure<Shop>(builder.Configuration.GetSection("b"));\nbuilder.Services.AddOptions<Bank>().Bind(builder.Configuration.GetSection("c"));\nvar bound = new Bound();\nbuilder.Configuration.Bind(bound);\nConsole.WriteLine(builder.Configuration.GetSection("d").Get(typeof(ByType)));'
-  printf 'namespace App;\n\npublic class Mail\n{\n    public List<Server> Hosts { get; set; } = [];\n}\n\npublic class Server\n{\n    public string? Name { get; set; }\n\n    public string? DeadSetting { get; set; }\n\n    public int DeadMethod() => 1;\n}\n\npublic class Shop\n{\n    public int Size { get; set; }\n}\n\npublic class Bank\n{\n    public int Rate { get; set; }\n}\n\npublic class Bound\n{\n    public int Value { get; set; }\n}\n\npublic class ByType\n{\n    public int Number { get; set; }\n}\n' >src/App/Options.cs
+  web 'Console.WriteLine(builder.Configuration.GetSection("a").Get<Mail>()?.Hosts[0].Name);\nbuilder.Services.Configure<Shop>(builder.Configuration.GetSection("b"));\nbuilder.Services.AddOptions<Bank>().Bind(builder.Configuration.GetSection("c")).ValidateDataAnnotations();\nvar bound = new Bound();\nbuilder.Configuration.Bind(bound);\nConsole.WriteLine(builder.Configuration.GetSection("d").Get(typeof(ByType)));\nusing var log = LoggerFactory.Create(_ => { });\nlog.CreateLogger("a").LogInformation("{@Logged}", builder.Configuration.Get<Logged>());\nSettings.Registration.Tell<Registered>("e");\nSettings.Registration.RegisterOption<Registered>(builder.Services, "e").PostConfigure(r => r.DeadChanged = 1);'
+  mkdir settings && project settings/Settings.csproj '' '<FrameworkReference Include="Microsoft.AspNetCore.App" />'
+  printf 'using Microsoft.Extensions.DependencyInjection;\nusing Microsoft.Extensions.Options;\n\nnamespace Settings;\n\npublic static class Registration\n{\n    public static OptionsBuilder<T> RegisterOption<T>(IServiceCollection services, string key) where T : class => services.AddOptions<T>().BindConfiguration(key);\n\n    public static void Tell<T>(string key) => Console.WriteLine(key);\n}\n' >settings/Settings.cs
+  dotnet build settings -c Release -o packages -v quiet
+  sed 's|</Project>|<ItemGroup><Reference Include="Settings" HintPath="../../packages/Settings.dll" /></ItemGroup></Project>|' src/App/App.csproj >app && cat app >src/App/App.csproj
+  cat >src/App/Options.cs <<'EOF'
+using Microsoft.Extensions.Options;
+
+namespace App;
+
+public class Mail
+{
+    public List<Server> Hosts { get; set; } = [];
+
+    public int DeadPort { get; set; }
+}
+
+public class Server
+{
+    public string? Name { get; set; }
+
+    public string? DeadSetting { get; set; }
+
+    public int DeadMethod() => 1;
+}
+
+public class Shop
+{
+    public int Size { get; set; }
+
+    public int DeadSize { get; set; }
+
+    public Room? Room { get; set; }
+}
+
+public class Room
+{
+    public int DeadInside { get; set; }
+}
+
+public class Bank
+{
+    [System.ComponentModel.DataAnnotations.Range(1, 2)]
+    public int DeadRate { get; set; }
+}
+
+public class Bound
+{
+    public int DeadValue { get; set; }
+}
+
+public class ByType
+{
+    public int DeadNumber { get; set; }
+}
+
+public class Logged
+{
+    public int Number { get; set; }
+}
+
+// A package that answers with .NET's options only fills it.
+public class Registered
+{
+    public int DeadPlace { get; set; }
+
+    public int DeadChanged { get; set; }
+}
+
+[Microsoft.AspNetCore.Mvc.ApiController]
+[Microsoft.AspNetCore.Mvc.Route("a")]
+public class ShopController(IOptions<Shop> shop) : Microsoft.AspNetCore.Mvc.ControllerBase
+{
+    [Microsoft.AspNetCore.Mvc.HttpGet]
+    public string Get() => $"{shop.Value.Size}{shop.Value.Room}";
+}
+EOF
   want 1 DeadMethod . --dead-code
-  grep -q "Getter of 'DeadSetting' is never used" "$out" || fail 'nobody reads DeadSetting, inside what the settings give back'
-  [ "$(grep -c 'dead-code/all' "$out")" -eq 2 ] || fail 'only DeadMethod and DeadSetting are dead'
+  grep '\[dead-code/all\]' "$out" | sed "s/.*'\(.*\)'.*/\1/" | sort >"$out.found"
+  grep -o 'Dead[A-Z][A-Za-z]*' src/App/Options.cs | sort -u | diff - "$out.found" || fail 'the names that start with Dead, and no others, must be reported'
 }
 
 # A project of Microsoft.Build.Traversal compiles nothing itself. That package cannot be downloaded here, so this one does what it does.
@@ -1703,6 +2562,37 @@ reference_to_nothing() {
   want 1 "'Dead' is never used" .
 }
 
+# The compiler reads only the code that Razor makes of a page. Who uses the page's project counts for the page as well.
+filter_and_pages() {
+  mkdir -p src/Pages src/Far
+  printf '<Project Sdk="Microsoft.NET.Sdk.Razor"><ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup></Project>\n' >src/Pages/Pages.csproj
+  printf '<b>@this.shown</b>\n@code {\n    private int shown = 1;\n\n    private int hidden;\n\n    public int Open() => 1;\n}\n' >src/Pages/Box.razor
+  project src/Far/Far.csproj '' '<ProjectReference Include="../Pages/Pages.csproj" /><FrameworkReference Include="Microsoft.AspNetCore.App" />'
+  printf 'namespace Far;\n\npublic class Child : Pages.Box\n{\n    public int Use() => this.Open();\n}\n' >src/Far/Child.cs
+  solution all src/App/App.csproj src/Lib/Lib.csproj src/Pages/Pages.csproj src/Far/Far.csproj
+  printf '{ "solution": { "path": "all.%s", "projects": [ "src/App/App.csproj", "src/Lib/Lib.csproj", "src/Pages/Pages.csproj" ] } }\n' "$sln" >some.slnf
+  want 1 "Box.razor:5: .*'hidden' is never used" some.slnf --dead-code
+  ! grep "'Open'" "$out" || fail 'somebody outside uses it'
+  printf '{ "solution": { "path": "all.%s", "projects": [ "src/Far/Far.csproj", "src/Lib/Lib.csproj" ] } }\n' "$sln" >other.slnf
+  want 1 "'Child' is never used" other.slnf --dead-code
+  ! grep 'Box.razor' "$out" || fail 'the filter does not name its project'
+}
+
+# Every page gets what an import file injects. One that uses it is enough.
+injected_by_an_import_file() {
+  mkdir -p src/Pages/Views
+  printf '<Project Sdk="Microsoft.NET.Sdk.Razor"><PropertyGroup><AddRazorSupportForMvc>true</AddRazorSupportForMvc></PropertyGroup><ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup></Project>\n' >src/Pages/Pages.csproj
+  printf '@inject TimeProvider Clock\n@inject IServiceProvider DeadInImports\n' >src/Pages/_Imports.razor
+  printf '<b>@this.Clock.GetUtcNow()</b>\n' >src/Pages/One.razor && printf '<b>two</b>\n' >src/Pages/Two.razor
+  printf '@inject TimeProvider Watch\n@inject IServiceProvider DeadInViews\n' >src/Pages/Views/_ViewImports.cshtml
+  printf '<b>@this.Watch.GetUtcNow()</b>\n' >src/Pages/Views/Three.cshtml && printf '<b>four</b>\n' >src/Pages/Views/Four.cshtml
+  solution all src/App/App.csproj src/Lib/Lib.csproj src/Pages/Pages.csproj
+  want 1 "_Imports.razor:2: .*'DeadInImports'" . --dead-code
+  grep -q "_ViewImports.cshtml:2: .*'DeadInViews'" "$out" || fail 'nobody uses these'
+  ! grep "'Clock'\|'Watch'" "$out" || fail 'one page uses it'
+  [ "$(grep -c 'dead-code/all' "$out")" -eq 2 ] || fail 'each of them once'
+}
+
 filter_in_another_folder() {
   mkdir filters && printf '{ "solution": { "path": "..\\\\all.%s", "projects": [ "src\\\\App\\\\App.csproj", "src\\\\Lib\\\\Lib.csproj" ] } }\n' "$sln" >filters/some.slnf
   green filters/some.slnf
@@ -1800,7 +2690,7 @@ environment_in_a_response_file after_a_delete killed_with_a_build_running no_bui
 style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern new_file_that_a_condition_asks_for
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
-file_that_a_comment_includes only_debug_lacks_a_file used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code
+file_that_a_comment_includes only_debug_lacks_a_file says_that_it_failed keys_of_a_dictionary used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on seen_as_something_else compared_records tuple_parts facts_of_another_dncheck inside_own_code made_through_own_code found_by_reflection found_by_a_search filter_and_pages injected_by_an_import_file
 switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file

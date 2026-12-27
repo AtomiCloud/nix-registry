@@ -57,7 +57,7 @@ internal sealed class Users
         }
         var sources = users.sources.Keys.ToList();
         bool IsLinked(string file) => sources.Exists(s => s.EndsWith('/') ? file.StartsWith(s, StringComparison.Ordinal) : s == file || FileSystemName.MatchesSimpleExpression(s, Path.GetFileName(file)));
-        HashSet<string> Files(Func<string, string, bool> which) => inside.SelectMany(p => p.Sheet.Read.Select(r => r.Path).Where(f => which(p.Of["project"].First(), f))).ToHashSet(StringComparer.Ordinal);
+        HashSet<string> Files(Func<string, string, bool> which) => inside.SelectMany(p => p.Sheet.Files().Where(f => which(p.Of["project"].First(), f))).ToHashSet(StringComparer.Ordinal);
         var linked = sources.Count == 0 ? [] : Files((project, file) => named.Contains(project) && IsLinked(file.Replace('\\', '/')));
         return new Answer(unnamed, [.. used.Where(named.Contains).Order(StringComparer.Ordinal)], [.. linked.Order(StringComparer.Ordinal)], Files((project, _) => used.Contains(project)), [.. linked, .. Files((project, _) => !named.Contains(project))], null);
     }

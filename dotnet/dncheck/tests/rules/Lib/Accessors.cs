@@ -158,10 +158,10 @@ public static class Loops
         foreach (var (left, right) in new[] { (1, 2) }) n += left; // UnusedVariable
         foreach (var _ in list) n++;
         foreach (var used in list) n += used;
-        n += Enumerable.Range(1, 2).Sum(delegate (int given) { return 1; }); // UnusedParameter.Local
+        n += Enumerable.Range(1, 2).Sum(delegate (int given) { return 1; }); // UnusedParameter.Local UnusedAnonymousMethodSignature
         n += Enumerable.Range(1, 2).Sum(delegate (int given2) { return given2; });
         n += Enumerable.Range(1, 2).Sum(delegate { return 1; });
-        EventHandler handler = delegate (object? sender, EventArgs e) { Console.WriteLine(1); }; // UnusedParameter.Local UnusedParameter.Local
+        EventHandler handler = delegate (object? sender, EventArgs e) { Console.WriteLine(1); }; // UnusedParameter.Local UnusedParameter.Local UnusedAnonymousMethodSignature
         handler(null, EventArgs.Empty);
         return n + Local<int, string>(1) + (from x in list let unused = x select 1).Count();
 

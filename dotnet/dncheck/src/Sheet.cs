@@ -31,6 +31,27 @@ internal enum Use
 
     /// <summary>On a type: a library sets every property and public field and gives the object to our code, which has to read them.</summary>
     Give = 4096,
+
+    /// <summary>On a type: our code hands an object of it to a library. What a library had filled is then read there.</summary>
+    Pass = 8192,
+
+    /// <summary>On a type: the library that gives it may keep an eye on it, as a database session does, and store what our code changes.</summary>
+    Watch = 16384,
+
+    /// <summary>Our code changes it after the object was made.</summary>
+    Change = 32768,
+
+    /// <summary>On a type: .NET's settings fill it.</summary>
+    Setting = 65536,
+
+    /// <summary>On a type: a library is told of it and does not say what for. It may show every property to somebody, but of a setting it can only show what there is to set.</summary>
+    Tell = 131072,
+
+    /// <summary>On a type: our own code makes one with `new`.</summary>
+    Made = 524288,
+
+    /// <summary>On a method that gives back a tuple: here somebody takes only parts of it, and those are named apart.</summary>
+    Parts = 262144,
 }
 
 /// <summary>What the rules need to know about a declaration.</summary>
@@ -94,6 +115,9 @@ internal enum Kind
     Local,
     LocalFunction,
     LambdaParameter,
+
+    /// <summary>The parameter list of a `delegate (int a) { }` that would compile without it.</summary>
+    Signature,
 }
 
 /// <param name="File">Null for code that no person wrote.</param>
@@ -106,6 +130,9 @@ internal sealed record Member(Kind Kind, string Id, string Name, Is Is, Place Pl
 {
     /// <summary>Of a property that is more than a field: `get`, and `set` or `init`.</summary>
     public List<Member> Accessors { get; init; } = [];
+
+    /// <summary>Of a method that gives back a tuple.</summary>
+    public List<Parameter> Parts { get; init; } = [];
 }
 
 /// <param name="Constructors">All of them, also those nobody wrote.</param>
@@ -124,6 +151,16 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
     /// <summary>What the compiler read: a source by its checksum, a library by its version, and a file that a comment includes.</summary>
     public List<(string How, string Path, string Sum)> Read { get; init; } = [];
 
+    // Counted up with every change of what is written and how, so that facts of another dncheck are made again and not misread.
+    // One that does not know of this number takes it for the count of the texts, and then the file is too short for it.
+    private const int Format = 1_000_002;
+
+    /// <summary>What is done with the first is done with the second. See <see cref="Flow"/>.</summary>
+    public List<(string From, string To)> Flows { get; init; } = [];
+
+    /// <summary>All that the project's code is in, with the pages that the compiler only sees as generated code.</summary>
+    public IEnumerable<string> Files() => this.Read.Select(r => r.Path).Concat(this.Types.SelectMany(t => t.Members.Prepend(t.Self)).Concat(this.Inner).Select(m => m.Place.File).OfType<string>()).Distinct();
+
     /// <summary>How a library is told apart: by the number that the compiler gives each version.</summary>
     public const string Version = "version";
 
@@ -138,6 +175,7 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
         using var all = new MemoryStream();
         using (var to = new BinaryWriter(all, Encoding.UTF8))
         {
+            to.Write(Format);
             to.Write(texts.Count);
             foreach (var text in texts.OrderBy(t => t.Value)) to.Write(text.Key);
             to.Write(body.GetBuffer(), 0, (int)body.Length);
@@ -185,6 +223,7 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
             All(m.Parameters, OfParameter);
             All(m.TypeParameters, OfParameter);
             All(m.Accessors, OfMember);
+            All(m.Parts, OfParameter);
         }
 
         All(this.Read, r =>
@@ -192,6 +231,11 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
             Text(r.How);
             Text(r.Path);
             Text(r.Sum);
+        });
+        All(this.Flows, f =>
+        {
+            Text(f.From);
+            Text(f.To);
         });
         All(this.Lint, f =>
         {
@@ -233,6 +277,7 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
     public static Sheet Load(Stream facts)
     {
         using var from = new BinaryReader(facts);
+        if (from.ReadInt32() != Format) throw new InvalidDataException("another dncheck has written these facts");
         var texts = new string[from.ReadInt32()];
         for (var i = 0; i < texts.Length; i++) texts[i] = from.ReadString();
 
@@ -247,14 +292,15 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
         }
         Place At() => new(Maybe(), Number(), Number());
         Parameter OfParameter() => new(Text(), Text(), At());
-        Member OfMember() => new((Kind)from.ReadByte(), Text(), Text(), (Is)Number(), At(), Maybe(), All(OfParameter), All(OfParameter)) { Accessors = All(OfMember) };
+        Member OfMember() => new((Kind)from.ReadByte(), Text(), Text(), (Is)Number(), At(), Maybe(), All(OfParameter), All(OfParameter)) { Accessors = All(OfMember), Parts = All(OfParameter) };
 
         var read = All(() => (Text(), Text(), Text()));
+        var flows = All(() => (Text(), Text()));
         return new Sheet(
             All(() => new Finding("lint", Text(), Text(), Number(), Text())),
             All(() => new TypeSheet(OfMember(), Maybe(), All(Text), All(() => (Text(), Text())), All(Text), All(OfMember))),
             All(OfMember),
             All(() => KeyValuePair.Create(Text(), Number())).ToDictionary(StringComparer.Ordinal),
-            All(() => KeyValuePair.Create(Text(), All(() => (Number(), Text())))).ToDictionary(StringComparer.Ordinal)) { Read = read };
+            All(() => KeyValuePair.Create(Text(), All(() => (Number(), Text())))).ToDictionary(StringComparer.Ordinal)) { Read = read, Flows = flows };
     }
 }
