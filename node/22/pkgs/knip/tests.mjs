@@ -10,7 +10,9 @@ import { pathToFileURL } from 'node:url';
 
 const [patched, stock] = process.argv.slice(2).map(p => path.resolve(p));
 const group = process.env.CACHE_TEST_GROUP ?? 'all';
-const { setSyntaxCacheLocation, parseWithSyntaxCache } = await import(pathToFileURL(`${patched}/dist/util/syntax-cache.js`));
+const { setSyntaxCacheLocation, parseWithSyntaxCache } = await import(
+  pathToFileURL(`${patched}/dist/util/syntax-cache.js`)
+);
 const require = createRequire(`${patched}/package.json`);
 const { parseSync } = await import(pathToFileURL(require.resolve('oxc-parser')));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cache-parity-'));
@@ -29,11 +31,16 @@ try {
   setSyntaxCacheLocation(syntaxRoot);
   let parses = 0;
   const options = { sourceType: 'unambiguous', experimentalRawTransfer: false };
-  const parse = text => parseWithSyntaxCache('source.ts', text, options, () => {
-    parses++;
-    return parseSync('source.ts', text, options);
-  });
-  const cacheFiles = directory => fs.readdirSync(directory, { recursive: true }).filter(name => name.endsWith('.bin')).map(name => path.join(directory, name));
+  const parse = text =>
+    parseWithSyntaxCache('source.ts', text, options, () => {
+      parses++;
+      return parseSync('source.ts', text, options);
+    });
+  const cacheFiles = directory =>
+    fs
+      .readdirSync(directory, { recursive: true })
+      .filter(name => name.endsWith('.bin'))
+      .map(name => path.join(directory, name));
   test('identical parser inputs reuse raw syntax without retaining mutable objects', () => {
     const first = parse('const value = 1;');
     first.program.body.push({ type: 'ChangedAfterParse' });
@@ -57,7 +64,12 @@ try {
   test('matching-key partial parser envelopes and damaged payloads are misses', () => {
     for (const file of cacheFiles(syntaxRoot)) {
       const record = deserialize(fs.readFileSync(file));
-      record.payload = serialize({ program: { type: 'Program', sourceType: 'module', start: 0, end: 16, body: [] }, module: { hasModuleSyntax: true, staticImports: [] }, comments: [], errors: [] });
+      record.payload = serialize({
+        program: { type: 'Program', sourceType: 'module', start: 0, end: 16, body: [] },
+        module: { hasModuleSyntax: true, staticImports: [] },
+        comments: [],
+        errors: [],
+      });
       record.checksum = createHash('sha256').update(record.key).update('\0').update(record.payload).digest('hex');
       fs.writeFileSync(file, serialize(record));
     }
@@ -66,7 +78,12 @@ try {
     const replacement = parseSync('source.ts', 'const value = 99;', options);
     for (const file of cacheFiles(syntaxRoot)) {
       const record = deserialize(fs.readFileSync(file));
-      record.payload = serialize({ program: replacement.program, module: replacement.module, comments: replacement.comments, errors: replacement.errors });
+      record.payload = serialize({
+        program: replacement.program,
+        module: replacement.module,
+        comments: replacement.comments,
+        errors: replacement.errors,
+      });
       fs.writeFileSync(file, serialize(record));
     }
     parse('const value = 1;');
