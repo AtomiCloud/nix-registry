@@ -1,3 +1,11 @@
+## [6.12.1](https://github.com/AtomiCloud/nix-registry/compare/v6.12.0...v6.12.1) (2026-12-27)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **dncheck:** leave unused operators and abstract-again members alone ([5e8ed3f](https://github.com/AtomiCloud/nix-registry/commit/5e8ed3f6b906db2b85a632d42feebbc752e3fbff))
+* **dncheck:** see what an implementation does with a parameter ([8cdd15d](https://github.com/AtomiCloud/nix-registry/commit/8cdd15d3acbacd33f6b5083970b2ed0e6dc8051e))
+
 ## [6.12.0](https://github.com/AtomiCloud/nix-registry/compare/v6.11.0...v6.12.0) (2026-12-27)
 
 
