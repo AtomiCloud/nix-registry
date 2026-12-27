@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 
 const [patched, stock] = process.argv.slice(2).map(p => path.resolve(p));
 const group = process.env.CACHE_TEST_GROUP ?? 'all';
-const { FileEntryCache } = await import(pathToFileURL(`${patched}/dist/util/file-entry-cache.js`));
+const { setSyntaxCacheLocation, parseWithSyntaxCache } = await import(pathToFileURL(`${patched}/dist/util/syntax-cache.js`));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cache-parity-'));
 let cases = 0;
 const put = (file, text) => {
@@ -21,104 +21,46 @@ const test = (name, fn) => {
 };
 
 try {
-  test('empty plugin caches create no directories or shard files', () => {
-    for (let i = 0; i < 3; i++) new FileEntryCache(`plugin-${i}`, `${root}/empty-plugins`).reconcile();
-    assert.equal(fs.existsSync(`${root}/empty-plugins`), false);
+  const syntaxRoot = `${root}/syntax`;
+  setSyntaxCacheLocation(syntaxRoot);
+  let parses = 0;
+  const options = { sourceType: 'unambiguous', experimentalRawTransfer: false };
+  const parse = text => parseWithSyntaxCache('source.ts', text, options, () => {
+    parses++;
+    return { program: { type: 'Program', body: [{ type: 'ExpressionStatement', text }] }, module: { staticImports: [] }, comments: [], errors: [] };
   });
-  const source = `${root}/src/a.ts`;
-  put(source, 'export const a = 1;\n');
-  const cacheRoot = `${root}/cache`;
-  const cold = new FileEntryCache('root', cacheRoot);
-  cold.getFileDescriptor(source).meta.data = { value: 'original' };
-  cold.reconcile();
-  const shardDir = `${cacheRoot}/root.shards-v1`;
-  const snapshot = () =>
-    fs.readdirSync(shardDir).map(n => [n, fs.statSync(`${shardDir}/${n}`, { bigint: true }).mtimeNs]);
-
-  test('directory enumeration errors fall back to an empty cache', () => {
-    const original = fs.readdirSync;
-    try {
-      fs.readdirSync = () => {
-        throw Object.assign(new Error('unreadable'), { code: 'EACCES' });
-      };
-      assert.equal(new FileEntryCache('root', cacheRoot).getFileDescriptor(source).changed, true);
-    } finally {
-      fs.readdirSync = original;
+  const cacheFiles = directory => fs.readdirSync(directory, { recursive: true }).filter(name => name.endsWith('.bin')).map(name => path.join(directory, name));
+  test('identical parser inputs reuse raw syntax without retaining mutable objects', () => {
+    const first = parse('const value = 1;');
+    first.program.body.push({ type: 'ChangedAfterParse' });
+    const second = parse('const value = 1;');
+    assert.equal(parses, 1);
+    assert.equal(second.program.body.length, 1);
+    assert.notEqual(first, second);
+  });
+  test('changed bytes choose a different entry, independently of file times', () => {
+    assert.equal(parse('const value = 2;').program.body[0].text, 'const value = 2;');
+    assert.equal(parses, 2);
+    assert.equal(cacheFiles(syntaxRoot).length, 2);
+  });
+  test('persisted records contain only parser syntax and their key', () => {
+    for (const file of cacheFiles(syntaxRoot)) {
+      const record = deserialize(fs.readFileSync(file));
+      assert.deepEqual(Object.keys(record).sort(), ['key', 'result']);
+      assert.deepEqual(Object.keys(record.result).sort(), ['comments', 'errors', 'module', 'program']);
     }
   });
-
-  test('warm cache preserves data and writes no shard', () => {
-    const before = snapshot();
-    const warm = new FileEntryCache('root', cacheRoot);
-    assert.equal(warm.getFileDescriptor(source).changed, false);
-    assert.deepEqual(warm.getFileDescriptor(source).meta.data, { value: 'original' });
-    warm.reconcile();
-    assert.deepEqual(snapshot(), before);
+  test('corrupt syntax records fall back to the parser', () => {
+    for (const file of cacheFiles(syntaxRoot)) fs.writeFileSync(file, serialize({ bad: 'shape' }));
+    parse('const value = 1;');
+    assert.equal(parses, 3);
   });
-
-  test('one source edit writes one shard and persists the new facts', () => {
-    const before = snapshot();
-    put(source, 'export const a = 12345;\n');
-    const changed = new FileEntryCache('root', cacheRoot);
-    const fd = changed.getFileDescriptor(source);
-    assert.equal(fd.changed, true);
-    assert.equal(fd.meta.data, undefined);
-    fd.meta.data = { value: 'changed' };
-    changed.reconcile();
-    assert.equal(snapshot().filter(([n, t], i) => t !== before[i][1]).length, 1);
-    assert.deepEqual(new FileEntryCache('root', cacheRoot).getFileDescriptor(source).meta.data, { value: 'changed' });
-  });
-
-  test('temporary files are never read as completed shards', () => {
-    fs.writeFileSync(`${shardDir}/63.tmp`, serialize(new Map([[source, { size: 1, mtime: 1, data: 'stale' }]])));
-    assert.deepEqual(new FileEntryCache('root', cacheRoot).getFileDescriptor(source).meta.data, { value: 'changed' });
-    fs.unlinkSync(`${shardDir}/63.tmp`);
-  });
-
-  test('deletion and recreation invalidate persisted data', () => {
-    fs.unlinkSync(source);
-    const removed = new FileEntryCache('root', cacheRoot);
-    assert.equal(removed.getFileDescriptor(source).notFound, true);
-    removed.reconcile();
-    assert.equal(new FileEntryCache('root', cacheRoot).cache.has(source), false);
-    put(source, 'export const a = 1;\n');
-    assert.equal(new FileEntryCache('root', cacheRoot).getFileDescriptor(source).changed, true);
-  });
-
-  test('missing, corrupt and non-Map shards are disposable', () => {
-    const seed = () => {
-      const cache = new FileEntryCache('root', cacheRoot);
-      cache.getFileDescriptor(source).meta.data = { value: 'recovery-seed' };
-      cache.reconcile();
-      assert.equal(new FileEntryCache('root', cacheRoot).getFileDescriptor(source).changed, false);
-      return fs.readdirSync(shardDir).find(n => deserialize(fs.readFileSync(`${shardDir}/${n}`)).has(source));
-    };
-    for (const bytes of [Buffer.from('truncated'), serialize({ bad: 'shape' })]) {
-      const shard = seed();
-      assert.ok(shard);
-      fs.writeFileSync(`${shardDir}/${shard}`, bytes);
-      assert.equal(new FileEntryCache('root', cacheRoot).getFileDescriptor(source).changed, true);
-    }
-    const shard = seed();
-    fs.unlinkSync(`${shardDir}/${shard}`);
-    assert.equal(new FileEntryCache('root', cacheRoot).getFileDescriptor(source).changed, true);
-  });
-
-  test('legacy monolithic caches are ignored and unwritable caches are optional', () => {
-    fs.writeFileSync(`${cacheRoot}/legacy`, serialize(new Map([[source, { data: 'legacy' }]])));
-    assert.equal(new FileEntryCache('legacy', cacheRoot).getFileDescriptor(source).changed, true);
+  test('unwritable syntax cache remains optional', () => {
     put(`${root}/blocked`, 'file');
-    const blocked = new FileEntryCache('root', `${root}/blocked`);
-    blocked.getFileDescriptor(source);
-    blocked.reconcile();
-  });
-
-  const { CacheConsultant } = await import(pathToFileURL(`${patched}/dist/CacheConsultant.js`));
-  test('repository and production parse facts keep distinct cache keys', () => {
-    const opts = { isCache: true, cacheLocation: cacheRoot };
-    const repo = new CacheConsultant('root', { ...opts, isProduction: false });
-    const prod = new CacheConsultant('root', { ...opts, isProduction: true });
-    assert.notEqual(repo.cache.filePath, prod.cache.filePath);
+    setSyntaxCacheLocation(`${root}/blocked`);
+    parse('const value = 3;');
+    assert.equal(parses, 4);
+    setSyntaxCacheLocation(undefined);
   });
 
   const project = `${root}/project`;
@@ -181,6 +123,19 @@ try {
     });
     put(helper, 'export const used = 1;\n');
     parity('imported module restored', 'repository');
+    test('real CLI persistence contains only raw parser records', () => {
+      const directory = `${root}/patched-cache`;
+      assert.ok(fs.readdirSync(directory).every(name => name.startsWith('syntax-v1-')));
+      const files = cacheFiles(directory);
+      assert.ok(files.length > 0);
+      for (const file of files) {
+        const record = deserialize(fs.readFileSync(file));
+        assert.deepEqual(Object.keys(record).sort(), ['key', 'result']);
+        assert.deepEqual(Object.keys(record.result).sort(), ['comments', 'errors', 'module', 'program']);
+        assert.equal(record.result.program.type, 'Program');
+        assert.ok(Array.isArray(record.result.program.body));
+      }
+    });
   }
   if (group === 'all' || group === 'files')
     for (const mode of ['repository', 'production']) {

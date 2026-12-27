@@ -1,0 +1,122 @@
+--- a/dist/run.js
++++ b/dist/run.js
+@@ -9,18 +9,15 @@
+ import { ProjectPrincipal } from './ProjectPrincipal.js';
+ import watchReporter from './reporters/watch.js';
+ import { debugLogObject } from './util/debug.js';
+-import { flushGitignoreCache, initGitignoreCache } from './util/gitignore-cache.js';
+-import { flushGlobCache, initGlobCache } from './util/glob-cache.js';
++import { setSyntaxCacheLocation } from './util/syntax-cache.js';
+ import { getGitIgnoredHandler } from './util/glob-core.js';
+ import { getModuleSourcePathHandler, getWorkspaceManifestHandler } from './util/to-source-path.js';
+ import { getSessionHandler } from './util/watch.js';
+ export const run = async (options) => {
++    setSyntaxCacheLocation(options.isCache ? options.cacheLocation : undefined);
++    options = { ...options, isCache: false };
+     debugLogObject('*', 'Unresolved configuration', options);
+     debugLogObject('*', 'Included issue types', options.includedIssueTypes);
+-    if (options.isCache) {
+-        initGlobCache(options.cacheLocation);
+-        initGitignoreCache(options.cacheLocation);
+-    }
+     const chief = new ConfigurationChief(options);
+     const deputy = new DependencyDeputy(options);
+     const streamer = new ConsoleStreamer(options);
+@@ -87,10 +84,6 @@
+     const { issues, counters, tagHints, configurationHints } = collector.getIssues();
+     if (!options.isWatch)
+         streamer.clear();
+-    if (options.isCache) {
+-        flushGlobCache();
+-        flushGitignoreCache();
+-    }
+     return {
+         results: {
+             issues,
+--- a/dist/typescript/ast-nodes.js
++++ b/dist/typescript/ast-nodes.js
+@@ -3,6 +3,7 @@
+ import { extname } from '../util/path.js';
+ import { timerify } from '../util/Performance.js';
+ import { EMPTY_TAGS } from './visitors/jsdoc.js';
++import { isSyntaxCacheEnabled, parseWithSyntaxCache } from '../util/syntax-cache.js';
+ const defaultParseOptions = {
+     sourceType: 'unambiguous',
+     experimentalRawTransfer: process.env.KNIP_DISABLE_RAW_TRANSFER !== '1' && rawTransferSupported(),
+@@ -10,7 +11,9 @@
+ const parseFile = (filePath, sourceText) => {
+     const ext = extname(filePath);
+     const parseFileName = DEFAULT_EXTENSIONS.has(ext) ? filePath : `${filePath}.ts`;
+-    return parseSync(parseFileName, sourceText, defaultParseOptions);
++    const options = isSyntaxCacheEnabled() ? { ...defaultParseOptions, experimentalRawTransfer: false } : defaultParseOptions;
++    return parseWithSyntaxCache(parseFileName, sourceText, options,
++        () => parseSync(parseFileName, sourceText, options));
+ };
+ export const _parseFile = timerify(parseFile);
+ export const buildLineStarts = (sourceText) => {
+--- /dev/null
++++ b/dist/util/syntax-cache.js
+@@ -0,0 +1,63 @@
++import { createHash, randomUUID } from 'node:crypto';
++import fs from 'node:fs';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++import { deserialize, serialize } from 'node:v8';
++import { version } from '../version.js';
++
++let parserVersion;
++try {
++    parserVersion = createRequire(import.meta.url)('oxc-parser/package.json').version;
++}
++catch {
++    // Unknown parser identity means ordinary parsing, without persistence.
++}
++let location;
++export const isSyntaxCacheEnabled = () => !!location;
++export const setSyntaxCacheLocation = (directory) => {
++    const runtime = process.versions.bun ? `bun-${process.versions.bun}` : `node-${process.versions.node}`;
++    const identity = `${version}-${parserVersion}-${runtime}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
++    location = directory && parserVersion ? path.resolve(directory, `syntax-v1-${identity}`) : undefined;
++};
++const valid = (result) => result?.program?.type === 'Program' && Array.isArray(result.program.body)
++    && Array.isArray(result.comments) && Array.isArray(result.module?.staticImports) && Array.isArray(result.errors);
++
++// Only parser inputs and raw syntax cross process boundaries. Resolution,
++// configuration, discovery and graph analysis are always performed again.
++export const parseWithSyntaxCache = (fileName, sourceText, options, parse) => {
++    if (!location)
++        return parse();
++    const key = createHash('sha256').update(fileName).update('\0')
++        .update(JSON.stringify(options)).update('\0').update(sourceText).digest('hex');
++    const directory = path.join(location, key.slice(0, 2));
++    const file = path.join(directory, `${key}.bin`);
++    try {
++        const record = deserialize(fs.readFileSync(file));
++        if (record?.key === key && valid(record.result))
++            return record.result;
++    }
++    catch {
++        // Missing, unreadable or corrupt entries are cache misses.
++    }
++    const result = parse();
++    let temporary;
++    try {
++        const syntax = { program: result.program, module: result.module, comments: result.comments, errors: result.errors };
++        if (!valid(syntax))
++            return result;
++        const bytes = serialize({ key, result: syntax });
++        fs.mkdirSync(directory, { recursive: true });
++        temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
++        fs.writeFileSync(temporary, bytes);
++        fs.renameSync(temporary, file);
++    }
++    catch {
++        // Serialization or disk failure must never change the check's result.
++    }
++    finally {
++        if (temporary) {
++            try { fs.rmSync(temporary, { force: true }); } catch { /* Optional cleanup. */ }
++        }
++    }
++    return result;
++};

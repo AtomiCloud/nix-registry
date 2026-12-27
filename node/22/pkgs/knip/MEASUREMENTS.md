@@ -1,5 +1,9 @@
 # Generated-source measurement
 
+Historical pre-fix results only. The resolved-fact cache used here failed later
+correctness tests. These numbers are not acceptance evidence for the syntax-only
+candidate; new measurements are required after correctness passes.
+
 [Completed run](https://github.com/adelphi-liong/diene-check-scale/actions/runs/52153051978).
 Exactly 1,000,000 generated TypeScript lines in 10,102 files, with 10,000 modules.
 Blocks of five modules have one shared module with four direct users. A body edit
