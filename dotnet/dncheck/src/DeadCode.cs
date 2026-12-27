@@ -135,28 +135,38 @@ internal sealed class DeadCode
     }
 
     // Honours the comments the old tool honours: `// ReSharper disable [once] Rule`, for the next line or until `// ReSharper restore Rule`.
-    // Several of them can stand above one line.
     private bool IsDisabled(Place place, string rule)
     {
         if (this.sheets.Select(s => s.Comments.GetValueOrDefault(place.File!)).FirstOrDefault(c => c is not null) is not { } comments) return false;
         var off = false;
-        var above = place.Line - 1;
-        while (above > 0 && comments.Exists(c => c.Line == above)) above--;
         foreach (var (line, text) in comments.TakeWhile(c => c.Line <= place.Line))
         {
             var words = text.Split(' ');
             if (words.Length < 2 || !(words.Contains("All") || words.Contains(rule))) continue;
             if (words[0] == "restore") off = false;
             else if (words[0] == "disable" && words[1] != "once") off = true;
-            else if (words[0] == "disable" && line > above) return true;
+            else if (words[0] == "disable" && line >= place.Line - 1) return true;
         }
         return off;
     }
 
-    public static List<(int Line, string Words)> Comments(IEnumerable<string> lines) => [.. lines
-        .Select((text, i) => (Line: i + 1, Text: text, At: text.IndexOf(Comment, StringComparison.Ordinal)))
-        .Where(l => l.At >= 0)
-        .Select(l => (l.Line, string.Join(' ', l.Text[(l.At + Comment.Length)..].Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries))))];
+    // In a block of comments each one counts as if it were the lowest.
+    public static List<(int Line, string Words)> Comments(IEnumerable<string> lines)
+    {
+        List<string> all = [.. lines];
+        var found = new List<(int, string)>();
+        for (var i = 0; i < all.Count; i++)
+        {
+            var at = all[i].IndexOf(Comment, StringComparison.Ordinal);
+            if (at < 0) continue;
+            var last = i;
+            while (IsComment(all[last]) && last + 1 < all.Count && IsComment(all[last + 1])) last++;
+            found.Add((last + 1, string.Join(' ', all[i][(at + Comment.Length)..].Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries))));
+        }
+        return found;
+    }
+
+    private static bool IsComment(string line) => line.TrimStart().StartsWith("//", StringComparison.Ordinal);
 
     private void Check(TypeSheet type)
     {
@@ -184,10 +194,11 @@ internal sealed class DeadCode
         }
     }
 
-    // What implements or overrides a method can use the type parameter where the method itself does not.
+    // As with parameters, what implements or overrides a method counts, and a method without any code here says nothing.
     private void CheckTypeParameters(Member member)
     {
-        var bodies = this.Bodies(member.Id).Skip(1).Select(b => this.members.GetValueOrDefault(b)).OfType<Member>().Prepend(member).ToList();
+        var bodies = member.Kind == Kind.Method ? this.Written(member) : [member];
+        if (bodies.Count == 0) return;
         foreach (var (parameter, i) in member.TypeParameters.Select((p, i) => (p, i)))
         {
             if (bodies.TrueForAll(b => b.TypeParameters.Count <= i || this.Of(b.TypeParameters[i].Id) == Use.None))
@@ -221,7 +232,8 @@ internal sealed class DeadCode
                 if (isContract) return;
                 if (used == Use.None)
                 {
-                    this.NeverUsed(member, scope, "Method");
+                    // JetBrains names no operator either: they come as a set, and are what a value type offers.
+                    if (member.Kind != Kind.Operator) this.NeverUsed(member, scope, "Method");
                     this.CheckParameters(member, scope);
                     return;
                 }
@@ -292,11 +304,14 @@ internal sealed class DeadCode
             this.Found("UnusedTupleComponentInReturnValue", part.Place, $"Part {number + 1} of what '{method.Name}' returns, '{part.Name}', is never read");
     }
 
+    private List<Member> Written(Member method) =>
+        [.. this.Bodies(method.Id).Select(b => b == this.Known(method.Id) ? method : this.members.GetValueOrDefault(b)).OfType<Member>().Where(b => b.Is.HasFlag(Is.Body))];
+
     private void CheckParameters(Member method, string scope)
     {
         // Given to somebody as a delegate, and that says which parameters there are.
         if (this.Bodies(method.Id).Any(b => this.Has(b, Use.Subscribe)) && method.Kind != Kind.Property) return;
-        var bodies = this.Bodies(method.Id).Select(b => b == this.Known(method.Id) ? method : this.members.GetValueOrDefault(b)).OfType<Member>().Where(b => b.Is.HasFlag(Is.Body)).ToList();
+        var bodies = this.Written(method);
         if (bodies.Count == 0) return;
         for (var i = 0; i < method.Parameters.Count; i++)
         {

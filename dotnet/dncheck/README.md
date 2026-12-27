@@ -86,6 +86,7 @@ Where it differs from JetBrains on purpose:
 - Milder than JetBrains: in a type that a library gets as `typeof(Row)` or as an `object`, as in `new XmlSerializer(typeof(Row))`, a property that nobody reads is not reported. The same goes for a type that a library fills and that your code hands to a library again, as in `Publish(order)` or a log line.
   JetBrains reports these. In the type that `System.Text.Json` is told to make, both are silent.
 - Milder than JetBrains, too: `x.Count++` and `x.Count += 1` read the property, also when nobody else does. So does `a = x.Last = b`.
+- Like JetBrains: an operator that nobody uses is not reported, also in internal code. They come as a set.
 - dncheck looks inside your own generic code, and inside a method with a parameter of type `object`; JetBrains does not. What such code does with the value, it does with what each caller gives: see below.
 - Stricter than JetBrains: a part of a returned tuple is reported when nobody reads it, also after `await` and where the calls say `Load().Row`. JetBrains only looks at `var (row, _) = Load()`. One call that takes the tuple as a whole keeps all of it, as in `var both = Load()`.
 - One place, one finding. A property that is only used through its implementations is named once, and its accessors are not named as well. Of a class that nobody creates the constructors are not named as well.

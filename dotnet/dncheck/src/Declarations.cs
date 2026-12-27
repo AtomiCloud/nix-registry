@@ -55,6 +55,14 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
             // An interface can have the code itself.
             if (type.FindImplementationForInterfaceMember(contract) is { } implementation && names.Of(implementation) is { } body && names.Of(contract) is var asked && asked != body) contracts.Add((asked ?? "", body));
         }
+        // An interface can make a member abstract again. No type gets that one as its implementation.
+        foreach (var member in type.TypeKind == TypeKind.Interface ? type.GetMembers() : [])
+        {
+            foreach (var contract in Explicit(member))
+            {
+                if (names.Of(member) is { } body && !contracts.Exists(c => c.Item2 == body)) contracts.Add((names.Of(contract) ?? "", body));
+            }
+        }
 
         var positional = type.IsRecord ? type.InstanceConstructors.SelectMany(c => c.Parameters).Select(p => p.Locations.FirstOrDefault()).ToHashSet() : [];
         var members = new List<Member>();
@@ -138,6 +146,14 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
     }
 
     private string? Name(ISymbol? symbol) => symbol is null ? null : names.Of(symbol);
+
+    private static IEnumerable<ISymbol> Explicit(ISymbol member) => member switch
+    {
+        IMethodSymbol method => method.ExplicitInterfaceImplementations,
+        IPropertySymbol property => property.ExplicitInterfaceImplementations,
+        IEventSymbol e => e.ExplicitInterfaceImplementations,
+        _ => [],
+    };
 
     private static Is Overriding(ISymbol? basis) => basis is null ? Is.None : Is.Override;
 
