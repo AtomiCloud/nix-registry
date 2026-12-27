@@ -5,6 +5,9 @@ import { spawnSync } from 'node:child_process';
 
 const [project, patched, stock, template] = process.argv.slice(2);
 const rows = [];
+const originalVersion = JSON.parse(fs.readFileSync(path.join(stock, 'package.json'), 'utf8')).version;
+const candidateVersion = JSON.parse(fs.readFileSync(path.join(patched, 'package.json'), 'utf8')).version;
+console.log(JSON.stringify({ template, original_version: originalVersion, candidate_version: candidateVersion }));
 const backups = new Map();
 const put = (name, text) => {
   const file = path.join(project, name);
@@ -25,7 +28,7 @@ const run = (tool, runtime, mode, cached) => {
     args.push('--config', 'knip.production.json');
     if (template !== 'bun-consumer' && template !== 'nextjs-frontend') args.push('--production');
   }
-  if (cached) args.push('--cache', '--cache-location', path.join(project, '.cache', 'syntax-proof'));
+  if (cached) args.push('--cache', '--cache-location', path.join(project, '.cache', `syntax-proof-${mode}`));
   const result = spawnSync(runtime, args, {
     cwd: project,
     encoding: 'utf8',
@@ -36,7 +39,7 @@ const run = (tool, runtime, mode, cached) => {
   assert.ok(result.status === 0 || result.status === 1, result.stderr);
   return { exit: result.status, stdout: result.stdout, stderr: result.stderr };
 };
-const parity = (name, mode, expected) => {
+const parity = (name, mode, expected, absent) => {
   const reference = run(stock, 'node', mode, false);
   for (const [runtime, cached] of [
     ['node', false],
@@ -50,12 +53,14 @@ const parity = (name, mode, expected) => {
     assert.equal(reference.exit, 1, reference.stdout);
     assert.ok(reference.stdout.includes(expected), reference.stdout);
   }
+  if (absent) assert.ok(!reference.stdout.includes(absent), reference.stdout);
   const row = { template, name, mode, same: true, exit: reference.exit, expected };
   rows.push(row);
   console.log(JSON.stringify(row));
 };
 try {
   for (const mode of ['repository', 'production']) {
+    fs.rmSync(path.join(project, '.cache', `syntax-proof-${mode}`), { recursive: true, force: true });
     parity('baseline-cold', mode);
     parity('baseline-warm', mode);
     put('src/cache-proof-orphan.ts', 'export const CACHE_PROOF_ORPHAN = 1;\n');
@@ -76,7 +81,7 @@ try {
     'tests/cache-proof.test.ts',
     "import { CACHE_PROOF_UNUSED } from '../src/cache-proof-used'; console.log(CACHE_PROOF_UNUSED);\n",
   );
-  parity('last-user-present', 'repository');
+  parity('last-user-present', 'repository', undefined, 'CACHE_PROOF_UNUSED');
   fs.unlinkSync(path.join(project, 'tests/cache-proof.test.ts'));
   parity('last-user-deleted', 'repository', 'CACHE_PROOF_UNUSED');
   restore();
@@ -100,6 +105,8 @@ try {
         tool_head: process.env.GITHUB_SHA,
         template_head: revision.stdout.trim(),
         template,
+        original_version: originalVersion,
+        candidate_version: candidateVersion,
         rows,
         dependency_reporting_disabled: dependenciesOff,
       },
