@@ -1,0 +1,65 @@
+name: Knip template parity
+
+on:
+  push:
+    paths:
+      - 'node/22/pkgs/knip/syntax-only.patch'
+      - 'node/22/pkgs/knip/template-parity.mjs'
+      - '.github/workflows/knip-templates.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        template:
+          - bun-base
+          - bun-base-w-observability
+          - bun-base-wo-helm
+          - bun-base-wo-helm-docker
+          - bun-base-wo-helm-docker-w-observability
+          - bun-consumer
+          - bun-lib
+          - bun-cli
+          - nextjs-frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ProtoDurian/diene.all
+          ref: ${{ matrix.template }}
+          path: fixture
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.3'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - name: Install exact tools and template dependencies without lifecycle scripts
+        run: |
+          npm install --prefix stock --ignore-scripts --no-audit --no-fund knip@6.23.0
+          cp -r stock patched
+          patch --fuzz=0 -p1 -d patched/node_modules/knip < node/22/pkgs/knip/syntax-only.patch
+          cd fixture
+          bun install --frozen-lockfile --ignore-scripts
+      - name: Compare original passes and planted faults line for line
+        run: >-
+          node node/22/pkgs/knip/template-parity.mjs
+          "$PWD/fixture" "$PWD/patched/node_modules/knip" "$PWD/stock/node_modules/knip"
+          '${{ matrix.template }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: template-parity-${{ matrix.template }}
+          path: template-parity.json
+          retention-days: 7
