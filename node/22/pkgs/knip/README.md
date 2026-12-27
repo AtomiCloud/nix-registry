@@ -20,6 +20,14 @@ Keep caches outside tracked source. Use distinct cache keys for the tool version
 patch revision and runtime; serialized caches should not be mixed across runtimes.
 Legacy monolithic parse caches are ignored once and replaced on demand.
 
+Fresh CI checkouts change source mtimes, which otherwise invalidates every parse
+entry even after the cache is restored. Before checking, run
+`git ls-files -z | knip-cache-times restore <directory>`; after a successful check,
+run the same command with `record`. Save that directory with the parse cache.
+The helper restores a timestamp only when the current tracked file is regular
+and its size and SHA-256 digest match the saved bytes. Edited, deleted or renamed
+files and symlinks stay cold. Invalid metadata also stays cold.
+
 The cache retains the entire parsed-file Map. This patch reduces cache I/O; it
 does not bound the live import/export graph or promise a memory limit. Splitting
 analysis by workspace would need shared usage facts to preserve cross-workspace
