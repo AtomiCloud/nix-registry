@@ -5,7 +5,7 @@ namespace DnCheck;
 /// <summary>Library methods that use code without naming its members.</summary>
 internal static class Frameworks
 {
-    public const string Configuration = "IEntityTypeConfiguration", Validator = "IValidator", InternalValidator = "IValidator:internal";
+    public const string Configuration = "IEntityTypeConfiguration", Validator = "IValidator", InternalValidator = "IValidator:internal", Container = "container";
 
     /// <summary>The name under which a scan of a project for one kind of class counts as a use.</summary>
     public static string Scan(string project, string kind) => $"scan:{project}:{kind}";
@@ -15,6 +15,8 @@ internal static class Frameworks
     {
         "ApplyConfigurationsFromAssembly" => Configuration,
         "AddValidatorsFromAssembly" or "AddValidatorsFromAssemblyContaining" => Validator,
+        // Autofac, and Scrutor. What they leave out stands in calls behind this one, and is not looked at.
+        "RegisterAssemblyTypes" or "FromAssemblyOf" or "FromAssembliesOf" or "FromAssemblies" => Container,
         _ => null,
     };
 

@@ -99,6 +99,9 @@ internal enum Is
 
     /// <summary>Declared in one part of its type and written in another.</summary>
     Partial = 524288,
+
+    /// <summary>A class that implements an interface of this code, so a container can register it as that.</summary>
+    Service = 1048576,
 }
 
 internal enum Kind
@@ -153,7 +156,7 @@ internal sealed record Sheet(List<Finding> Lint, List<TypeSheet> Types, List<Mem
 
     // Counted up with every change of what is written and how, so that facts of another dncheck are made again and not misread.
     // One that does not know of this number takes it for the count of the texts, and then the file is too short for it.
-    private const int Format = 1_000_002;
+    private const int Format = 1_000_003;
 
     /// <summary>What is done with the first is done with the second. See <see cref="Flow"/>.</summary>
     public List<(string From, string To)> Flows { get; init; } = [];

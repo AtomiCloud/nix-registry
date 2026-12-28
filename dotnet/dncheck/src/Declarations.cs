@@ -182,6 +182,7 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
         if (type.GetMembers().Any(m => m.GetAttributes().Any(IsOutsideUse))) about |= Is.Host;
         if (type.IsRecord) about |= Is.Record;
         if (type is { TypeKind: TypeKind.Class, IsStatic: false, IsAbstract: false }) about |= Is.Creatable;
+        if (about.HasFlag(Is.Creatable) && type.AllInterfaces.Any(names.IsOurs)) about |= Is.Service;
         if (type.GetAttributes().Any(a => a.AttributeClass?.Name == InterpolatedStringHandler)) about |= Is.StringHandler;
         return about;
     }
@@ -190,6 +191,8 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
     private static bool IsNamedByType(ISymbol member) => member is { ContainingType: { } type, IsStatic: false } and not INamedTypeSymbol && type.GetAttributes().Any(a => a.AttributeClass?.Name switch
     {
         "InlineArrayAttribute" => member is IFieldSymbol,
+        // Windows calls these by their number.
+        "ComImportAttribute" or "GeneratedComInterfaceAttribute" => type.TypeKind == TypeKind.Interface,
         // Unless the layout is left to .NET.
         "StructLayoutAttribute" => member is IFieldSymbol && a.ConstructorArguments is [{ Value: not 3 }],
         "DebuggerDisplayAttribute" => a.ConstructorArguments is [{ Value: string text }] && Regex.Matches(text, @"\{([^}]*)\}").Any(m => Regex.IsMatch(m.Groups[1].Value, $@"\b{Regex.Escape(member.Name)}\b")),

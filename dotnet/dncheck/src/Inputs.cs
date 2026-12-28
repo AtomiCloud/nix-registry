@@ -4,6 +4,8 @@ using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
 
 namespace DnCheck;
 
@@ -93,6 +95,45 @@ internal sealed class Inputs
             return null;
         }
         return inputs.hasPattern ? "a pattern in its response file" : File.Exists(of) && File.ReadAllText(of) == all ? null : "something that it gives the compiler";
+    }
+
+    /// <summary>Why a project that left no facts may have code all the same. Null for one for files or scripts, that compiles nothing and so uses nothing.</summary>
+    /// <param name="record">What the build said about the project.</param>
+    /// <param name="everything">The project with all that it imports, as one text.</param>
+    public static string? Code(ILookup<string, string> record, Func<string> everything)
+    {
+        var inputs = new Inputs(Path.GetDirectoryName(record["project"].First())!, record["argument"]);
+        var own = Path.GetDirectoryName(record["facts"].First())!;
+        if (inputs.hasPattern) return "it left no facts, and it gives the compiler a pattern";
+        if (inputs.files.FirstOrDefault(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && !f.StartsWith(own + Path.DirectorySeparatorChar, StringComparison.Ordinal)) is { } source) return $"it left no facts, and it has {source}";
+        if (!CompilesNothing(everything())) return "it compiles in a step of its own, and dncheck does not see what";
+        // A step can start a compiler in any way, and then this is what shows it.
+        var (folder, name) = record["output"].First().Split('|') is [var f1, var n] ? (f1, n) : ("", "");
+        var built = Below(own).Where(f => Path.GetExtension(f).ToLowerInvariant() is ".dll" or ".exe" or ".netmodule").Concat(name.Length > 0 ? Below(folder).Where(f => Path.GetFileName(f) == name) : []).Concat(record["target"].Where(File.Exists));
+        return built.FirstOrDefault() is { } assembly ? $"it left no facts, but there is {assembly}. Is that from before, and the project has no code any more? Then please delete it." : null;
+    }
+
+    private static IEnumerable<string> Below(string folder) => Directory.Exists(folder) ? Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories) : [];
+
+    // The last target of a name is the one that runs. These hold a compiler in the SDK itself, the first for code and the others for a preview of XAML and for texts.
+    private static readonly string[] OfTheSdk = ["CoreCompile", "XamlPreCompile", "CoreGenerateSatelliteAssemblies"];
+
+    private static bool CompilesNothing(string everything)
+    {
+        XDocument all;
+        try
+        {
+            all = XDocument.Parse(everything);
+        }
+        catch (XmlException)
+        {
+            return false;
+        }
+        static string? Target(XElement e) => (string?)e.AncestorsAndSelf().FirstOrDefault(a => a.Name.LocalName == "Target")?.Attribute("Name");
+        return all.Descendants().LastOrDefault(e => e.Name.LocalName == "Target" && "CoreCompile".Equals(Target(e), StringComparison.OrdinalIgnoreCase)) is { } step
+            // Microsoft.Build.NoTargets calls what others have asked for after a compile.
+            && step.Elements().All(e => e.Name.LocalName == "CallTarget" && (string?)e.Attribute("Targets") == "$(TargetsTriggeredByCompilation)")
+            && all.Descendants().Where(e => e.Name.LocalName.Split('.')[^1].Equals("Csc", StringComparison.OrdinalIgnoreCase)).All(e => OfTheSdk.Contains(Target(e), StringComparer.OrdinalIgnoreCase));
     }
 
     /// <summary>Whether MSBuild itself makes errors of warnings that neither the compiler nor NuGet gives. All others give theirs only when they have something to do.</summary>
