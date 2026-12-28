@@ -1,3 +1,21 @@
+## [6.12.2](https://github.com/AtomiCloud/nix-registry/compare/v6.12.1...v6.12.2) (2026-12-28)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **dncheck:** an assembly says that a project has code ([d55dd5c](https://github.com/AtomiCloud/nix-registry/commit/d55dd5cf1ae1751d2d6210a91300d68a67b9825c))
+* **dncheck:** count what a container finds in an assembly as created ([ddf337c](https://github.com/AtomiCloud/nix-registry/commit/ddf337c72d4f465721fc58ce1fda2accf4fa4cd2))
+* **dncheck:** keep every member of a COM interface ([0e143de](https://github.com/AtomiCloud/nix-registry/commit/0e143de00c7281619b99a22ae544f15012b06de9))
+* **dncheck:** only the Invoke of .NET, and what a solution hands on ([c2c8450](https://github.com/AtomiCloud/nix-registry/commit/c2c8450a0b9b523d4fe5e74b9a2f39461986b9ca))
+* **dncheck:** pass over a project that compiles nothing ([14a1f4c](https://github.com/AtomiCloud/nix-registry/commit/14a1f4c402db33dc9bbf4c30822aca157dfa1ec9))
+* **dncheck:** prove that a project compiles nothing ([9663996](https://github.com/AtomiCloud/nix-registry/commit/966399638e03f238432b1b5d7a9dfc4d84fb6114))
+* **dncheck:** what goes into MethodInfo.Invoke is not JSON ([cc7221e](https://github.com/AtomiCloud/nix-registry/commit/cc7221e3021c467aee16383c67c1a3cead2a2a8b))
+
+
+### Documentation Updates
+
+* **dncheck:** say what is passed over and what Invoke hides ([2dd4479](https://github.com/AtomiCloud/nix-registry/commit/2dd44794de180a409129729147f3fc17433fd38c))
+
 ## [6.12.1](https://github.com/AtomiCloud/nix-registry/compare/v6.12.0...v6.12.1) (2026-12-27)
 
 
