@@ -138,7 +138,7 @@ By name dncheck knows .NET, ASP.NET Core and a few conventions:
   hubs given to `MapHub`, middleware given to `UseMiddleware`, services given to the container; what they take from a request, and what they answer with;
   and properties with `[BindProperty]`, `[Parameter]`, `[Inject]` and the like. A helper method, a hub that nothing maps or a service that nothing adds is still reported;
 - what an attribute of a test framework names, such as `[assembly: AssemblyFixture(typeof(World))]`, and xUnit's `IClassFixture<World>`: the framework makes one, and sets and reads nothing in it. Also the member that `[MemberData("Name")]` names;
-- the fields of a struct with `[InlineArray]` or `[StructLayout]`, and what `[DebuggerDisplay]` shows.
+- the fields of a struct with `[InlineArray]` or `[StructLayout]`, the members of an interface with `[ComImport]` or `[GeneratedComInterface]`, and what `[DebuggerDisplay]` shows.
 
 Dead code inside a `.razor` or `.cshtml` file is reported with the line of that file, except for a name in `Context="row"` that nobody uses, which JetBrains does see. Style rules do not look into these files. When the type cannot be told, the finding stays. A use in a test never hides a finding about production.
 

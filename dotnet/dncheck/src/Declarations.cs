@@ -190,6 +190,8 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
     private static bool IsNamedByType(ISymbol member) => member is { ContainingType: { } type, IsStatic: false } and not INamedTypeSymbol && type.GetAttributes().Any(a => a.AttributeClass?.Name switch
     {
         "InlineArrayAttribute" => member is IFieldSymbol,
+        // Windows calls these by their number.
+        "ComImportAttribute" or "GeneratedComInterfaceAttribute" => type.TypeKind == TypeKind.Interface,
         // Unless the layout is left to .NET.
         "StructLayoutAttribute" => member is IFieldSymbol && a.ConstructorArguments is [{ Value: not 3 }],
         "DebuggerDisplayAttribute" => a.ConstructorArguments is [{ Value: string text }] && Regex.Matches(text, @"\{([^}]*)\}").Any(m => Regex.IsMatch(m.Groups[1].Value, $@"\b{Regex.Escape(member.Name)}\b")),
