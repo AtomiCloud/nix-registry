@@ -1624,6 +1624,12 @@ public class ByText { public int Number { get; } = 1; }
 
 public class Called { public int Hidden() => 1; public int DeadBeside() => 2; }
 
+public class Sent { public int Seen { get; set; } public int DeadSent { get; set; } }
+
+public class Mailed { public int Seen { get; set; } public int DeadMailed { get; set; } }
+
+public class Taker { public int Take(Sent one, Mailed two) => one.Seen + two.Seen; }
+
 [JsonDerivedType(typeof(Dog), "dog")]
 public abstract class Pet { public string Name { get; set; } = ""; }
 
@@ -1686,12 +1692,14 @@ public static class Used
         var text = JsonSerializer.Serialize(bag) + JsonSerializer.Serialize<object[]>([.. shapes]);
         var pet = JsonSerializer.Deserialize<Pet>("{}");
         var called = typeof(Called).GetMethod("Hidden")!.Invoke(new Called(), null);
+        var take = typeof(Taker).GetMethod("Take")!;
+        var taken = take.Invoke(new Taker(), [new Sent { Seen = 1, DeadSent = 1 }, new Mailed { Seen = 1 }]) ?? take.Invoke(new Taker(), new object[] { new Sent(), new Mailed { DeadMailed = 1 } });
         var outside = new OutOfBag { DeadOutside = 1 };
         IUnasked? unasked = null;
         var keeper = new Keeper();
         Console.WriteLine(keeper.Keep(new OnlyKept { DeadKept = 1 }) + keeper.Show(new KeptAndShown { Seen = 1 }));
         return made.GetServices<IJob>().Sum(j => j.Do()) + made.GetServices<IStep>().Sum(s => s.Go()) + made.GetServices<IHandle<int>>().Sum(h => h.Take(1))
-            + text.Length + (pet?.Name.Length ?? 1) + ((pet as Dog)?.Bark ?? 1) + (called is null ? 1 : 2) + (outside is null ? 1 : 2) + (unasked?.Rest() ?? 1)
+            + text.Length + (pet?.Name.Length ?? 1) + ((pet as Dog)?.Bark ?? 1) + (called is null ? 1 : 2) + (taken is null ? 1 : 2) + (outside is null ? 1 : 2) + (unasked?.Rest() ?? 1)
             + (made.GetService<object>() is ByText { Number: 1 } ? 1 : 2) + (Problem() is null ? 1 : 2);
     }
 

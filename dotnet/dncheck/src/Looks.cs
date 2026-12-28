@@ -99,7 +99,20 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
             _ => null,
         };
         if (bag is not null && model.GetSymbolInfo(bag).Symbol is IFieldSymbol { DeclaredAccessibility: Accessibility.Private } field && IsOnlyFilled(field)) return;
+        if (this.IsForACall(value)) return;
         if ((this.Given(value) is { } parameter ? names.Of(parameter) : this.Name(model.GetTypeInfo(value).Type)) is { } given) usage.Leads(Flow.Mark(Flow.Bag, Flow.Shown), Flow.Mark(given, Flow.Real));
+    }
+
+    // `method.Invoke(handler, [order])`: the array ends there, and what the method does with an order is in its own code.
+    private bool IsForACall(ExpressionSyntax value)
+    {
+        SyntaxNode? array = value.Parent switch
+        {
+            ExpressionElementSyntax { Parent: CollectionExpressionSyntax all } => all,
+            InitializerExpressionSyntax { Parent: ArrayCreationExpressionSyntax or ImplicitArrayCreationExpressionSyntax } all => all.Parent,
+            _ => null,
+        };
+        return array?.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call } && model.GetSymbolInfo(call).Symbol is IMethodSymbol { Name: "Invoke", ContainingType: { Name: "MethodBase" or "MethodInfo" or "ConstructorInfo" } type } && !names.IsOurs(type);
     }
 
     // `this.kept.Add(one)` and `this.kept.Count`, and nobody ever looks at what is in it.
