@@ -113,7 +113,7 @@ internal sealed class Looks(SemanticModel model, Names names, Usage usage)
             _ => null,
         };
         // The first argument can be an array as well, and that one is the object itself.
-        return array?.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call } argument && model.GetOperation(argument) is IArgumentOperation { Parameter.Name: "parameters" } && model.GetSymbolInfo(call).Symbol is IMethodSymbol { Name: "Invoke", ContainingType: { Name: "MethodBase" or "MethodInfo" or "ConstructorInfo" } type } && !names.IsOurs(type);
+        return array?.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call } argument && model.GetOperation(argument) is IArgumentOperation { Parameter.Name: "parameters" } && model.GetSymbolInfo(call).Symbol is IMethodSymbol { Name: "Invoke", ContainingType: { Name: "MethodBase" or "MethodInfo" or "ConstructorInfo", ContainingNamespace: { Name: "Reflection", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } };
     }
 
     // `this.kept.Add(one)` and `this.kept.Count`, and nobody ever looks at what is in it.

@@ -18,6 +18,12 @@ public class MemberDataAttribute(string name) : Attribute
     public string Name { get; } = name;
 }
 
+// It has the name of the one in .NET, and is another.
+public class MethodInfo
+{
+    public object? Invoke(object? one, object[] parameters) => parameters.Length > 0 ? one : null;
+}
+
 public static class Scans
 {
     public static void ApplyConfigurationsFromAssembly(Assembly assembly, Func<Type, bool>? filter = null) => Console.WriteLine($"{assembly}{filter}");

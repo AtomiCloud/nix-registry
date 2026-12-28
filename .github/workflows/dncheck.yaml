@@ -12,11 +12,13 @@ permissions:
 
 jobs:
   test:
-    name: Fixture (${{ matrix.os }})
+    name: Fixture (${{ matrix.os }}, ${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
+        # On two machines each: Windows needs 45 minutes for all of them.
+        part: [1/2, 2/2]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -36,6 +38,9 @@ jobs:
       - name: Build
         run: dotnet build dotnet/dncheck/dncheck.csproj -c Release
       - name: Test
+        if: matrix.part == '1/2'
         run: dotnet/dncheck/tests/run.sh dotnet dotnet/dncheck/bin/Release/net10.0/dncheck.dll
       - name: Cases
+        env:
+          PART: ${{ matrix.part }}
         run: dotnet/dncheck/tests/cases.sh dotnet "$PWD/dotnet/dncheck/bin/Release/net10.0/dncheck.dll"

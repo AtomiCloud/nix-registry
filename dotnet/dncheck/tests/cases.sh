@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # cases.sh <command that starts dncheck>: ways an old answer could be repeated, a problem lost, or used code reported.
-# Each case is a function on its own two-project solution: App calls Lib. ONLY='name name' runs some of them.
+# Each case is a function on its own two-project solution: App calls Lib. ONLY='name name' runs some of them, and PART=2/3 the second of three parts, for as many machines.
 # shellcheck disable=SC2154 # setup.sh sets sdk, net and sln
 set -euo pipefail
 work="$(cd "$(mktemp -d)" && pwd -P)"
@@ -2169,6 +2169,14 @@ EOF
 }
 
 # Autofac and Scrutor register the classes of an assembly under their interfaces.
+invoke_of_somebody_else() {
+  mkdir library && project library/Library.csproj '' && cp "$here/library/Library.cs" library/
+  dotnet build library -c Release -o library/out -v quiet
+  project src/Lib/Lib.csproj '' '<Reference Include="Library" HintPath="../../library/out/Library.dll" />'
+  printf 'using System.Text.Json;\n\nnamespace Lib;\n\npublic class Sent\n{\n    public int Seen { get; set; }\n}\n\npublic static class Calc\n{\n    public static int One()\n    {\n        var back = new Library.MethodInfo().Invoke(null, [new Sent { Seen = 1 }]);\n        return JsonSerializer.Serialize(new object?[] { back }).Length;\n    }\n}\n' >src/Lib/Calc.cs
+  green
+}
+
 container_scan() {
   mkdir library && project library/Library.csproj '' && cp "$here/library/Library.cs" library/
   dotnet build library -c Release -o library/out -v quiet
@@ -2333,6 +2341,15 @@ own_step_under_another_name() {
 # Its compile step is empty, and another one compiles.
 own_step_beside_an_empty_one() {
   own_step '<MakeDir Directories="../../elsewhere" />' '@(Mine)' "$no_copy" '../../elsewhere/Another.dll' Mine
+  not_seen
+}
+
+# A part of the project that is only there for this solution.
+own_step_for_one_solution() {
+  own_step '<MakeDir Directories="../../elsewhere" />' '@(Mine)' "$no_copy" '../../elsewhere/Another.dll' Mine
+  { echo '<Project>' && grep -o '<Target Name="Mine".*</Target>' src/Own/Own.csproj && echo '</Project>'; } >src/Own/mine.targets
+  # shellcheck disable=SC2016 # MSBuild reads the variables
+  sed -i.bak 's#<Target Name="Mine".*</Target>#<Import Project="mine.targets" Condition="'"'\$(SolutionName)|\$(SolutionFileName)|\$(SolutionExt)' == 'all|all.$sln|.$sln'"'" />#' src/Own/Own.csproj
   not_seen
 }
 
@@ -3080,7 +3097,7 @@ style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
 file_that_a_comment_includes only_debug_lacks_a_file says_that_it_failed keys_of_a_dictionary used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on seen_as_something_else compared_records tuple_parts facts_of_another_dncheck inside_own_code made_through_own_code found_by_reflection found_by_a_search filter_and_pages injected_by_an_import_file
-switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal nothing_to_compile own_compile_step own_step_with_a_new_file own_step_below_obj own_step_outside_bin own_step_under_another_name own_step_beside_an_empty_one own_step_by_other_means com_interfaces container_scan plain_words default_rules
+switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal nothing_to_compile own_compile_step own_step_with_a_new_file own_step_below_obj own_step_outside_bin own_step_under_another_name own_step_beside_an_empty_one own_step_for_one_solution own_step_by_other_means com_interfaces container_scan invoke_of_somebody_else plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file
 warning_that_msbuild_makes_an_error old_setting_that_makes_an_error killed_before_the_build_failed library_of_another_project name_with_an_ampersand
@@ -3100,7 +3117,11 @@ finish() {
   done
   batch=()
 }
+part="${PART:-1/1}" count=0
+[[ $part =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && [ "${part%/*}" -le "${part#*/}" ] || { echo "❌ PART=$part is no part" && exit 1; }
 for name in ${ONLY:-$all}; do
+  count=$((count + 1))
+  [ $(((count - 1) % ${part#*/} + 1)) -eq "${part%/*}" ] || continue
   (
     # On its own line, not in a condition, so that a failing step ends the case.
     set +e
@@ -3120,4 +3141,4 @@ finish
   for name in $names; do echo "--- $name" && tail -n 12 "$work/$name.log" | cut -c1-300; done
   echo "❌ dncheck: $failed case(s) failed:$names" && exit 1
 }
-echo "✅ dncheck: every case passed"
+echo "✅ dncheck: every case passed${PART:+, part $PART}"
