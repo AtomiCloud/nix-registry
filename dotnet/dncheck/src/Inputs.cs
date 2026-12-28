@@ -96,11 +96,22 @@ internal sealed class Inputs
     }
 
     /// <summary>A project for files or scripts, whose compile step does nothing. It cannot use code.</summary>
+    /// <remarks>A compile step of its own can have its own list of files, or one that it made itself. So an assembly says that there is code.</remarks>
     public static bool HasNoCode(ILookup<string, string> record)
     {
+        if (Assembly(record) is not null) return false;
         var inputs = new Inputs(Path.GetDirectoryName(record["project"].First())!, record["argument"]);
         var own = Path.GetDirectoryName(record["facts"].First()) + Path.DirectorySeparatorChar;
         return !inputs.hasPattern && !inputs.files.Any(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && !f.StartsWith(own, StringComparison.Ordinal));
+    }
+
+    /// <summary>An assembly of this project, from this build or an earlier one: any beside its facts, or one with its name where it puts what it built.</summary>
+    public static string? Assembly(ILookup<string, string> record)
+    {
+        var own = Path.GetDirectoryName(record["facts"].First())!;
+        var beside = Directory.Exists(own) ? Directory.EnumerateFiles(own).Where(f => Path.GetExtension(f).ToLowerInvariant() is ".dll" or ".exe" or ".netmodule") : [];
+        var built = record["output"].First().Split('|') is [var folder, { Length: > 0 } name] && Directory.Exists(folder) ? Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Where(f => Path.GetFileName(f) == name) : [];
+        return beside.Concat(built).FirstOrDefault();
     }
 
     /// <summary>Whether MSBuild itself makes errors of warnings that neither the compiler nor NuGet gives. All others give theirs only when they have something to do.</summary>

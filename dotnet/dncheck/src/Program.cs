@@ -123,7 +123,7 @@ public static class Program
         var known = records.Select(r => r["project"].First()).ToHashSet(StringComparer.Ordinal);
         var silent = others.Count > 0 ? [] : Named(options.Solution).Concat(records.SelectMany(r => r["refers"]).Where(File.Exists)).Where(p => !known.Contains(p) && !CannotUse.Contains(Path.GetExtension(p))).Distinct().Order(StringComparer.Ordinal).Select(p => Shown(options.Root, p)).ToList();
         return ([.. read.Where(r => r.Facts.Sheet is not null).Select(r => (r.Of, r.Facts.Sheet!))], others,
-            silent.Count > 0 ? $"{string.Join(", ", silent)} left no facts. All that the solution names must be built." : records.Count == 0 ? "no project was built." : null, records.Exists(Inputs.IsStrict));
+            silent.Count > 0 ? $"{string.Join(", ", silent)} left no facts. All that the solution names must be built." : records.Count == 0 ? "no project was built." : read.Count == 0 ? "no project here compiles anything." : null, records.Exists(Inputs.IsStrict));
     }
 
     private static bool IsFrom(ILookup<string, string> project, string library) => project["output"].First().Split('|') is [var folder, var name] && library.StartsWith(folder, StringComparison.Ordinal) && Path.GetFileName(library) == name;
@@ -146,6 +146,10 @@ public static class Program
             difference = Inputs.Difference(record, bytes, sheet, compiled, passed);
             // The compiler gives a warning once, and MSBuild can make an error of it later. So what a build that failed has compiled is compiled again.
             if (difference is null && (passed || !compiled)) return (sheet, null);
+        }
+        catch (FileNotFoundException) when (passed && Inputs.Assembly(record) is { } assembly)
+        {
+            difference = $"its compile step left no facts, but there is {assembly}. Is that from before, and the project has no code any more? Then please delete it.";
         }
         catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException or ArgumentException or FormatException or BadImageFormatException)
         {
