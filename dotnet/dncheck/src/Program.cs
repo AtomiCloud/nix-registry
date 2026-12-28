@@ -117,7 +117,7 @@ public static class Program
         if (records.Find(r => File.Exists(r["facts"].First() + Facts.Failed)) is { } failed)
             throw new InvalidOperationException($"dncheck itself failed at {Name(failed)}. That is a fault of dncheck, not of your code. Please report it with this:\n{File.ReadAllText(failed["facts"].First() + Facts.Failed)}");
 
-        var read = records.DistinctBy(r => r["facts"].First()).AsParallel().AsOrdered().Select(r => (Of: r, Facts: Load(r, compiled.Contains(r["facts"].First()), passed))).ToList();
+        var read = records.DistinctBy(r => r["facts"].First()).Where(r => !passed || compiled.Contains(r["facts"].First()) || File.Exists(r["facts"].First()) || !Inputs.HasNoCode(r)).AsParallel().AsOrdered().Select(r => (Of: r, Facts: Load(r, compiled.Contains(r["facts"].First()), passed))).ToList();
         var others = read.Where(r => r.Facts.Difference is not null).Select(r => $"   {Name(r.Of)}: {r.Facts.Difference}").ToList();
         // Those that the solution leaves out, and those that use our way in for themselves.
         var known = records.Select(r => r["project"].First()).ToHashSet(StringComparer.Ordinal);

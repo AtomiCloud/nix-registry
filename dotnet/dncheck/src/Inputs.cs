@@ -95,6 +95,14 @@ internal sealed class Inputs
         return inputs.hasPattern ? "a pattern in its response file" : File.Exists(of) && File.ReadAllText(of) == all ? null : "something that it gives the compiler";
     }
 
+    /// <summary>A project for files or scripts, whose compile step does nothing. It cannot use code.</summary>
+    public static bool HasNoCode(ILookup<string, string> record)
+    {
+        var inputs = new Inputs(Path.GetDirectoryName(record["project"].First())!, record["argument"]);
+        var own = Path.GetDirectoryName(record["facts"].First()) + Path.DirectorySeparatorChar;
+        return !inputs.hasPattern && !inputs.files.Any(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && !f.StartsWith(own, StringComparison.Ordinal));
+    }
+
     /// <summary>Whether MSBuild itself makes errors of warnings that neither the compiler nor NuGet gives. All others give theirs only when they have something to do.</summary>
     public static bool IsStrict(ILookup<string, string> record) => record["late"].First().Split('|') is not [var all, var some, ..] || all.Trim().ToLowerInvariant() is not ("" or "false")
         || some.Split([';', ',', ' '], StringSplitOptions.RemoveEmptyEntries).Any(code => !Regex.IsMatch(code, "^(nullable|(CS|CA|IDE|SYSLIB|NU)[0-9]+)$", RegexOptions.IgnoreCase));
