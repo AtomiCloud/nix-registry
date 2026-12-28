@@ -131,6 +131,7 @@ By name dncheck knows .NET, ASP.NET Core and a few conventions:
 - a record that is compared, by `==`, `Equals`, as a key, in a set, or by `Distinct` and the like: all that it stores, unless it has an `Equals` of its own;
 - the parameters and the result of a handler given to `MapGet`, `MapPost` and so on;
 - `ApplyConfigurationsFromAssembly` and `AddValidatorsFromAssembly`, when the call names the assembly and has no filter;
+- the search of a container, `RegisterAssemblyTypes` (Autofac) and `FromAssemblyOf<T>` (Scrutor): every class there that implements an interface of yours counts as created. A filter in a call behind it is not looked at;
 - what ASP.NET Core finds by its own conventions: base class, attribute and shape. Like ASP.NET Core it also takes a public class for a controller or view component when its name ends in `Controller` or `ViewComponent`, but only in a project that uses MVC.
   A public method of a controller is an action, also without `[HttpGet]`, unless it is static, has `[NonAction]`, or belongs to an `[ApiController]` with no route on the class or the method.
   A controller base class that is not abstract is a controller to ASP.NET Core, and so here.

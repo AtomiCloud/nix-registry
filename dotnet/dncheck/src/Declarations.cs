@@ -182,6 +182,7 @@ internal sealed class Declarations(Compilation compilation, Names names, Func<st
         if (type.GetMembers().Any(m => m.GetAttributes().Any(IsOutsideUse))) about |= Is.Host;
         if (type.IsRecord) about |= Is.Record;
         if (type is { TypeKind: TypeKind.Class, IsStatic: false, IsAbstract: false }) about |= Is.Creatable;
+        if (about.HasFlag(Is.Creatable) && type.AllInterfaces.Any(names.IsOurs)) about |= Is.Service;
         if (type.GetAttributes().Any(a => a.AttributeClass?.Name == InterpolatedStringHandler)) about |= Is.StringHandler;
         return about;
     }

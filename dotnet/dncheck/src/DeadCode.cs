@@ -97,7 +97,7 @@ internal sealed class DeadCode
 
     private void ByFramework(TypeSheet type, Dictionary<string, TypeSheet> types)
     {
-        if (type.Scans.Any(s => this.Has(Frameworks.Scan(type.Self.Id.Split('|')[0], s), Use.Call))) this.Add(type.Self.Id, Use.Create | Use.Mention);
+        if ((type.Self.Is.HasFlag(Is.Service) ? type.Scans.Append(Frameworks.Container) : type.Scans).Any(s => this.Has(Frameworks.Scan(type.Self.Id.Split('|')[0], s), Use.Call))) this.Add(type.Self.Id, Use.Create | Use.Mention);
         var isTracked = this.Has(type.Self.Id, Use.Track) || (this.Has(type.Self.Id, Use.Tell) && !this.Has(type.Self.Id, Use.Setting));
         var use = isTracked ? Use.Write | Use.Read | Use.Framework : this.Has(type.Self.Id, Use.Fill | Use.Give | Use.Tell) ? Use.Write | Use.Framework : Use.None;
         if (use == Use.None) return;

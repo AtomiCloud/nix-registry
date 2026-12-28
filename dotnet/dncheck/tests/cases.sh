@@ -2163,6 +2163,42 @@ EOF
   grep -o 'Dead[A-Z][A-Za-z]*' src/App/Options.cs | sort -u | diff - "$out.found" || fail 'the names that start with Dead, and no others, must be reported'
 }
 
+# Autofac and Scrutor register the classes of an assembly under their interfaces.
+container_scan() {
+  mkdir library && project library/Library.csproj '' && cp "$here/library/Library.cs" library/
+  dotnet build library -c Release -o library/out -v quiet
+  project src/Lib/Lib.csproj '' '<Reference Include="Library" HintPath="../../library/out/Library.dll" />'
+  cat >src/Lib/Ships.cs <<'EOF'
+namespace Lib;
+
+public interface IShip
+{
+    int Go();
+}
+
+public class Fast : IShip
+{
+    public int Go() => 1;
+
+    public int DeadBeside() => 2;
+}
+
+public class DeadAlone : IDisposable
+{
+    public void Dispose() => GC.SuppressFinalize(this);
+}
+
+public static class Harbour
+{
+    public static int Run(IShip? one) => one?.Go() ?? 0;
+}
+EOF
+  scan() { printf 'namespace Lib;\n\npublic static class Calc\n{\n    public static int One()\n    {\n        %s\n        return Harbour.Run(null);\n    }\n}\n' "$1" >src/Lib/Calc.cs; }
+  scan 'Library.Scans.RegisterAssemblyTypes(typeof(IShip).Assembly);' && only_dead src/Lib/Ships.cs
+  scan 'Library.Scans.FromAssemblyOf<IShip>();' && only_dead src/Lib/Ships.cs
+  scan 'Library.Scans.FromAssemblyOf<string>();' && want 1 "'Fast' is never used" . --dead-code
+}
+
 # Windows calls these by their number, so one that nobody uses has to stay for the ones after it.
 com_interfaces() {
   settings '<AllowUnsafeBlocks>true</AllowUnsafeBlocks>'
@@ -2958,7 +2994,7 @@ style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
 file_that_a_comment_includes only_debug_lacks_a_file says_that_it_failed keys_of_a_dictionary used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on seen_as_something_else compared_records tuple_parts facts_of_another_dncheck inside_own_code made_through_own_code found_by_reflection found_by_a_search filter_and_pages injected_by_an_import_file
-switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal nothing_to_compile com_interfaces plain_words default_rules
+switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal nothing_to_compile com_interfaces container_scan plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file
 warning_that_msbuild_makes_an_error old_setting_that_makes_an_error killed_before_the_build_failed library_of_another_project name_with_an_ampersand
