@@ -138,7 +138,7 @@ let
   rust = import ./rust/default.nix { inherit nixpkgs fenix; };
 
   # bun wrapper
-  bun = import ./bunWrapper { inherit nixpkgs; bun = nixpkgs-unstable.bun; };
+  bun = import ./bunWrapper { inherit nixpkgs; inherit (golang) ul; bun = nixpkgs-unstable.bun; };
 
   # The pinned Bun and its version contract; see bunWrapper/bun-pin.nix.
   bunPin = import ./bunWrapper/bun-pin.nix { inherit nixpkgs nixpkgs-bun; };
