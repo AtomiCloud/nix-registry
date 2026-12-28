@@ -1628,6 +1628,8 @@ public class Sent { public int Seen { get; set; } public int DeadSent { get; set
 
 public class Mailed { public int Seen { get; set; } public int DeadMailed { get; set; } }
 
+public class Cloned { public int Seen { get; set; } }
+
 public class Taker { public int Take(Sent one, Mailed two) => one.Seen + two.Seen; }
 
 [JsonDerivedType(typeof(Dog), "dog")]
@@ -1694,12 +1696,15 @@ public static class Used
         var called = typeof(Called).GetMethod("Hidden")!.Invoke(new Called(), null);
         var take = typeof(Taker).GetMethod("Take")!;
         var taken = take.Invoke(new Taker(), [new Sent { Seen = 1, DeadSent = 1 }, new Mailed { Seen = 1 }]) ?? take.Invoke(new Taker(), new object[] { new Sent(), new Mailed { DeadMailed = 1 } });
+        var again = take.Invoke(parameters: [new Sent { DeadSent = 2 }, new Mailed()], obj: new Taker()) ?? take.Invoke(new Taker(), BindingFlags.Default, null, [new Sent(), new Mailed { DeadMailed = 2 }], null);
+        // The array is what is called here, and not what goes in.
+        var cloned = typeof(Array).GetMethod("Clone")!.Invoke(new object[] { new Cloned { Seen = 1 } }, null);
         var outside = new OutOfBag { DeadOutside = 1 };
         IUnasked? unasked = null;
         var keeper = new Keeper();
         Console.WriteLine(keeper.Keep(new OnlyKept { DeadKept = 1 }) + keeper.Show(new KeptAndShown { Seen = 1 }));
         return made.GetServices<IJob>().Sum(j => j.Do()) + made.GetServices<IStep>().Sum(s => s.Go()) + made.GetServices<IHandle<int>>().Sum(h => h.Take(1))
-            + text.Length + (pet?.Name.Length ?? 1) + ((pet as Dog)?.Bark ?? 1) + (called is null ? 1 : 2) + (taken is null ? 1 : 2) + (outside is null ? 1 : 2) + (unasked?.Rest() ?? 1)
+            + text.Length + (pet?.Name.Length ?? 1) + ((pet as Dog)?.Bark ?? 1) + (called is null ? 1 : 2) + (taken is null ? 1 : 2) + (again is null ? 1 : 2) + (cloned is null ? 1 : 2) + (outside is null ? 1 : 2) + (unasked?.Rest() ?? 1)
             + (made.GetService<object>() is ByText { Number: 1 } ? 1 : 2) + (Problem() is null ? 1 : 2);
     }
 
@@ -2183,6 +2188,8 @@ public class Fast : IShip
     public int DeadBeside() => 2;
 }
 
+public class Checked : Library.IValidator<int>;
+
 public class DeadAlone : IDisposable
 {
     public void Dispose() => GC.SuppressFinalize(this);
@@ -2250,11 +2257,16 @@ EOF
 # Microsoft.Build.NoTargets does this: a project for files or scripts, with a compile step that does nothing.
 nothing_to_compile() {
   mkdir src/Files && echo text >src/Files/notes.txt
-  no_step() { echo "<Project><Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk\" /><PropertyGroup><EnableDefaultCompileItems>$1</EnableDefaultCompileItems><SkipCopyBuildProduct>true</SkipCopyBuildProduct><ProduceReferenceAssembly>false</ProduceReferenceAssembly></PropertyGroup><Import Project=\"Sdk.targets\" Sdk=\"Microsoft.NET.Sdk\" /><Target Name=\"CoreCompile\" /></Project>" >src/Files/Files.csproj; }
+  no_step() { echo "<Project><Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk\" /><PropertyGroup><EnableDefaultCompileItems>$1</EnableDefaultCompileItems><SkipCopyBuildProduct>true</SkipCopyBuildProduct><ProduceReferenceAssembly>false</ProduceReferenceAssembly></PropertyGroup><Import Project=\"Sdk.targets\" Sdk=\"Microsoft.NET.Sdk\" />${2:-<Target Name=\"CoreCompile\" />}</Project>" >src/Files/Files.csproj; }
   no_step false && solution all src/App/App.csproj src/Lib/Lib.csproj src/Files/Files.csproj
   green
-  green
+  want 0 'these projects compile nothing (1): src/Files/Files.csproj' .
   dead src/Lib/B.cs Lib B && want 1 "'B' is never used" . --dead-code && rm src/Lib/B.cs
+  # As Microsoft.Build.NoTargets does it.
+  # shellcheck disable=SC2016 # MSBuild reads the variables
+  no_step false '<Target Name="CoreCompile" DependsOnTargets="$(CoreCompileDependsOn)"><CallTarget Targets="$(TargetsTriggeredByCompilation)" Condition="'"'$(TargetsTriggeredByCompilation)' != ''"'" /></Target>'
+  green
+  green
   # Code that nobody compiles could use anything.
   no_step true && dead src/Files/C.cs Files C
   want 2 'Files.csproj' .
@@ -2270,29 +2282,68 @@ nothing_to_compile() {
   want 2 'no project here compiles anything' .
 }
 
-# A compile step of its own, with a list that dncheck does not see. Lib.Extra is used there, so nobody may call it unused.
-own_compile_step() {
-  mkdir src/Own && echo 'namespace Lib; public static class Extra { public static int One() => 1; }' >src/Lib/Extra.cs
-  own_step() { echo "<Project><Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk\" /><PropertyGroup><EnableDefaultCompileItems>false</EnableDefaultCompileItems><ProduceReferenceAssembly>false</ProduceReferenceAssembly>$3</PropertyGroup><ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup><Import Project=\"Sdk.targets\" Sdk=\"Microsoft.NET.Sdk\" /><Target Name=\"CoreCompile\">$1<Csc Sources=\"$2\" References=\"@(ReferencePathWithRefAssemblies)\" OutputAssembly=\"$4\" TargetType=\"library\" ToolExe=\"\$(CscToolExe)\" ToolPath=\"\$(CscToolPath)\" /></Target></Project>" >src/Own/Own.csproj; }
-  uses='namespace Own { public static class Dead { public static int Two() => Lib.Extra.One() + 1; } }'
-  echo "$uses" >src/Own/Mine.cs
+# own_step <before the compiler> <sources, or nothing for no compiler> <properties> <assembly> [target after an empty compile step]: src/Own compiles by itself, with a list that dncheck does not see. Lib.Extra is used there, so nobody may call it unused.
+own_step() {
+  local target='<Target Name="CoreCompile">' compiler="<Csc Sources=\"$2\" References=\"@(ReferencePathWithRefAssemblies)\" OutputAssembly=\"$4\" TargetType=\"library\" ToolExe=\"\$(CscToolExe)\" ToolPath=\"\$(CscToolPath)\" />"
+  [ -z "${5:-}" ] || target="<Target Name=\"CoreCompile\" /><Target Name=\"$5\" AfterTargets=\"CoreCompile\">"
+  [ -n "$2" ] || compiler=''
+  mkdir -p src/Own && echo 'namespace Lib; public static class Extra { public static int One() => 1; }' >src/Lib/Extra.cs
+  echo 'namespace Own { public static class Dead { public static int Two() => Lib.Extra.One() + 1; } }' >src/Own/Mine.txt
+  cp src/Own/Mine.txt src/Own/Mine.cs
+  echo "<Project><Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk\" /><PropertyGroup><EnableDefaultCompileItems>false</EnableDefaultCompileItems><ProduceReferenceAssembly>false</ProduceReferenceAssembly>$3</PropertyGroup><ItemGroup><Mine Include=\"Mine.cs\" /><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup><Import Project=\"Sdk.targets\" Sdk=\"Microsoft.NET.Sdk\" />$target$1$compiler</Target></Project>" >src/Own/Own.csproj
   solution all src/App/App.csproj src/Lib/Lib.csproj src/Own/Own.csproj
-  # shellcheck disable=SC2016 # MSBuild reads the variables
-  {
-    own_step '<ItemGroup><Mine Include="Mine.cs" /></ItemGroup>' '@(Mine)' '' '@(IntermediateAssembly)'
-    want 2 'Own.csproj: its compile step left no facts' .
-    want 2 'Own.csproj: its compile step left no facts' .
-    # Its only file is made while it builds.
-    rm -rf src/Own/obj src/Own/bin && mv src/Own/Mine.cs src/Own/Mine.txt
-    own_step '<Copy SourceFiles="Mine.txt" DestinationFiles="$(IntermediateOutputPath)Mine.cs" /><ItemGroup><Compile Include="$(IntermediateOutputPath)Mine.cs" /></ItemGroup>' '@(Compile)' '' '@(IntermediateAssembly)'
-    want 2 'Own.csproj: its compile step left no facts' .
-    # Straight to where it is used.
-    rm -rf src/Own/obj src/Own/bin && mv src/Own/Mine.txt src/Own/Mine.cs
-    own_step '<ItemGroup><Mine Include="Mine.cs" /></ItemGroup><MakeDir Directories="$(OutDir)" />' '@(Mine)' '<SkipCopyBuildProduct>true</SkipCopyBuildProduct>' '$(OutDir)$(TargetFileName)'
-    want 2 'Own.csproj: its compile step left no facts' .
-  }
+}
+not_seen() {
+  want 2 'src/Own/Own.csproj: it' .
+  ! grep -q "'Extra'" "$out" || fail 'Lib.Extra is used'
+}
+no_copy='<SkipCopyBuildProduct>true</SkipCopyBuildProduct>'
+
+own_compile_step() {
+  own_step '' '@(Mine)' '' '@(IntermediateAssembly)'
+  not_seen
+  not_seen
   solution all src/Own/Own.csproj
-  want 2 'Own.csproj' .
+  not_seen
+}
+
+# shellcheck disable=SC2016 # MSBuild reads the variables
+own_step_with_a_new_file() {
+  own_step '<Copy SourceFiles="Mine.txt" DestinationFiles="$(IntermediateOutputPath)Mine.cs" /><ItemGroup><Compile Include="$(IntermediateOutputPath)Mine.cs" /></ItemGroup>' '@(Compile)' '' '@(IntermediateAssembly)'
+  not_seen
+}
+
+# shellcheck disable=SC2016 # MSBuild reads the variables
+own_step_below_obj() {
+  own_step '<MakeDir Directories="$(IntermediateOutputPath)custom" />' '@(Mine)' "$no_copy" '$(IntermediateOutputPath)custom/Own.dll'
+  not_seen
+}
+
+# shellcheck disable=SC2016 # MSBuild reads the variables
+own_step_outside_bin() {
+  own_step '<MakeDir Directories="$(OutDir)" />' '@(Mine)' "$no_copy<OutDir>../../elsewhere/</OutDir>" '$(OutDir)$(TargetFileName)'
+  not_seen
+}
+
+own_step_under_another_name() {
+  own_step '<MakeDir Directories="../../elsewhere" />' '@(Mine)' "$no_copy" '../../elsewhere/Another.dll'
+  not_seen
+}
+
+# Its compile step is empty, and another one compiles.
+own_step_beside_an_empty_one() {
+  own_step '<MakeDir Directories="../../elsewhere" />' '@(Mine)' "$no_copy" '../../elsewhere/Another.dll' Mine
+  not_seen
+}
+
+# Something else can start a compiler, a script for example. Then only the assembly shows it, below obj or where the project puts what it built.
+# shellcheck disable=SC2016 # MSBuild reads the variables
+own_step_by_other_means() {
+  own_step '<MakeDir Directories="$(IntermediateOutputPath)custom" /><Touch Files="$(IntermediateOutputPath)custom/Own.dll" AlwaysCreate="true" />' '' "$no_copy" '' Mine
+  not_seen
+  rm -r src/Own/obj
+  own_step '<MakeDir Directories="$(OutDir)" /><Touch Files="$(TargetPath)" AlwaysCreate="true" />' '' "$no_copy<OutDir>../../elsewhere/</OutDir>" '' Mine
+  not_seen
 }
 
 # A project of Microsoft.Build.Traversal compiles nothing itself. That package cannot be downloaded here, so this one does what it does.
@@ -3029,7 +3080,7 @@ style_rule_as_error source_swapped_for_the_build new_file_for_an_outside_pattern
 pattern_that_cannot_be_followed file_added_beside_other_patterns file_added_while_running never_still large_file slow_rules second_main partial_type_per_framework
 cast_after_a_check all_style_rules_off style_error_in_an_edit libraries scan_with_a_filter web_handler web_conventions compiler_files compiler_files_too rule_sets copied_files empty_files text_of_any_ending own_step_reads_a_file setting_from_a_file folder_that_a_condition_asks_for
 file_that_a_comment_includes only_debug_lacks_a_file says_that_it_failed keys_of_a_dictionary used_only_by_a_test one_edit_compiles_one_project internals edited_while_running two_at_once edit_while_it_builds away_for_a_moment used_code record_of_another_project record_as_text_for_anything handed_on seen_as_something_else compared_records tuple_parts facts_of_another_dncheck inside_own_code made_through_own_code found_by_reflection found_by_a_search filter_and_pages injected_by_an_import_file
-switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal nothing_to_compile own_compile_step com_interfaces container_scan plain_words default_rules
+switch_of_sdk folder_under_two_names edited_beside_a_new_file warnings_are_shown warnings_that_a_package_takes_back api_controller controller_by_name made_from_settings traversal nothing_to_compile own_compile_step own_step_with_a_new_file own_step_below_obj own_step_outside_bin own_step_under_another_name own_step_beside_an_empty_one own_step_by_other_means com_interfaces container_scan plain_words default_rules
 linked_settings linked_code link_to_nothing package_files new_packages steps_by_other_names folders_for_a_step gone_while_it_builds sources_of_the_user response_file_in_another environment_names_another_file unreadable_files damaged_facts killed_with_another_configuration killed_and_again host_is_signed outside_project_file
 old_rule_set new_response_file old_key_file old_alias old_file_from_a_late_step old_setting library_with_the_same_date one_folder_for_both one_folder_for_two_frameworks folder_with_fsharp test_project_in_capitals analyzers_off_and_rules_as_errors step_that_builds library_in_a_response_file
 warning_that_msbuild_makes_an_error old_setting_that_makes_an_error killed_before_the_build_failed library_of_another_project name_with_an_ampersand

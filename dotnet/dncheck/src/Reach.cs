@@ -301,7 +301,8 @@ internal sealed class Reach(SemanticModel model, Names names, Usage usage, Libra
         else if (method.Parameters.Any(p => p is { IsParams: true, Type: IArrayTypeSymbol { ElementType: { Name: "Type", ContainingNamespace.Name: "System" } } })) assemblies.AddRange(values.SelectMany(TypesIn).Select(this.TypeOf));
         foreach (var project in assemblies.OfType<IAssemblySymbol>().Select(names.OwnerOf).OfType<string>())
         {
-            foreach (var kind in known is null ? libraries.Family(method.ContainingAssembly) : [known]) usage.Add(Frameworks.Scan(project, kind), Use.Call);
+            // A container registers what implements an interface of its own library, too.
+            foreach (var kind in known is null ? libraries.Family(method.ContainingAssembly) : known == Frameworks.Container && libraries.IsPackage(method.ContainingAssembly) ? [known, .. libraries.Family(method.ContainingAssembly)] : [known]) usage.Add(Frameworks.Scan(project, kind), Use.Call);
             if (known == Frameworks.Validator && values.Exists(v => v.IsKind(SyntaxKind.TrueLiteralExpression))) usage.Add(Frameworks.Scan(project, Frameworks.InternalValidator), Use.Call);
         }
     }

@@ -35,6 +35,7 @@ public static class Program
     private static int Check(Options options, FileStream turn)
     {
         var facts = new List<(ILookup<string, string> Of, Sheet Sheet)>();
+        var empty = new SortedSet<string>(StringComparer.Ordinal);
         var isStrict = Inputs.IsStrict(Path.GetDirectoryName(options.Solution) ?? options.Root);
         foreach (var configuration in options.Configurations)
         {
@@ -45,7 +46,7 @@ public static class Program
                 {
                     // Facts of something else are thrown away, and then MSBuild compiles again. A compiler that goes on running remembers libraries by their dates, so not by that one.
                     var passed = Build(options, configuration, run.FullName, round > 1, isStrict, turn);
-                    var (found, others, refusal, strict) = Read(options, run, passed);
+                    var (found, others, idle, refusal, strict) = Read(options, run, passed);
                     // A step with nothing to do gives no warning, so here all steps have to run, each time.
                     if (passed && strict && !isStrict)
                     {
@@ -57,6 +58,7 @@ public static class Program
                     if (refusal is not null) return Say($"❌ Could not check: {refusal}", Unchecked);
                     if (others.Count > 0) return Say($"❌ Could not check: the compiler did not get what is there now.\n{string.Join('\n', others)}\nDid a file change while this ran? Then please run dncheck again.", Unchecked);
                     facts.AddRange(found);
+                    empty.UnionWith(idle);
                     break;
                 }
                 finally
@@ -78,6 +80,7 @@ public static class Program
         {
             if (which.Count > 0) Console.Error.WriteLine($"ℹ️ {what} ({which.Count}): {string.Join(", ", which.Take(5).Select(p => Shown(options.Root, p)))}{(which.Count > 5 ? " and others" : "")}");
         }
+        Tell("Passed over, because these projects compile nothing", [.. empty]);
         Tell("Not looked at for dead code, because the filter does not name these projects", users.Unnamed);
         Tell("Only looked at for private dead code, because projects outside the filter use these; the whole solution shows the rest", users.Projects);
         Tell("Not looked at for dead code, because projects outside the filter compile these files too", users.Linked);
@@ -96,8 +99,8 @@ public static class Program
         return Say(text.Append(findings.Count == 0 ? $"✅ {of}no issues found" : $"❌ {of}{findings.Count} issue(s)").ToString(), findings.Count == 0 ? Clean : Found);
     }
 
-    /// <summary>The facts of every project that was built, the projects whose facts belong to something else, and what no other build can mend.</summary>
-    private static (List<(ILookup<string, string>, Sheet)> Facts, List<string> Others, string? Refusal, bool IsStrict) Read(Options options, DirectoryInfo run, bool passed)
+    /// <summary>The facts of every project that was built, the projects whose facts belong to something else, those that compile nothing, and what no other build can mend.</summary>
+    private static (List<(ILookup<string, string>, Sheet)> Facts, List<string> Others, List<string> Empty, string? Refusal, bool IsStrict) Read(Options options, DirectoryInfo run, bool passed)
     {
         Inputs.Forget();
         var compiled = run.EnumerateFiles("*.compiled").SelectMany(f => File.ReadLines(f.FullName)).ToHashSet(StringComparer.Ordinal);
@@ -105,24 +108,26 @@ public static class Program
         string Name(ILookup<string, string> record) => Shown(options.Root, record["project"].First());
 
         // What these use is unknown, so nothing can be called unused.
-        if (records.Where(r => r["language"].First() != "C#").Select(Name).Distinct().ToList() is { Count: > 0 } other) return ([], [], $"{string.Join(", ", other)}: dncheck reads C# projects only.", false);
-        if (records.FirstOrDefault(r => r["argument"].Contains("/skipanalyzers+")) is { } off) return ([], [], $"{Name(off)} switches analyzers off, with RunAnalyzers or RunAnalyzersDuringBuild, and dncheck is one.", false);
-        if (records.FirstOrDefault(r => !Steps.GetOrAdd(r["step"].First(), IsKnown)) is { } strange) return ([], [], $"{Name(strange)} compiles with {strange["step"].First()}, and this dncheck was made for another SDK.", false);
-        if (records.GroupBy(r => r["facts"].First(), StringComparer.Ordinal).FirstOrDefault(g => g.Select(r => string.Join('\n', r["argument"])).Distinct().Count() > 1) is { } twice) return ([], [], $"{Name(twice.First())} is built in more than one way into the same folder, {Path.GetDirectoryName(twice.Key)}.", false);
+        if (records.Where(r => r["language"].First() != "C#").Select(Name).Distinct().ToList() is { Count: > 0 } other) return ([], [], [], $"{string.Join(", ", other)}: dncheck reads C# projects only.", false);
+        if (records.FirstOrDefault(r => r["argument"].Contains("/skipanalyzers+")) is { } off) return ([], [], [], $"{Name(off)} switches analyzers off, with RunAnalyzers or RunAnalyzersDuringBuild, and dncheck is one.", false);
+        if (records.FirstOrDefault(r => !Steps.GetOrAdd(r["step"].First(), IsKnown)) is { } strange) return ([], [], [], $"{Name(strange)} compiles with {strange["step"].First()}, and this dncheck was made for another SDK.", false);
+        if (records.GroupBy(r => r["facts"].First(), StringComparer.Ordinal).FirstOrDefault(g => g.Select(r => string.Join('\n', r["argument"])).Distinct().Count() > 1) is { } twice) return ([], [], [], $"{Name(twice.First())} is built in more than one way into the same folder, {Path.GetDirectoryName(twice.Key)}.", false);
 
         if (options.DeadCode && records.SelectMany(r => r["library"].Select(l => (By: r, Library: l, Of: records.Find(o => IsFrom(o, l) && o["project"].First() != r["project"].First())))).FirstOrDefault(l => l.Of is not null) is { Of: not null } file)
-            return ([], [], $"{Name(file.By)} uses the file {Shown(options.Root, file.Library)}, and {Name(file.Of)} makes it. Please refer to that project: a file does not say whose code it is, so what is used in it would be called unused.", false);
+            return ([], [], [], $"{Name(file.By)} uses the file {Shown(options.Root, file.Library)}, and {Name(file.Of)} makes it. Please refer to that project: a file does not say whose code it is, so what is used in it would be called unused.", false);
 
         // Without this it looks as if a file had changed.
         if (records.Find(r => File.Exists(r["facts"].First() + Facts.Failed)) is { } failed)
             throw new InvalidOperationException($"dncheck itself failed at {Name(failed)}. That is a fault of dncheck, not of your code. Please report it with this:\n{File.ReadAllText(failed["facts"].First() + Facts.Failed)}");
 
-        var read = records.DistinctBy(r => r["facts"].First()).Where(r => !passed || compiled.Contains(r["facts"].First()) || File.Exists(r["facts"].First()) || !Inputs.HasNoCode(r)).AsParallel().AsOrdered().Select(r => (Of: r, Facts: Load(r, compiled.Contains(r["facts"].First()), passed))).ToList();
+        var all = records.DistinctBy(r => r["facts"].First()).AsParallel().AsOrdered().Select(r => passed && !File.Exists(r["facts"].First()) ? (Of: r, Facts: (Sheet: null, Difference: Inputs.Code(r, () => Everything(options, r, run)))) : (Of: r, Facts: Load(r, compiled.Contains(r["facts"].First()), passed))).ToList();
+        var read = all.Where(r => r.Facts != (null, null)).ToList();
+        var empty = all.Where(r => r.Facts == (null, null)).Select(r => r.Of["project"].First()).ToList();
         var others = read.Where(r => r.Facts.Difference is not null).Select(r => $"   {Name(r.Of)}: {r.Facts.Difference}").ToList();
         // Those that the solution leaves out, and those that use our way in for themselves.
         var known = records.Select(r => r["project"].First()).ToHashSet(StringComparer.Ordinal);
         var silent = others.Count > 0 ? [] : Named(options.Solution).Concat(records.SelectMany(r => r["refers"]).Where(File.Exists)).Where(p => !known.Contains(p) && !CannotUse.Contains(Path.GetExtension(p))).Distinct().Order(StringComparer.Ordinal).Select(p => Shown(options.Root, p)).ToList();
-        return ([.. read.Where(r => r.Facts.Sheet is not null).Select(r => (r.Of, r.Facts.Sheet!))], others,
+        return ([.. read.Where(r => r.Facts.Sheet is not null).Select(r => (r.Of, r.Facts.Sheet!))], others, empty,
             silent.Count > 0 ? $"{string.Join(", ", silent)} left no facts. All that the solution names must be built." : records.Count == 0 ? "no project was built." : read.Count == 0 ? "no project here compiles anything." : null, records.Exists(Inputs.IsStrict));
     }
 
@@ -147,16 +152,25 @@ public static class Program
             // The compiler gives a warning once, and MSBuild can make an error of it later. So what a build that failed has compiled is compiled again.
             if (difference is null && (passed || !compiled)) return (sheet, null);
         }
-        catch (FileNotFoundException) when (passed && Inputs.Assembly(record) is { } assembly)
-        {
-            difference = $"its compile step left no facts, but there is {assembly}. Is that from before, and the project has no code any more? Then please delete it.";
-        }
         catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException or ArgumentException or FormatException or BadImageFormatException)
         {
             difference = e.Message;
         }
         File.Delete(facts);
         return (null, difference);
+    }
+
+    // The project with all that it imports, as MSBuild puts it together. It takes a second, and is only asked for a project that left no facts.
+    private static string Everything(Options options, ILookup<string, string> record, DirectoryInfo run)
+    {
+        var file = Path.Combine(run.FullName, $"{Guid.NewGuid()}.xml");
+        var start = new ProcessStartInfo(Dotnet()) { WorkingDirectory = options.Root, UseShellExecute = false, RedirectStandardOutput = true };
+        foreach (var argument in (string[])["msbuild", record["project"].First(), "-nologo", $"-pp:{file}", .. record["with"].Where(w => !w.EndsWith('=')).Select(w => $"-p:{w.Replace("%", "%25").Replace(";", "%3B").Replace(",", "%2C")}")]) start.ArgumentList.Add(argument);
+        start.Environment.Remove("DOTNET_HOST_PATH");
+        using var ask = Process.Start(start) ?? throw new InvalidOperationException("dotnet did not start");
+        ask.StandardOutput.ReadToEnd();
+        ask.WaitForExit();
+        return ask.ExitCode == 0 && File.Exists(file) ? File.ReadAllText(file) : "";
     }
 
     private static bool Build(Options options, string configuration, string run, bool isAgain, bool isStrict, FileStream turn)
